@@ -10,8 +10,8 @@
 import * as React from "react"
 import { useDefaultLayout } from "react-resizable-panels"
 import {
-  CheckIcon, CircleAlertIcon, FilePlusIcon, LoaderIcon, RotateCcwIcon, SparklesIcon, ThumbsDownIcon,
-  ThumbsUpIcon, Trash2Icon, ZapIcon,
+  CheckIcon, CircleAlertIcon, FilePlusIcon, GitCompareArrowsIcon, LayersIcon, LoaderIcon, RotateCcwIcon, SparklesIcon,
+  ThumbsDownIcon, ThumbsUpIcon, Trash2Icon, XIcon, ZapIcon,
 } from "lucide-react"
 import { toast } from "sonner"
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable"
@@ -27,7 +27,7 @@ import { Textarea } from "@/components/ui/textarea"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { api, enc, fmtDate, post, type Job, type Study } from "@/lib/api"
 import {
-  DISCLAIMER, KIND_BADGE, PLANE_LABEL, QUALITY, diffUrl, imageUrl, needsPrepareAgain, setUrl, sliceUrl, windowUrl,
+  DISCLAIMER, KIND_BADGE, PLANE_LABEL, QUALITY, diffUrl, imageUrl, needsPrepareAgain, pickSlices, setUrl, sliceUrl, windowUrl,
   type AiReply, type Candidate, type CompareSet, type Member, type Mode, type NewReportItem, type Plane,
   type Report, type SliceInfo, type Window,
 } from "@/lib/compare-api"
@@ -41,6 +41,13 @@ const useLayout = (id: string) => useDefaultLayout({ id, storage })
 
 /** series uid -> what the study list knows about it (for dates/descriptions before a set is ready) */
 type Meta = Record<string, { date: string; desc: string }>
+
+type MultiResult = { i: number; text: string }
+/** "Compare several slices": results so far for one older date + plane */
+type Multi = {
+  key: string; label: string; total: number; done: number; results: MultiResult[]
+  status: "running" | "done" | "cancelled" | "error"; err: string | null
+}
 
 const MODES: { v: Mode; label: string }[] = [
   { v: "side", label: "Side by side" }, { v: "overlay", label: "Overlay" }, { v: "diff", label: "Difference" },
@@ -87,7 +94,7 @@ function Progress({ job }: { job?: Job }) {
 
 // ---- left: candidates and sets ------------------------------------------------------------------
 
-function SetList({ cands, sets, meta, current, jobFor, onPrepare, onDelete }: {
+function SetList({ cands, sets, meta, current, jobFor, onPrepare, onDelete, onChoose }: {
   cands: Candidate[] | null
   sets: CompareSet[]
   meta: Meta
@@ -95,6 +102,7 @@ function SetList({ cands, sets, meta, current, jobFor, onPrepare, onDelete }: {
   jobFor: Record<number, number>
   onPrepare: (c: Candidate) => void
   onDelete: (s: CompareSet) => void
+  onChoose: () => void
 }) {
   const { openCompare, jobs } = useMV()
   const [busy, setBusy] = React.useState<string | null>(null)
@@ -157,13 +165,113 @@ function SetList({ cands, sets, meta, current, jobFor, onPrepare, onDelete }: {
           )
         })}
       </div>
+      <Button size="sm" variant="outline" className="mt-4 w-full" onClick={onChoose}
+        title="Pick the scans to compare yourself, for example when MedVault didn't pair them">
+        <GitCompareArrowsIcon /> Choose your own pairing
+      </Button>
     </div>
+  )
+}
+
+// ---- choose your own pairing ---------------------------------------------------------------------
+
+function PairingDialog({ studies, onClose, onCreated }: {
+  studies: Study[] | null
+  onClose: () => void
+  onCreated: (id: number, job: number) => void
+}) {
+  const [ref, setRef] = React.useState<string | null>(null)
+  const [olds, setOlds] = React.useState<string[]>([])
+  const [busy, setBusy] = React.useState(false)
+  const [err, setErr] = React.useState<string | null>(null)
+  const groups = React.useMemo(() => (studies || [])
+    .map((st) => ({ st, series: st.series.filter((s) => !s.hidden && s.num_files > 0) }))
+    .filter((g) => g.st.study_date && g.series.length)
+    .sort((a, b) => (b.st.study_date || "").localeCompare(a.st.study_date || "")), [studies])
+  const dateOf = React.useMemo(() => new Map(groups.flatMap((g) => g.series.map((s) => [s.series_uid, g.st.study_date || ""] as const))), [groups])
+  const refDate = ref ? dateOf.get(ref) || "" : ""
+
+  const pickRef = (uid: string) => {
+    setErr(null); setRef(uid)
+    const d = dateOf.get(uid) || ""
+    setOlds((o) => o.filter((u) => (dateOf.get(u) || "") < d))
+  }
+  const toggleOld = (uid: string) => {
+    setErr(null)
+    // one older series per date
+    setOlds((o) => (o.includes(uid) ? o.filter((u) => u !== uid) : [...o.filter((u) => dateOf.get(u) !== dateOf.get(uid)), uid]))
+  }
+  const submit = async () => {
+    if (!ref || !olds.length) return
+    setBusy(true); setErr(null)
+    try {
+      const r = await post<{ id: number; job: number }>("/api/compare/sets", { reference_series_uid: ref, earlier_series_uids: olds })
+      onCreated(r.id, r.job)
+    } catch (e) { setErr((e as Error).message) } finally { setBusy(false) }
+  }
+  const footer = !ref ? "Pick the newer scan." : !olds.length ? "Pick at least one older scan." : `${olds.length + 1} dates selected.`
+  return (
+    <Dialog open onOpenChange={(o) => !o && onClose()}>
+      <DialogContent className="sm:max-w-2xl">
+        <DialogHeader>
+          <DialogTitle>Choose your own pairing</DialogTitle>
+          <DialogDescription>
+            Pick one scan from the newest date, then one or more of the same kind from earlier dates. MedVault only compares like with
+            like (never a scan with contrast against one without), and labels a pairing it can&apos;t check as &ldquo;paired by you&rdquo;.
+          </DialogDescription>
+        </DialogHeader>
+        <div className="grid max-h-[55vh] gap-3 overflow-auto pr-1 text-sm">
+          {studies === null && <div className="flex items-center gap-1.5 text-muted-foreground"><LoaderIcon className="size-3.5 animate-spin" /> Loading your scans…</div>}
+          {studies !== null && !groups.length && <p className="text-muted-foreground">No scans with a date were found.</p>}
+          {groups.map(({ st, series }) => (
+            <div key={st.study_uid}>
+              <div className="mb-1 text-xs font-medium text-muted-foreground">
+                <span className="tabular-nums">{fmtDate(st.study_date)}</span> · {st.description || "Study"}
+              </div>
+              <div className="grid gap-1">
+                {series.map((se) => {
+                  const d = st.study_date || ""
+                  const isRef = ref === se.series_uid
+                  const isOld = olds.includes(se.series_uid)
+                  const canOld = !!ref && d < refDate
+                  return (
+                    <div key={se.series_uid} className={cn("flex items-center gap-2 rounded-md border px-2 py-1.5",
+                      isRef && "border-flag bg-flag/10", isOld && "border-info bg-info/10")}>
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate font-medium">{se.description || "(no description)"}</div>
+                        <div className="text-[11px] text-muted-foreground">{se.modality} · {se.num_files} {se.num_files === 1 ? "image" : "images"}</div>
+                      </div>
+                      <Button size="xs" variant={isRef ? "secondary" : "outline"} aria-pressed={isRef} onClick={() => pickRef(se.series_uid)}
+                        title="Use as the newer scan (the reference the others are lined up to)">
+                        {isRef && <CheckIcon />} Newer
+                      </Button>
+                      <Button size="xs" variant={isOld ? "secondary" : "outline"} aria-pressed={isOld} disabled={!canOld} onClick={() => toggleOld(se.series_uid)}
+                        title={!ref ? "Pick the newer scan first" : canOld ? "Compare this earlier scan with the newer one" : "Only scans from an earlier date than the newer one"}>
+                        {isOld && <CheckIcon />} Older
+                      </Button>
+                    </div>
+                  )
+                })}
+              </div>
+            </div>
+          ))}
+        </div>
+        {err && <div className="rounded-md border border-destructive/40 bg-destructive/10 px-2 py-1.5 text-sm text-destructive">{err}</div>}
+        <DialogFooter>
+          <span className="mr-auto self-center text-xs text-muted-foreground">{footer}</span>
+          <Button variant="outline" onClick={onClose}>Cancel</Button>
+          <Button onClick={submit} disabled={busy || !ref || !olds.length}>
+            {busy && <LoaderIcon className="animate-spin" />} Prepare
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   )
 }
 
 // ---- add to report -----------------------------------------------------------------------------
 
-function AddToReport({ build, disabled }: { build: () => NewReportItem; disabled?: boolean }) {
+function AddToReport({ build, disabled, compact }: { build: () => NewReportItem; disabled?: boolean; compact?: boolean }) {
   const { openReport } = useMV()
   const [open, setOpen] = React.useState(false)
   const [reports, setReports] = React.useState<Report[] | null>(null)
@@ -189,7 +297,7 @@ function AddToReport({ build, disabled }: { build: () => NewReportItem; disabled
   }
   return (
     <>
-      <Button className="w-full" variant="outline" disabled={disabled} onClick={start}><FilePlusIcon /> Add to report</Button>
+      <Button className={compact ? undefined : "w-full"} size={compact ? "xs" : "default"} variant="outline" disabled={disabled} onClick={start}><FilePlusIcon /> Add to report</Button>
       <Dialog open={open} onOpenChange={(o) => !o && setOpen(false)}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
@@ -302,6 +410,7 @@ function Workspace({ set, meta, reload }: { set: CompareSet; meta: Meta; reload:
   const [aiBusy, setAiBusy] = React.useState(false)
   const [aiErr, setAiErr] = React.useState<string | null>(null)
   const [note, setNote] = React.useState("")
+  const [multi, setMulti] = React.useState<Multi | null>(null)
 
   const sliceKey = `${earlier}|${plane}|${i}`
   const resetWl = () => setWlOverride(null)
@@ -357,9 +466,12 @@ function Workspace({ set, meta, reload }: { set: CompareSet; meta: Meta; reload:
     return () => { alive = false }
   }, [set.id, ready, plane, i])
   const sliceOf = (uid: string) => (slices?.key === `${plane}|${i}` ? slices.byUid[uid] : undefined)
-  const warnText = (uid: string) => {
+  /** 2D stacks show the nearest acquired older slice: always say how far it is (amber when far) */
+  const offsetOf = (uid: string) => {
+    const m = ready.find((r) => r.series_uid === uid)
     const s = sliceOf(uid)
-    return s?.warn ? `Older slice is ${Math.abs(s.offset_mm).toFixed(1)} mm from this position` : null
+    if (!s || m?.info.dims !== "2d") return null
+    return { text: `Older slice is ${Math.abs(s.offset_mm).toFixed(1)} mm from this position`, warn: s.warn }
   }
 
   // ---- image URLs ----------------------------------------------------------------------------------
@@ -420,15 +532,15 @@ function Workspace({ set, meta, reload }: { set: CompareSet; meta: Meta; reload:
   // ---- labels ------------------------------------------------------------------------------------
   const olderLabel = (m: typeof member, extra?: Partial<PaneLabel>): PaneLabel => ({
     date: fmtDate(m.info.mov_date) || meta[m.series_uid]?.date || "",
-    seq: meta[m.series_uid]?.desc || m.info.seq_label, scanner: m.info.mov_scanner, tone: "older", ...extra,
+    seq: m.info.mov_label || meta[m.series_uid]?.desc || "", scanner: m.info.mov_scanner, tone: "older", ...extra,
   })
   const newerLabel = (extra?: Partial<PaneLabel>): PaneLabel => ({
     date: fmtDate(info.ref_date) || meta[set.reference_series_uid]?.date || "",
     seq: info.seq_label || meta[set.reference_series_uid]?.desc || "", scanner: info.ref_scanner, tone: "newer", ...extra,
   })
   const warnFoot = (uid: string) => {
-    const w = warnText(uid)
-    return w ? <span className="text-flag">{w}</span> : null
+    const o = offsetOf(uid)
+    return o ? <span className={o.warn ? "text-flag" : "text-white/75"}>{o.text}</span> : null
   }
   const corner = <>{PLANE_LABEL[plane]} {i + 1}/{n}{!aligned && <><br /><span className="text-flag">not aligned</span></>}</>
 
@@ -485,6 +597,35 @@ function Workspace({ set, meta, reload }: { set: CompareSet; meta: Meta; reload:
     plane, image_index: i, mode, alpha: fade, aligned: aligned ? 1 : 0, normalized: sharedWindow ? 1 : 0,
     wc: win?.wc ?? null, ww: win?.ww ?? null, ai_text: aiHere ? ai.text : null, note: note.trim() || null,
   })
+
+  // ---- whole pair: the AI on ~6 evenly spaced slices, one request at a time --------------------
+  const multiAbort = React.useRef<AbortController | null>(null)
+  React.useEffect(() => () => multiAbort.current?.abort(), [])
+  const multiKey = `${earlier}|${plane}`
+  const askSeveral = async () => {
+    const picks = pickSlices(n, 6)
+    const ctl = new AbortController()
+    multiAbort.current = ctl
+    const label = `${PLANE_LABEL[plane]} · vs ${olderLabel(member).date}`
+    const base = { key: multiKey, label, total: picks.length, results: [] as MultiResult[] }
+    setMulti({ ...base, done: 0, status: "running", err: null })
+    for (let k = 0; k < picks.length; k++) {
+      try {
+        const r = await api<AiReply>(`${setUrl(set.id)}/ai`, {
+          method: "POST", body: JSON.stringify({ earlier, plane, i: picks[k] }), signal: ctl.signal,
+        })
+        base.results = [...base.results, { i: picks[k], text: r.text }]
+        setMulti({ ...base, done: k + 1, status: k + 1 === picks.length ? "done" : "running", err: null })
+      } catch (e) {
+        const cancelled = ctl.signal.aborted
+        setMulti({ ...base, done: k, status: cancelled ? "cancelled" : "error", err: cancelled ? null : (e as Error).message })
+        break
+      }
+    }
+    if (multiAbort.current === ctl) multiAbort.current = null
+  }
+  const multiBusy = multi?.status === "running"
+  const offHere = offsetOf(earlier)
   const switchMode = (m: Mode) => { setMode(m); if (m !== "overlay") setFlicker(false) }
 
   const work = useLayout("mv-compare-work")
@@ -593,14 +734,20 @@ function Workspace({ set, meta, reload }: { set: CompareSet; meta: Meta; reload:
             {needsPrepareAgain(member) && (
               <Button size="sm" variant="outline" onClick={prepareAgain}><RotateCcwIcon /> Prepare again</Button>
             )}
-            {warnText(earlier) && <div className="text-xs text-flag">{warnText(earlier)}</div>}
+            {offHere && <div className={cn("text-xs", offHere.warn ? "text-flag" : "text-muted-foreground")}>{offHere.text}</div>}
           </section>
 
           <section className="grid gap-2">
             <div className="text-xs font-medium tracking-wide text-muted-foreground uppercase">This slice</div>
-            <Button variant="outline" onClick={askAi} disabled={aiBusy}>
-              {aiBusy ? <LoaderIcon className="animate-spin" /> : <SparklesIcon />} {aiBusy ? "Asking the AI…" : "Compare with AI"}
-            </Button>
+            <div className="flex flex-wrap gap-1.5">
+              <Button variant="outline" className="flex-1" onClick={askAi} disabled={aiBusy || multiBusy}>
+                {aiBusy ? <LoaderIcon className="animate-spin" /> : <SparklesIcon />} {aiBusy ? "Asking the AI…" : "Compare with AI"}
+              </Button>
+              <Button variant="outline" className="flex-1" onClick={askSeveral} disabled={aiBusy || multiBusy}
+                title="Ask the AI about 6 evenly spaced slices of this pair, one after another">
+                <LayersIcon /> Compare several slices
+              </Button>
+            </div>
             {aiBusy && <div className="text-xs text-muted-foreground">This can take up to a minute.</div>}
             {aiErr && <div className="text-xs text-destructive">{aiErr}</div>}
             {ai && (
@@ -614,6 +761,46 @@ function Workspace({ set, meta, reload }: { set: CompareSet; meta: Meta; reload:
               placeholder="e.g. Is this spot new since 2024?" />
             <AddToReport build={buildItem} />
           </section>
+
+          {multi && (
+            <section className="grid gap-2">
+              <div className="flex items-center gap-2 text-xs font-medium tracking-wide text-muted-foreground uppercase">
+                <span className="flex-1">Several slices · {multi.label}</span>
+                {multiBusy && <Button size="xs" variant="ghost" onClick={() => multiAbort.current?.abort()}><XIcon /> Cancel</Button>}
+              </div>
+              {multi.key !== multiKey && <div className="text-xs text-muted-foreground">These are for another date or plane than the one shown.</div>}
+              {multiBusy && (
+                <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                  <LoaderIcon className="size-3.5 animate-spin" /> Slice {multi.done + 1} of {multi.total}… (each can take up to a minute)
+                </div>
+              )}
+              {multi.status === "cancelled" && <div className="text-xs text-muted-foreground">Stopped after {multi.done} of {multi.total} slices.</div>}
+              {multi.err && <div className="text-xs text-destructive">Stopped after {multi.done} of {multi.total} slices: {multi.err}</div>}
+              {multi.results.map((r) => {
+                const here = multi.key === multiKey
+                return (
+                  <div key={r.i} className={cn("rounded-md border p-2 text-[13px] leading-relaxed", here && r.i === i && "border-info")}>
+                    <div className="mb-1 flex items-center gap-2">
+                      <button className="text-[11px] font-medium text-info underline-offset-2 hover:underline disabled:text-muted-foreground disabled:no-underline"
+                        disabled={!here} onClick={() => go(r.i)} title={here ? "Show this slice" : undefined}>
+                        Slice {r.i + 1} of {n}
+                      </button>
+                      {here && (
+                        <span className="ml-auto">
+                          <AddToReport compact build={() => ({
+                            ...buildItem(), image_index: r.i, ai_text: r.text,
+                            // the shown W/L belongs to the shown slice; another slice gets its own automatic one
+                            wc: r.i === i ? win?.wc ?? null : null, ww: r.i === i ? win?.ww ?? null : null,
+                          })} />
+                        </span>
+                      )}
+                    </div>
+                    <div className="whitespace-pre-wrap"><RichText text={r.text} /></div>
+                  </div>
+                )
+              })}
+            </section>
+          )}
         </div>
       </ResizablePanel>
     </ResizablePanelGroup>
@@ -678,6 +865,8 @@ export function CompareView() {
   const [meta, setMeta] = React.useState<Meta>({})
   const [jobFor, setJobFor] = React.useState<Record<number, number>>({})
   const [candTick, setCandTick] = React.useState(0)
+  const [full, setFull] = React.useState<Study[] | null>(null)
+  const [choosing, setChoosing] = React.useState(false)
 
   React.useEffect(() => {
     let alive = true
@@ -701,6 +890,7 @@ export function CompareView() {
         const m: Meta = {}
         for (const st of sts) if (st) for (const s of st.series) m[s.series_uid] = { date: fmtDate(st.study_date), desc: s.description || "" }
         setMeta(m)
+        setFull(sts.filter((st): st is Study => st !== null))
       })
     return () => { alive = false }
   }, [studyKey])
@@ -716,8 +906,14 @@ export function CompareView() {
       openCompare(r.id)
     } catch (e) { toast.error((e as Error).message) }
   }
+  const created = (id: number, job: number) => {
+    setChoosing(false)
+    setJobFor((j) => ({ ...j, [id]: job }))
+    setCandTick((t) => t + 1)
+    openCompare(id)
+  }
   const remove = async (s: CompareSet) => {
-    if (!confirm("Delete this comparison? The scans themselves are not affected; you can prepare it again.")) return
+    if (!confirm("Delete this comparison? The scans themselves are not affected; you can prepare it again. Report items that use it will show as “no longer available”.")) return
     try {
       await api(setUrl(s.id), { method: "DELETE" })
       if (setId === s.id) openCompare()
@@ -730,7 +926,9 @@ export function CompareView() {
   return (
     <ResizablePanelGroup orientation="horizontal" id="mv-compare" className="min-h-0 flex-1" {...outer}>
       <ResizablePanel id="list" defaultSize="20%" minSize="12%" collapsible>
-        <SetList cands={cands} sets={sets} meta={meta} current={setId} jobFor={jobFor} onPrepare={prepare} onDelete={remove} />
+        <SetList cands={cands} sets={sets} meta={meta} current={setId} jobFor={jobFor} onPrepare={prepare} onDelete={remove}
+          onChoose={() => setChoosing(true)} />
+        {choosing && <PairingDialog studies={full} onClose={() => setChoosing(false)} onCreated={created} />}
       </ResizablePanel>
       <ResizableHandle withHandle />
       <ResizablePanel id="work" minSize="40%">

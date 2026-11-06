@@ -12,13 +12,14 @@ import {
 } from "lucide-react"
 import { toast } from "sonner"
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable"
+import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
 import { api, fmtDate, post } from "@/lib/api"
 import {
-  DISCLAIMER, QUALITY, diffUrl, imageUrl, needsPrepareAgain, reportPdfUrl, setUrl,
+  DISCLAIMER, KIND_BADGE, QUALITY, diffUrl, imageUrl, needsPrepareAgain, reportPdfUrl, setUrl,
   type CompareSet, type Member, type Report, type ReportItem,
 } from "@/lib/compare-api"
 import { cn } from "@/lib/utils"
@@ -33,22 +34,23 @@ const flagged = (v: unknown) => v === true || v === 1
 
 // ---- one thumbnail --------------------------------------------------------------------------------
 
-function Thumb({ src, diff, date, scanner, tone }: {
-  src: string; diff?: string; date: string; scanner: string; tone: "older" | "newer"
+function Thumb({ src, diff, date, seq, scanner, tone }: {
+  src: string; diff?: string; date: string; seq: string; scanner: string; tone: "older" | "newer"
 }) {
   return (
     <figure className="w-40 shrink-0">
       <div className="relative aspect-square overflow-hidden rounded-md bg-black">
         {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img src={src} alt={`${date} ${scanner}`} loading="lazy" className="absolute inset-0 size-full object-contain" />
+        <img src={src} alt={`${date} ${seq} ${scanner}`} loading="lazy" className="absolute inset-0 size-full object-contain" />
         {diff && (
           // eslint-disable-next-line @next/next/no-img-element
           <img src={diff} alt="" loading="lazy" className="absolute inset-0 size-full object-contain" />
         )}
       </div>
       <figcaption className="mt-1 text-[11px] leading-snug">
-        <div className={cn("font-medium tabular-nums", tone === "older" ? "text-info" : "text-flag")}>{date}</div>
-        <div className="text-muted-foreground">{scanner}</div>
+        <div className={cn("font-medium tabular-nums", tone === "older" ? "text-info" : "text-flag")}>{date} <span className="font-normal opacity-75">({tone})</span></div>
+        <div className="break-words">{seq}</div>
+        <div className="text-muted-foreground">{scanner || "scanner unknown"}</div>
       </figcaption>
     </figure>
   )
@@ -130,11 +132,11 @@ function ItemCard({ item, index, count, onMove, onRemove, onSave }: {
           <div className="flex flex-wrap gap-3">
             {olds.map((m) => (
               <Thumb key={m.series_uid} tone="older" src={px(m.series_uid, m.series_uid)}
-                date={fmtDate(m.info!.mov_date)} scanner={m.info!.mov_scanner} />
+                date={fmtDate(m.info!.mov_date)} seq={m.info!.mov_label || ""} scanner={m.info!.mov_scanner} />
             ))}
             <Thumb tone="newer" src={px(set.reference_series_uid, newest.series_uid)}
               diff={item.mode === "diff" ? diffUrl(item.set_id, { earlier: newest.series_uid, plane: item.plane, i: item.image_index }) : undefined}
-              date={fmtDate(info.ref_date)} scanner={info.ref_scanner} />
+              date={fmtDate(info.ref_date)} seq={info.seq_label} scanner={info.ref_scanner} />
           </div>
           {item.mode === "diff" && (
             <p className="mt-1.5 text-[11px] text-muted-foreground">
@@ -166,7 +168,12 @@ function ItemCard({ item, index, count, onMove, onRemove, onSave }: {
   return (
     <article className="grid gap-3 rounded-lg border bg-card p-3">
       <div className="flex items-start gap-2">
-        <h3 className="flex-1 text-sm font-semibold">{heading}</h3>
+        <div className="grid flex-1 gap-1">
+          <h3 className="text-sm font-semibold">{heading}</h3>
+          {set && KIND_BADGE[set.kind] && (
+            <Badge variant="outline" className="h-auto w-fit border-flag/40 py-0 text-left text-[10px] whitespace-normal text-flag">{KIND_BADGE[set.kind]}</Badge>
+          )}
+        </div>
         <Button size="icon-xs" variant="ghost" title="Move up" disabled={index === 0} onClick={() => onMove(-1)}><ArrowUpIcon /></Button>
         <Button size="icon-xs" variant="ghost" title="Move down" disabled={index === count - 1} onClick={() => onMove(1)}><ArrowDownIcon /></Button>
         <Button size="icon-xs" variant="ghost" title="Remove from report" onClick={onRemove}><Trash2Icon /></Button>

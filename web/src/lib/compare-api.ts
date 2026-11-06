@@ -26,7 +26,10 @@ export type MemberInfo = {
   mov_scanner: string
   ref_date: string
   mov_date: string
+  /** the reference (newer) series' own description */
   seq_label: string
+  /** the older series' own description (filled in by the server for older caches) */
+  mov_label?: string
 }
 
 export type Member = {
@@ -116,6 +119,16 @@ export const sliceUrl = (setId: number, o: { earlier: string; plane: Plane; i: n
   `${setUrl(setId)}/slice?earlier=${enc(o.earlier)}&plane=${o.plane}&i=${o.i}`
 
 export const reportPdfUrl = (id: number) => `/api/reports/${id}/pdf`
+
+/** Evenly spaced slice indices skipping the outer 10% at each end (as imaging.pick_slices). */
+export function pickSlices(n: number, k = 6): number[] {
+  if (n <= k) return Array.from({ length: n }, (_, j) => j)
+  let lo = Math.floor(n * 0.1), hi = Math.floor(n * 0.9)
+  if (hi - lo < k) { lo = 0; hi = n - 1 }
+  const out = new Set<number>()
+  for (let j = 0; j < k; j++) out.add(Math.round(lo + ((hi - lo) * j) / (k - 1)))
+  return [...out].sort((a, b) => a - b)
+}
 
 // ---- copy shared by the Compare and Report views --------------------------------------------
 
