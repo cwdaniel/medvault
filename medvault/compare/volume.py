@@ -122,8 +122,27 @@ def n4(img: sitk.Image, mask: sitk.Image) -> sitk.Image:
     return sitk.Cast(img / sitk.Exp(log_bias), sitk.sitkFloat32)
 
 
-def match_intensity(moving_arr, moving_mask, ref_arr, ref_mask):
-    q = np.linspace(1, 99, 15)
+MATCH_QUANTILES = np.linspace(1, 99, 15)
+
+
+def build_anchors(mq, rq, m_range=None, r_range=None):
+    """Monotonic piecewise-linear anchors (moving x, reference y) from the 15 masked quantiles,
+    plus the outer anchors global min -> global min and global max -> global max (so background,
+    e.g. 0 outside the head, stays at the reference background instead of being lifted through
+    the 1st-percentile anchor). Duplicate x are removed (np.interp needs increasing x) together
+    with their y; y is kept non-decreasing."""
+    mq = [float(v) for v in mq]
+    rq = [float(v) for v in rq]
+    if m_range is not None and r_range is not None:
+        mq = [min(float(m_range[0]), mq[0])] + mq + [max(float(m_range[1]), mq[-1])]
+        rq = [min(float(r_range[0]), rq[0])] + rq + [max(float(r_range[1]), rq[-1])]
+    mx, uniq = np.unique(np.asarray(mq, np.float64), return_index=True)
+    rx = np.maximum.accumulate(np.asarray(rq, np.float64)[uniq])
+    return mx, rx
+
+
+def match_anchors(moving_arr, moving_mask, ref_arr, ref_mask):
+    """(moving x, reference y) anchors for match_intensity; see build_anchors."""
     mv = np.asarray(moving_arr, np.float32)
     ra = np.asarray(ref_arr)
     mm, rm = np.asarray(moving_mask) > 0, np.asarray(ref_mask) > 0
@@ -131,8 +150,14 @@ def match_intensity(moving_arr, moving_mask, ref_arr, ref_mask):
         raise ValueError("match_intensity: array and mask shapes differ")
     if not mm.any() or not rm.any():
         raise ValueError("match_intensity: empty mask, nothing to match")
-    mq = np.percentile(mv[mm], q)
-    rq = np.percentile(ra[rm], q)
-    mq, uniq = np.unique(mq, return_index=True)  # np.interp needs increasing x
-    rq = rq[uniq]
-    return np.interp(mv, mq, rq).astype(np.float32)
+    return build_anchors(np.percentile(mv[mm], MATCH_QUANTILES), np.percentile(ra[rm], MATCH_QUANTILES),
+                         (float(mv.min()), float(mv.max())), (float(ra.min()), float(ra.max())))
+
+
+def apply_anchors(arr, mx, rx):
+    return np.interp(np.asarray(arr, np.float32), mx, rx).astype(np.float32)
+
+
+def match_intensity(moving_arr, moving_mask, ref_arr, ref_mask):
+    """Masked quantile matching of moving onto ref, with global min/max outer anchors."""
+    return apply_anchors(moving_arr, *match_anchors(moving_arr, moving_mask, ref_arr, ref_mask))

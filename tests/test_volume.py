@@ -86,6 +86,34 @@ def test_match_intensity_removes_global_scale():
     assert abs(a - b) / b < 0.02
 
 
+def test_match_intensity_keeps_background_at_reference_background():
+    # Background (outside the mask, 0) must not be lifted to grey through the 1st-percentile anchor.
+    ref = phantom()
+    ref_bg = ref.copy()
+    ref_bg[ref == 0] = 7.0  # the reference background level
+    mov = ref * 1.7 + 120
+    mov[ref == 0] = 0.0
+    m = ref > 0
+    out = match_intensity(mov, m, ref_bg, m)
+    assert np.allclose(out[~m], 7.0, atol=1e-3)
+    assert abs(np.median(out[m]) - np.median(ref[m])) / np.median(ref[m]) < 0.02
+    # global max -> global max, and the mapping stays monotonic
+    assert out.max() == pytest.approx(ref_bg.max(), rel=1e-5)
+    order = np.argsort(mov.ravel(), kind="stable")
+    assert (np.diff(out.ravel()[order]) >= -1e-3).all()
+
+
+def test_match_anchors_dedupe():
+    # a constant masked region (all quantiles equal) must still give an increasing x for interp
+    ref = np.zeros((4, 8, 8), np.float32)
+    ref[:, 2:6, 2:6] = 500
+    mov = ref * 2
+    mx, rx = volume.match_anchors(mov, mov > 0, ref, ref > 0)
+    assert (np.diff(mx) > 0).all() and (np.diff(rx) >= 0).all()
+    out = volume.apply_anchors(mov, mx, rx)
+    assert np.allclose(out, ref)
+
+
 def test_n4_flattens_bias():
     ph = phantom()
     ramp = np.linspace(0.6, 1.4, ph.shape[2], dtype=np.float32)[None, None, :]

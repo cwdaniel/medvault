@@ -83,6 +83,20 @@ def test_diff_zero_for_identical(pair3d):
     assert (img[..., 3][mask] == 0).all() and (img[..., 3][~mask] == 0).all()
 
 
+def test_matched_background_stays_dark_2d(stack2d):
+    # render's match.json path keeps the earlier background at the reference background (~0)
+    d = prepare.cache_dir(stack2d, "UE")
+    mq = json.loads((d / "match.json").read_text())
+    assert {"moving_range", "reference_range"} <= set(mq)
+    shown = render.side_array(stack2d, "UE", "axial", 12, aligned=True, normalized=True)
+    ref = render.side_array(stack2d, "UR", "axial", 12)
+    mask = np.load(d / "ref_mask.npy")[12] > 0
+    corner = np.zeros_like(mask)
+    corner[:4, :4] = True  # well outside the head
+    assert not (mask & corner).any()
+    assert np.abs(shown[corner]).max() <= np.abs(ref[corner]).max() + 0.01 * np.abs(ref).max()
+
+
 def test_slice_info_2d(stack2d):
     sm = json.loads((prepare.cache_dir(stack2d, "UE") / "slice_map.json").read_text())
     for k in (0, 7, 23):

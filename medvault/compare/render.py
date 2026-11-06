@@ -20,6 +20,7 @@ from .. import imaging
 from . import store
 from .prepare import cache_dir
 from .register import inplane_slice
+from .volume import apply_anchors, build_anchors
 
 _META = {"color": False, "invert": False, "wc": None, "ww": None}
 
@@ -94,12 +95,11 @@ def _img(arr, geom):
 
 
 def _apply_match(arr, match):
-    """Quantile mapping exactly as volume.match_intensity (duplicates removed from the moving
-    quantiles together with their reference values)."""
-    mq = np.asarray(match["moving_quantiles"], np.float64)
-    rq = np.asarray(match["reference_quantiles"], np.float64)
-    mq, uniq = np.unique(mq, return_index=True)
-    return np.interp(np.asarray(arr, np.float32), mq, rq[uniq]).astype(np.float32)
+    """Quantile mapping exactly as volume.match_intensity (same anchors, incl. the global
+    min/max outer anchors when match.json has them)."""
+    mx, rx = build_anchors(match["moving_quantiles"], match["reference_quantiles"],
+                           match.get("moving_range"), match.get("reference_range"))
+    return apply_anchors(arr, mx, rx)
 
 
 @functools.lru_cache(maxsize=4)

@@ -15,12 +15,13 @@ from .. import config, db, imaging
 from ..importer import _safe
 from . import pairing, store
 from .register import canonical_grid, map_slices, ncc, register, resample
-from .volume import GeometryError, head_mask, load_volume, match_intensity, n4
+from .volume import (MATCH_QUANTILES, GeometryError, head_mask, load_volume, match_intensity,
+                     n4)
 
 log = logging.getLogger("medvault.compare.prepare")
 
 _EXPECTED = (GeometryError, ValueError, RuntimeError)
-_QUANTILES = np.linspace(1, 99, 15)
+_QUANTILES = MATCH_QUANTILES
 
 
 def cache_dir(set_id, series_uid) -> Path:
@@ -135,7 +136,9 @@ def _prep_stack(d, ref, mov, ref_mask, mov_mask, tx, quantitative, plane, ref_n)
     else:
         (d / "match.json").write_text(json.dumps({
             "moving_quantiles": [float(v) for v in np.percentile(mov_arr[mm], _QUANTILES)],
-            "reference_quantiles": [float(v) for v in np.percentile(ref_arr[rm], _QUANTILES)]}))
+            "reference_quantiles": [float(v) for v in np.percentile(ref_arr[rm], _QUANTILES)],
+            "moving_range": [float(mov_arr.min()), float(mov_arr.max())],
+            "reference_range": [float(ref_arr.min()), float(ref_arr.max())]}))
         shown = match_intensity(mov_arr, mm, ref_arr, rm)
     # quality only (never displayed): linear full resample of the normalised earlier volume
     shown_img = sitk.GetImageFromArray(shown)
