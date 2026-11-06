@@ -16,7 +16,7 @@ from ..importer import _safe
 from . import pairing, store
 from .register import canonical_grid, map_slices, ncc, register, resample
 from .volume import (MATCH_QUANTILES, GeometryError, head_mask, load_volume, match_intensity,
-                     n4)
+                     n4, to_um2_per_s)
 
 log = logging.getLogger("medvault.compare.prepare")
 
@@ -76,8 +76,11 @@ class _Ref:
     """The reference volume with its head mask and bias-corrected copy, computed once per set."""
 
     def __init__(self, img, quantitative):
-        self.img = img
         self.mask = head_mask(img)
+        self.adc_units = None
+        if quantitative:  # ADC: unify the stored units to x10^-6 mm2/s before anything is cached
+            img, self.adc_units = to_um2_per_s(img, self.mask)
+        self.img = img
         self.corrected = img if quantitative else n4(img, self.mask)
 
 
@@ -162,12 +165,15 @@ def prepare_member(set_id, series_uid, progress=None, _ref=None):
 
     rinfo = pairing.classify(rs, rstudy, rhead)
     xray = (rs.get("modality") or "").upper() in ("CR", "DX")
-    quantitative = rinfo.quantitative
+    quantitative = rinfo.quantitative or st["kind"] == "adc"
     if _ref is None:
         _ref = _Ref(load_volume(ref_uid), quantitative)
     ref, ref_mask = _ref.img, _ref.mask
     mov = load_volume(series_uid)
     mov_mask = head_mask(mov)
+    mov_units = None
+    if quantitative:
+        mov, mov_units = to_um2_per_s(mov, mov_mask)
     tx = register(ref, mov, ref_mask, mov_mask)
 
     d = cache_dir(set_id, series_uid)
@@ -183,6 +189,8 @@ def prepare_member(set_id, series_uid, progress=None, _ref=None):
     info = {"dims": dims, "planes": planes, "n": n, "quality": float(quality),
             "ref_scanner": pairing.scanner_label(rhead), "mov_scanner": pairing.scanner_label(mhead),
             "ref_date": rdate, "mov_date": mdate, "seq_label": rdesc}
+    if quantitative:  # unit each series was stored in; the cache is x10^-6 mm2/s for both
+        info["adc_units"] = {"ref": _ref.adc_units, "mov": mov_units}
     store.update_member(set_id, series_uid, status="ready", message=None,
                         auto_quality=float(quality), info=info)
     if progress:
@@ -203,7 +211,7 @@ def prepare_set(set_id, progress=None) -> None:
         try:
             rs, rstudy, rhead = _series_context(s["reference_series_uid"])[:3]
             ref = _Ref(load_volume(s["reference_series_uid"]),
-                       pairing.classify(rs, rstudy, rhead).quantitative)
+                       pairing.classify(rs, rstudy, rhead).quantitative or s["kind"] == "adc")
         except _EXPECTED as e:
             rdesc = _series_context(s["reference_series_uid"])[3]
             ref_err = str(e) if rdesc in str(e) else f"{rdesc}: {e}"

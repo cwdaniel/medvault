@@ -152,7 +152,8 @@ def test_3d_orientation(pair3d):
 # ---- ADC units, sigma, readiness, X-ray ------------------------------------------------------
 
 def _fake_adc(mv, scale, delta_mm2s, tag="A"):
-    """A hand-built ready ADC set: reference 0.8e-3*scale (x scale units), earlier lower by delta."""
+    """A hand-built ready ADC set as prepare caches it (x10^-6 mm2/s, i.e. scale=1e6): reference
+    0.8e-3 mm2/s, earlier lower by delta (mm2/s)."""
     uid_r, uid_e = f"R{tag}", f"E{tag}"
     sid = store.create_set("brain", uid_r, [uid_e], "adc", "ADC")
     shape = (6, 8, 8)
@@ -167,19 +168,29 @@ def _fake_adc(mv, scale, delta_mm2s, tag="A"):
                  ("mov_unaligned_norm", old), ("ref_mask", mask)):
         np.save(d / f"{n}.npy", a)
     store.update_member(sid, uid_e, status="ready", info={
-        "dims": "3d", "planes": ["axial", "coronal", "sagittal"], "n": {"axial": 6}})
+        "dims": "3d", "planes": ["axial", "coronal", "sagittal"], "n": {"axial": 6},
+        "adc_units": {"ref": "1e-6", "mov": "1e-6"}})
     return sid, uid_e, mask
 
 
-@pytest.mark.parametrize("scale", [1.0, 1.0e6])
-def test_adc_window_in_both_units(mv, scale):
-    sid, ue, _ = _fake_adc(mv, scale, 0.0)
-    wc, ww = render.shared_window(sid, ue, "axial", 3, True)
-    assert wc == pytest.approx(1.75e-3 * scale, rel=1e-5)
-    assert ww == pytest.approx(1.5e-3 * scale, rel=1e-5)
+def test_adc_window_is_fixed(mv):
+    sid, ue, _ = _fake_adc(mv, 1.0e6, 0.0)
+    for normalized in (True, False):
+        assert render.shared_window(sid, ue, "axial", 3, normalized) == (1750.0, 1500.0)
+        assert render.pane_window(sid, ue, "axial", 3, True, normalized) == (1750.0, 1500.0)
 
 
-@pytest.mark.parametrize("scale", [1.0, 1.0e6])
+def test_adc_cache_from_before_unit_fix_is_refused(mv):
+    # an ADC member prepared before units were unified may mix x10^-3 and x10^-6 values
+    sid, ue, _ = _fake_adc(mv, 1.0e6, 0.0)
+    store.update_member(sid, ue, info={"dims": "3d", "planes": ["axial"], "n": {"axial": 6}})
+    with pytest.raises(ValueError, match="prepare"):
+        render.diff_png(sid, ue, "axial", 3)
+    with pytest.raises(ValueError, match="prepare"):
+        render.side_png(sid, ue, "axial", 3, True, True)
+
+
+@pytest.mark.parametrize("scale", [1.0e6])
 def test_adc_diff_scale_and_clip(mv, scale):
     # newer - older = +0.5e-3 mm2/s -> t = +0.5 -> rgb (255, 156, 156)
     sid, ue, mask = _fake_adc(mv, scale, 0.5e-3)

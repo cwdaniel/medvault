@@ -148,6 +148,9 @@ def _earlier_slice(d, m, plane, i, aligned, normalized):
 def _resolve(set_id, member, plane, index):
     """(cache dir, clamped index) for a member; ValueError if the plane isn't available."""
     info = _info(member)
+    if _set(set_id)["kind"] == "adc" and "adc_units" not in info:
+        raise ValueError("this ADC comparison was prepared by an older MedVault that did not "
+                         "unify ADC units; prepare it again")
     if plane not in (info.get("planes") or []):
         raise ValueError(f"plane {plane!r} is not available for this series")
     d = cache_dir(set_id, member["series_uid"])
@@ -173,25 +176,21 @@ def side_array(set_id, series_uid, plane, index, aligned=True, normalized=True, 
 
 # ---- windows and PNGs --------------------------------------------------------------------------
 
-def _adc_scale(vals):
-    hi = float(np.percentile(vals, 99.5)) if vals.size else 0.0
-    return 1.0e6 if hi > 0.1 else 1.0  # stored as x10^-6 mm2/s vs mm2/s
+ADC_WINDOW = (1000.0, 2500.0)  # x10^-6 mm2/s, the unit prepare stores every ADC map in
 
 
 def shared_window(set_id, earlier_uid, plane, index, normalized) -> tuple:
     """(center, width) shared by both sides: 0.5-99.5 percentile of the reference slice inside its
-    mask. ADC: fixed 1.0e-3..2.5e-3 mm2/s scaled to the stored units."""
+    mask. ADC: the fixed 1000..2500 x10^-6 mm2/s (1.0-2.5 x10^-3 mm2/s)."""
     s = _set(set_id)
     m = _member(s, earlier_uid)
     d, i = _resolve(set_id, m, plane, index)
-    ref = _ref_slice(d, m, plane, i, normalized)
-    mask = _mask_slice(d, m, plane, i)
-    vals = ref[mask] if mask.any() else ref.ravel()
     if s["kind"] == "adc":
-        k = _adc_scale(vals)
-        lo, hi = 1.0e-3 * k, 2.5e-3 * k
+        lo, hi = ADC_WINDOW
     else:
-        lo, hi = np.percentile(vals, (0.5, 99.5))
+        ref = _ref_slice(d, m, plane, i, normalized)
+        mask = _mask_slice(d, m, plane, i)
+        lo, hi = np.percentile(ref[mask] if mask.any() else ref.ravel(), (0.5, 99.5))
     return float((lo + hi) / 2), float(max(hi - lo, 1e-6))
 
 
@@ -309,10 +308,9 @@ def diff_png(set_id, earlier_uid, plane, index) -> bytes:
     new = _ref_slice(d, m, plane, i, True)
     old = _earlier_slice(d, m, plane, i, True, True)
     mask = _mask_slice(d, m, plane, i)
-    sel = new[mask] if mask.any() else new.ravel()
     diff = new.astype(np.float64) - old
-    if s["kind"] == "adc":
-        t = np.clip(diff / _adc_scale(sel) * 1e3, -1.0, 1.0)
+    if s["kind"] == "adc":  # x10^-6 -> x10^-3 mm2/s, clipped to +-1.0
+        t = np.clip(diff / 1000.0, -1.0, 1.0)
     else:
         t = np.clip(diff / _sigma(d, m), -3, 3) / 3
     alpha = np.where(mask, _diff_alpha(t), 0).astype(np.uint8)

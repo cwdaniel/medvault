@@ -153,3 +153,38 @@ def test_reference_bias_corrected_once_per_set(mv, monkeypatch):
     prepare.prepare_set(sid)
     assert all(m["status"] == "ready" for m in store.get_set(sid)["members"])
     assert len(calls) == 1 + 3  # reference once, then one per earlier scan
+
+
+def test_adc_units_unified_to_um2_per_s(mv):
+    # Philips-style dADC stored in x10^-3 mm2/s (~0.3-1.5) vs Siemens ADC in x10^-6 mm2/s (300-1500)
+    from medvault.compare import render
+    ph = phantom(shape=(24, 64, 64), spacing=(4, 1.5, 1.5))
+    v = np.where(ph > 0, ph + 800, 0).astype(np.float32)  # 1100..2300 x10^-6 mm2/s
+    _study(mv, "R", "20260130", "t", v * 1.0e-3, (4, 1.5, 1.5), "dADC")
+    _study(mv, "E", "20240206", "t", v, (4, 1.5, 1.5), "AX DIFFUSION_ADC")
+    sid = store.create_set("brain", "UR", ["UE"], "adc", "dADC")
+    prepare.prepare_set(sid)
+    m = store.get_set(sid)["members"][0]
+    assert m["status"] == "ready", m["message"]
+    assert m["info"]["adc_units"] == {"ref": "1e-3", "mov": "1e-6"}
+    d = prepare.cache_dir(sid, "UE")
+    ref, mov = np.load(d / "ref_n4.npy"), np.load(d / "mov_n4.npy")
+    tissue = v > 0
+    for a in (ref, mov):
+        assert abs(np.median(a[tissue]) - np.median(v[tissue])) / np.median(v[tissue]) < 0.01
+        assert abs(a[tissue].max() - v.max()) / v.max() < 0.01
+    # both panes use the same fixed window and are visibly not black
+    k = 12
+    w_ref = render.pane_window(sid, "UR", "axial", k, True, True, earlier_uid="UE")
+    w_old = render.pane_window(sid, "UE", "axial", k, True, True)
+    assert w_ref == w_old == (1750.0, 1500.0)
+    import io
+    from PIL import Image
+    mask = np.load(d / "ref_mask.npy")[k] > 0
+    for png in (render.side_png(sid, "UR", "axial", k, True, True, earlier_uid="UE"),
+                render.side_png(sid, "UE", "axial", k, True, True)):
+        g = np.array(Image.open(io.BytesIO(png)), float)
+        assert g[mask].mean() > 20
+    # identical tissue -> the difference map is (almost) fully transparent
+    diff = np.array(Image.open(io.BytesIO(render.diff_png(sid, "UE", "axial", k))))
+    assert (diff[..., 3][mask] == 0).mean() > 0.95

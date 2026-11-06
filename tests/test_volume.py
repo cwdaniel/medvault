@@ -114,6 +114,15 @@ def test_match_anchors_dedupe():
     assert np.allclose(out, ref)
 
 
+@pytest.mark.parametrize("scale, label, factor", [(1.0e-6, "1", 1.0e6), (1.0e-3, "1e-3", 1.0e3),
+                                                  (1.0, "1e-6", 1.0)])
+def test_adc_units_detected_per_series(scale, label, factor):
+    # phantom values 300..1500 are ADC in x10^-6 mm2/s; the same tissue stored in other units
+    ph = phantom()
+    m = ph > 0
+    assert volume.adc_units(ph * scale, m) == (label, factor)
+
+
 def test_n4_flattens_bias():
     ph = phantom()
     ramp = np.linspace(0.6, 1.4, ph.shape[2], dtype=np.float32)[None, None, :]

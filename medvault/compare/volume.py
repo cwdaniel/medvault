@@ -122,6 +122,30 @@ def n4(img: sitk.Image, mask: sitk.Image) -> sitk.Image:
     return sitk.Cast(img / sitk.Exp(log_bias), sitk.sitkFloat32)
 
 
+def adc_units(arr, mask):
+    """(label, factor) of an ADC map's stored units, detected from the series' own masked value
+    range; multiplying by factor gives x10^-6 mm2/s (um2/s). Brain/CSF ADC is ~0.3-3.5e-3 mm2/s,
+    so the 99th percentile in the head is ~3e-3 (mm2/s, label "1"), ~3 (x10^-3, "1e-3", e.g.
+    Philips dADC) or ~3000 (x10^-6, "1e-6", e.g. Siemens); the cut-offs sit between them on a
+    log scale."""
+    a = np.asarray(arr)
+    m = np.asarray(mask) > 0
+    vals = a[m] if m.any() else a.ravel()
+    hi = float(np.percentile(vals, 99)) if vals.size else 0.0
+    if hi < 0.1:
+        return "1", 1.0e6
+    if hi < 100.0:
+        return "1e-3", 1.0e3
+    return "1e-6", 1.0
+
+
+def to_um2_per_s(img, mask):
+    """(ADC image in x10^-6 mm2/s, detected unit label)."""
+    label, factor = adc_units(sitk.GetArrayViewFromImage(img), sitk.GetArrayViewFromImage(mask))
+    img = sitk.Cast(img, sitk.sitkFloat32)
+    return (img if factor == 1.0 else sitk.Cast(img * factor, sitk.sitkFloat32)), label
+
+
 MATCH_QUANTILES = np.linspace(1, 99, 15)
 
 
