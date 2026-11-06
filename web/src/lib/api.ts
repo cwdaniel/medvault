@@ -67,6 +67,10 @@ export type SeriesDetail = SeriesRow & {
   info: { count: number; [k: string]: string | number }
   findings: Finding[]
   default_preset: string
+  /** a volume NIfTI can be built for the 3D view (CT/MR stacks; never X-rays or cine) */
+  has_3d: boolean
+  /** TotalSegmentator organ labels exist on the same grid as the CT volume */
+  has_labels: boolean
 }
 
 export type Job = {
