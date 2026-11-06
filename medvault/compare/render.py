@@ -252,6 +252,18 @@ def _diverging(t):
     return np.stack([r, g, b], -1).round().astype(np.uint8)
 
 
+DIFF_DEAD_ZONE = 0.1  # |t| below this is fully transparent
+
+
+def _diff_alpha(t):
+    """Opacity of the difference colour: 0 inside the dead-zone |t| < 0.1 (so tiny differences
+    don't wash a faint tint over all tissue and unchanged anatomy shows through), then rising
+    linearly to 85% at |t| = 1."""
+    a = np.abs(np.asarray(t, np.float64))
+    ramp = np.minimum(1.0, np.maximum(a - DIFF_DEAD_ZONE, 0.0) / (1.0 - DIFF_DEAD_ZONE))
+    return np.where(a < DIFF_DEAD_ZONE, 0.0, np.rint(255 * 0.85 * ramp))
+
+
 def diff_png(set_id, earlier_uid, plane, index) -> bytes:
     """Signed (newer - older) / sigma of the reference inside its mask, clipped to +-3 (ADC: the
     difference in x10^-3 mm2/s clipped to +-1). Blue = older brighter, red = newer brighter,
@@ -268,8 +280,7 @@ def diff_png(set_id, earlier_uid, plane, index) -> bytes:
         t = np.clip(diff / _adc_scale(sel) * 1e3, -1.0, 1.0)
     else:
         t = np.clip(diff / _sigma(d, m), -3, 3) / 3
-    # unchanged tissue is transparent so the greyscale anatomy shows through when composited
-    alpha = np.where(mask, np.rint(255 * 0.85 * np.minimum(1.0, np.abs(t))), 0).astype(np.uint8)
+    alpha = np.where(mask, _diff_alpha(t), 0).astype(np.uint8)
     rgba = np.dstack([_diverging(t), alpha])
     return _png(Image.fromarray(rgba, "RGBA"))
 

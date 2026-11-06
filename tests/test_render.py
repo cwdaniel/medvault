@@ -149,7 +149,8 @@ def test_adc_diff_scale_and_clip(mv, scale):
     assert (img[..., 0][m] == 255).all()
     assert (np.abs(img[..., 1][m].astype(int) - 156) <= 1).all()
     assert (img[..., 3][~m] == 0).all()
-    assert (np.abs(img[..., 3][m].astype(int) - 108) <= 1).all()
+    # dead-zone below |t| = 0.1, then linear: round(255 * 0.85 * (0.5 - 0.1) / 0.9) = 96
+    assert (np.abs(img[..., 3][m].astype(int) - 96) <= 1).all()
     # +2e-3 clips at t = +1.0 -> g = 56 ; -2e-3 -> blue side, red channel 56
     sid2, ue2, _ = _fake_adc(mv, scale, 2.0e-3, "B")
     hi = np.array(_dec(render.diff_png(sid2, ue2, "axial", 3)))[..., :3][m]
@@ -157,6 +158,15 @@ def test_adc_diff_scale_and_clip(mv, scale):
     sid3, ue3, _ = _fake_adc(mv, scale, -2.0e-3, "C")
     lo = np.array(_dec(render.diff_png(sid3, ue3, "axial", 3)))[..., :3][m]
     assert (np.abs(lo[:, 0].astype(int) - 56) <= 1).all()
+
+
+@pytest.mark.parametrize("delta, alpha", [(0.05e-3, 0), (0.0999e-3, 0), (0.1e-3, 0),
+                                          (0.55e-3, 108), (1.0e-3, 217), (1.5e-3, 217)])
+def test_diff_alpha_dead_zone(mv, delta, alpha):
+    # tiny differences (|t| < 0.1) are fully transparent: no faint wash over all tissue
+    sid, ue, mask = _fake_adc(mv, 1.0e6, delta)
+    img = np.array(_dec(render.diff_png(sid, ue, "axial", 3)))
+    assert (np.abs(img[..., 3][mask[3] > 0].astype(int) - alpha) <= 1).all()
 
 
 def test_diff_sigma_is_volume_wide(pair3d):
