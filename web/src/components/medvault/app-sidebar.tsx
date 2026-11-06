@@ -1,0 +1,116 @@
+"use client"
+
+// Left navigation, adapted from shadcn's dashboard-01 block (inset sidebar).
+
+import * as React from "react"
+import { DiscIcon, HeartPulseIcon, MessageSquareTextIcon, ScanLineIcon, LoaderIcon, CircleAlertIcon, CheckIcon } from "lucide-react"
+import {
+  Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupContent, SidebarGroupLabel,
+  SidebarHeader, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarRail,
+} from "@/components/ui/sidebar"
+import { Badge } from "@/components/ui/badge"
+import { fmtDate } from "@/lib/api"
+import { cn } from "@/lib/utils"
+import { useMV } from "./store"
+
+export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
+  const { studies, study, view, openStudy, openChat, setDialog, jobs } = useMV()
+  return (
+    <Sidebar collapsible="offcanvas" {...props}>
+      <SidebarHeader>
+        <SidebarMenu>
+          <SidebarMenuItem>
+            <SidebarMenuButton className="data-[slot=sidebar-menu-button]:p-1.5!" render={<div />}>
+              <ScanLineIcon className="size-5! text-info" />
+              <span className="text-base font-semibold">Med<span className="text-info">Vault</span></span>
+            </SidebarMenuButton>
+          </SidebarMenuItem>
+        </SidebarMenu>
+      </SidebarHeader>
+
+      <SidebarContent>
+        <SidebarGroup>
+          <SidebarGroupContent>
+            <SidebarMenu>
+              <SidebarMenuItem>
+                <SidebarMenuButton isActive={view.kind === "chat"} onClick={openChat} tooltip="Ask the medical AI anything — no image needed">
+                  <MessageSquareTextIcon /> <span>Ask the AI</span>
+                </SidebarMenuButton>
+              </SidebarMenuItem>
+              <SidebarMenuItem>
+                <SidebarMenuButton onClick={() => setDialog("profile")}>
+                  <HeartPulseIcon /> <span>My health info</span>
+                </SidebarMenuButton>
+              </SidebarMenuItem>
+              <SidebarMenuItem>
+                <SidebarMenuButton onClick={() => setDialog("import")}>
+                  <DiscIcon /> <span>Import a disc or folder</span>
+                </SidebarMenuButton>
+              </SidebarMenuItem>
+            </SidebarMenu>
+          </SidebarGroupContent>
+        </SidebarGroup>
+
+        <SidebarGroup>
+          <SidebarGroupLabel>Studies</SidebarGroupLabel>
+          <SidebarGroupContent>
+            <SidebarMenu>
+              {studies.map((s) => (
+                <SidebarMenuItem key={s.study_uid}>
+                  <SidebarMenuButton
+                    size="lg"
+                    className="h-auto py-2"
+                    isActive={view.kind === "study" && study?.study_uid === s.study_uid}
+                    onClick={() => openStudy(s.study_uid)}
+                  >
+                    <div className="flex min-w-0 flex-col gap-1">
+                      <span className="truncate font-medium">{s.description || "Untitled study"}</span>
+                      <span className="flex flex-wrap items-center gap-1 text-xs text-muted-foreground">
+                        {fmtDate(s.study_date)}
+                        {(s.modalities || "").split(",").filter(Boolean).map((m) => (
+                          <Badge key={m} variant="secondary" className="h-4 px-1.5 text-[10px]">{m}</Badge>
+                        ))}
+                        {s.flags ? (
+                          <Badge className="h-4 bg-flag/15 px-1.5 text-[10px] text-flag">{s.flags} flagged</Badge>
+                        ) : s.analyzed ? (
+                          <Badge className="h-4 bg-ok/15 px-1.5 text-[10px] text-ok">reviewed</Badge>
+                        ) : null}
+                      </span>
+                    </div>
+                  </SidebarMenuButton>
+                </SidebarMenuItem>
+              ))}
+              {!studies.length && <div className="px-2 text-sm text-muted-foreground">No studies yet — insert a disc or use Import.</div>}
+            </SidebarMenu>
+          </SidebarGroupContent>
+        </SidebarGroup>
+      </SidebarContent>
+
+      <SidebarFooter>
+        <div className="px-2 text-xs font-medium text-muted-foreground">Activity</div>
+        <div className="flex max-h-56 flex-col gap-2 overflow-auto px-2 pb-1">
+          {jobs.slice(0, 6).map((j) => (
+            <div key={j.id} className="text-xs">
+              <div className="flex items-center gap-1.5">
+                {j.status === "running" || j.status === "queued" ? <LoaderIcon className="size-3 animate-spin text-info" />
+                  : j.status === "error" ? <CircleAlertIcon className="size-3 text-destructive" />
+                  : <CheckIcon className="size-3 text-ok" />}
+                <span className="truncate font-medium">{j.kind === "import" ? "Import" : "AI"}: {j.target}</span>
+              </div>
+              <div className={cn("mt-0.5 line-clamp-2 break-words text-muted-foreground", j.status === "error" && "text-destructive")} title={j.message}>
+                {j.message}
+              </div>
+              {(j.status === "running" || j.status === "queued") && (
+                <div className="mt-1 h-1 overflow-hidden rounded bg-muted">
+                  <div className="h-full bg-info transition-all" style={{ width: `${Math.round(j.progress * 100)}%` }} />
+                </div>
+              )}
+            </div>
+          ))}
+          {!jobs.length && <div className="text-xs text-muted-foreground">Nothing yet</div>}
+        </div>
+      </SidebarFooter>
+      <SidebarRail />
+    </Sidebar>
+  )
+}

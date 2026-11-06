@@ -1,0 +1,46 @@
+"use client"
+
+// MedVault dashboard. Shell from shadcn's dashboard-01 block: inset sidebar + site header.
+
+import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar"
+import { AppSidebar } from "@/components/medvault/app-sidebar"
+import { SiteHeader } from "@/components/medvault/site-header"
+import { StudyView } from "@/components/medvault/study-view"
+import { ChatView } from "@/components/medvault/chat-view"
+import { DetailsDialog, ImportDialog, ProfileDialog } from "@/components/medvault/dialogs"
+import { MVProvider, useMV } from "@/components/medvault/store"
+
+function Main() {
+  const { view } = useMV()
+  if (view.kind === "study") return <StudyView />
+  if (view.kind === "chat") return <ChatView />
+  return (
+    <div className="m-auto max-w-md p-6 text-center leading-relaxed text-muted-foreground">
+      <h2 className="mb-2 text-xl font-semibold text-foreground">Insert an imaging CD</h2>
+      <p>MedVault copies the images automatically, then MedGemma and TotalSegmentator start reading them.
+        You can also import a folder you&apos;ve already copied.</p>
+    </div>
+  )
+}
+
+export default function Page() {
+  return (
+    <MVProvider>
+      <SidebarProvider
+        className="h-full"
+        style={{ "--sidebar-width": "calc(var(--spacing) * 72)", "--header-height": "calc(var(--spacing) * 12)" } as React.CSSProperties}
+      >
+        <AppSidebar variant="inset" />
+        <SidebarInset className="min-h-0 overflow-hidden">
+          <SiteHeader />
+          <div className="flex min-h-0 flex-1 flex-col">
+            <Main />
+          </div>
+        </SidebarInset>
+      </SidebarProvider>
+      <ProfileDialog />
+      <DetailsDialog />
+      <ImportDialog />
+    </MVProvider>
+  )
+}

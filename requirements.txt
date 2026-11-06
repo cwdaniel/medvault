@@ -1,0 +1,15 @@
+fastapi>=0.110
+uvicorn>=0.29
+pydicom>=3.0
+numpy
+pillow
+requests
+SimpleITK
+# decoders for compressed DICOM (most CDs use JPEG / JPEG 2000 / JPEG-LS / RLE)
+pylibjpeg>=2.0
+pylibjpeg-libjpeg
+pylibjpeg-openjpeg
+pylibjpeg-rle
+python-gdcm
+# CT organ mapping (installs after PyTorch; setup.bat handles the order)
+TotalSegmentator

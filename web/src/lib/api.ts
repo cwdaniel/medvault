@@ -1,0 +1,105 @@
+// Thin client for the MedVault Python API (medvault/app.py). Same origin in production;
+// in `npm run dev` Next forwards /api to the Python server (see next.config.ts).
+
+export type Status = {
+  ollama: { ok: boolean; vision_ok: boolean; text_ok: boolean; vision_model: string; text_model: string; message: string }
+  totalseg: boolean
+  watcher: string
+  media: { root: string; label: string; type: string }[]
+  data_dir: string
+  auto_analyze: boolean
+}
+
+export type StudySummary = {
+  study_uid: string
+  patient_name: string | null
+  study_date: string | null
+  description: string | null
+  modalities: string | null
+  source: string | null
+  summary: string | null
+  series_count: number
+  flags: number
+  analyzed: boolean
+}
+
+export type SeriesRow = {
+  series_uid: string
+  study_uid: string
+  modality: string
+  description: string | null
+  body_part: string | null
+  series_number: number | null
+  num_files: number
+  path: string
+  hidden: number
+  flags: number
+  seg: boolean
+}
+
+export type Study = StudySummary & {
+  reason: string | null
+  clinical_notes: string | null
+  patient_line: string
+  series: SeriesRow[]
+}
+
+export type SegResult = {
+  error?: string
+  structures: { name: string; volume_ml: number; mean_hu: number; slice: number | null }[]
+  flags: { structure: string; ratio: number; left_ml: number; right_ml: number; slice: number | null; note: string }[]
+  not_found: string[]
+  overlay: boolean
+}
+
+export type Finding = {
+  id: number
+  study_uid: string
+  series_uid: string | null
+  kind: "vision" | "totalseg" | "summary" | "question"
+  image_index: number | null
+  title: string | null
+  content: string | SegResult
+  created_at: number
+}
+
+export type SeriesDetail = SeriesRow & {
+  info: { count: number; [k: string]: string | number }
+  findings: Finding[]
+  default_preset: string
+}
+
+export type Job = {
+  id: number
+  kind: "import" | "analyze"
+  target: string
+  status: "queued" | "running" | "done" | "error"
+  message: string
+  progress: number
+}
+
+export type Profile = Record<"dob" | "sex" | "conditions" | "medications" | "allergies" | "surgeries" | "family" | "other", string> & {
+  from_disc: { dob: string; sex: string }
+  data_dir: string
+}
+
+export type ChatMessage = { role: "user" | "assistant"; content: string; created_at: number }
+export type Conversation = { conv_id: number; first: string; updated: number }
+export type Highlight = { label: string; note: string; box: [number, number, number, number] }
+
+export async function api<T = unknown>(url: string, opts: RequestInit = {}): Promise<T> {
+  const r = await fetch(url, { headers: { "Content-Type": "application/json" }, ...opts })
+  const j = await r.json().catch(() => ({}))
+  if (!r.ok) throw new Error(j.detail || j.error || r.statusText)
+  return j as T
+}
+
+export const post = <T = unknown>(url: string, body: unknown, method = "POST") =>
+  api<T>(url, { method, body: JSON.stringify(body) })
+
+export const enc = encodeURIComponent
+
+export const fmtDate = (d?: string | null) =>
+  d && d.length === 8 ? `${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6)}` : d || ""
+
+export const seriesUrl = (uid: string) => `/api/series/${enc(uid)}`

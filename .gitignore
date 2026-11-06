@@ -1,0 +1,20 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Local settings (machine-specific; config.example.env is the template)
+config.env
+
+# Patient data must never be committed. MedVault keeps it in MEDVAULT_DATA (C:\MedVault),
+# outside this folder; these catch dev/test copies made inside it.
+data/
+dev/data/
+dev/fakecd/
+*.dcm
+*.db
+*.nii
+*.nii.gz
+*.npz
+*.npy

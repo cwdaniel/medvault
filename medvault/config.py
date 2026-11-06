@@ -1,0 +1,47 @@
+"""MedVault settings. Override any of these with environment variables
+(set them in config.env next to start.bat)."""
+import os
+from pathlib import Path
+
+
+def _env(name, default):
+    return os.environ.get(name, default)
+
+
+# Where everything is stored: imported DICOMs, the database, AI outputs.
+DATA_DIR = Path(_env("MEDVAULT_DATA", r"C:\MedVault")).expanduser()
+LIBRARY_DIR = DATA_DIR / "library"      # organised copies: <study>/<series>/<instance>.dcm
+RESULTS_DIR = DATA_DIR / "results"      # TotalSegmentator output etc.
+DB_PATH = DATA_DIR / "medvault.db"
+
+# Dashboard address. 127.0.0.1 = only this PC can open it (keep it that way).
+HOST = _env("MEDVAULT_HOST", "127.0.0.1")
+PORT = int(_env("MEDVAULT_PORT", "8765"))
+
+# Ollama
+OLLAMA_URL = _env("OLLAMA_URL", "http://127.0.0.1:11434")
+# Model that reads images. Must support vision. If your medgemma:27b tag is
+# text-only, the dashboard tells you and you can switch this to medgemma:4b.
+VISION_MODEL = _env("MEDVAULT_VISION_MODEL", "medgemma:27b")
+# Model that writes the combined study summary from the per-image notes.
+TEXT_MODEL = _env("MEDVAULT_TEXT_MODEL", "medgemma:27b")
+OLLAMA_TIMEOUT = int(_env("MEDVAULT_OLLAMA_TIMEOUT", "600"))
+
+# How many images per series get sent to the vision model automatically.
+AUTO_SLICES_PER_SERIES = int(_env("MEDVAULT_AUTO_SLICES", "6"))
+
+# CD / USB watcher
+WATCH_DRIVES = _env("MEDVAULT_WATCH_DRIVES", "1") == "1"
+WATCH_INTERVAL_SEC = int(_env("MEDVAULT_WATCH_INTERVAL", "5"))
+WATCH_REMOVABLE_USB = _env("MEDVAULT_WATCH_USB", "1") == "1"
+# Run AI automatically as soon as a disc finishes importing.
+AUTO_ANALYZE = _env("MEDVAULT_AUTO_ANALYZE", "1") == "1"
+
+# TotalSegmentator
+TOTALSEG_CMD = _env("MEDVAULT_TOTALSEG_CMD", "TotalSegmentator")
+TOTALSEG_FAST = _env("MEDVAULT_TOTALSEG_FAST", "0") == "1"
+
+
+def ensure_dirs():
+    for d in (DATA_DIR, LIBRARY_DIR, RESULTS_DIR):
+        d.mkdir(parents=True, exist_ok=True)

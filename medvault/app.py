@@ -1,0 +1,269 @@
+"""MedVault web server: JSON API + the dashboard page."""
+import json
+import logging
+import shutil
+from pathlib import Path
+
+from fastapi import Body, FastAPI, HTTPException
+from fastapi.responses import FileResponse, JSONResponse, Response
+
+from . import analysis, config, db, imaging, jobs, ollama_client
+
+log = logging.getLogger("medvault.app")
+STATIC = Path(__file__).parent / "static"
+
+app = FastAPI(title="MedVault", docs_url=None, redoc_url=None)
+watcher = None  # set by run.py
+
+
+def _series_or_404(uid):
+    s = db.one("SELECT * FROM series WHERE series_uid=?", (uid,))
+    if not s:
+        raise HTTPException(404, "series not found")
+    return s
+
+
+# The dashboard is the Next.js app in web/, built to web/out by `npm run build` (setup.bat
+# does this). Until it's built, and always at /classic, the original single-file page is used.
+WEB_OUT = Path(__file__).resolve().parent.parent / "web" / "out"
+
+
+@app.get("/")
+def index():
+    if (WEB_OUT / "index.html").exists():
+        return FileResponse(WEB_OUT / "index.html")
+    return FileResponse(STATIC / "index.html")
+
+
+@app.get("/classic")
+def classic():
+    return FileResponse(STATIC / "index.html")
+
+
+@app.get("/api/status")
+def status():
+    return {
+        "ollama": ollama_client.status(),
+        "totalseg": analysis.totalseg_available(),
+        "watcher": getattr(watcher, "status", "off"),
+        "media": watcher.current_media() if watcher else [],
+        "data_dir": str(config.DATA_DIR),
+        "auto_analyze": config.AUTO_ANALYZE,
+    }
+
+
+@app.get("/api/studies")
+def studies():
+    out = db.rows("SELECT * FROM studies ORDER BY study_date DESC, imported_at DESC")
+    for s in out:
+        s["series_count"] = db.one("SELECT COUNT(*) n FROM series WHERE study_uid=? AND hidden=0",
+                                   (s["study_uid"],))["n"]
+        s["flags"] = db.one("SELECT COUNT(*) n FROM findings WHERE study_uid=? AND kind='vision' "
+                            "AND title='flag'", (s["study_uid"],))["n"]
+        s["analyzed"] = bool(db.one("SELECT 1 x FROM findings WHERE study_uid=? LIMIT 1", (s["study_uid"],)))
+    return out
+
+
+@app.get("/api/studies/{uid}")
+def study(uid: str):
+    s = db.one("SELECT * FROM studies WHERE study_uid=?", (uid,))
+    if not s:
+        raise HTTPException(404)
+    series = db.rows("SELECT * FROM series WHERE study_uid=? ORDER BY hidden, series_number", (uid,))
+    for se in series:
+        se["flags"] = db.one("SELECT COUNT(*) n FROM findings WHERE series_uid=? AND kind='vision' "
+                             "AND title='flag'", (se["series_uid"],))["n"]
+        se["seg"] = bool(db.one("SELECT 1 x FROM findings WHERE series_uid=? AND kind='totalseg'",
+                                (se["series_uid"],)))
+    s["series"] = series
+    s["summary"] = analysis.clean_repeats(s.get("summary"))
+    s["patient_line"] = analysis.patient_context(s, full=False).split("\n")[0].replace("Patient: ", "")
+    return s
+
+
+@app.put("/api/studies/{uid}/details")
+def study_details(uid: str, body: dict = Body(...)):
+    if not db.one("SELECT 1 x FROM studies WHERE study_uid=?", (uid,)):
+        raise HTTPException(404)
+    db.execute("UPDATE studies SET reason=?, clinical_notes=? WHERE study_uid=?",
+               ((body.get("reason") or "").strip(), (body.get("clinical_notes") or "").strip(), uid))
+    return {"ok": True}
+
+
+@app.get("/api/profile")
+def get_profile():
+    p = db.get_profile()
+    # suggest what the discs say, for fields the user hasn't filled in
+    s = db.one("SELECT patient_birth, patient_sex FROM studies WHERE patient_birth IS NOT NULL "
+               "OR patient_sex IS NOT NULL LIMIT 1") or {}
+    b = s.get("patient_birth") or ""
+    p["from_disc"] = {"dob": f"{b[:4]}-{b[4:6]}-{b[6:8]}" if len(b) == 8 else "",
+                      "sex": {"M": "male", "F": "female"}.get((s.get("patient_sex") or "").upper(), "")}
+    p["data_dir"] = str(config.DATA_DIR)
+    return p
+
+
+@app.put("/api/profile")
+def put_profile(body: dict = Body(...)):
+    db.set_profile(body)
+    return {"ok": True}
+
+
+@app.get("/api/chats")
+def chats():
+    return db.rows("SELECT conv_id, MAX(created_at) AS updated, "
+                   "(SELECT content FROM chat_messages f WHERE f.conv_id=m.conv_id AND f.role='user' "
+                   " ORDER BY id LIMIT 1) AS first "
+                   "FROM chat_messages m GROUP BY conv_id ORDER BY updated DESC")
+
+
+@app.get("/api/chats/{conv_id}")
+def chat_history(conv_id: int):
+    return db.rows("SELECT role, content, created_at FROM chat_messages WHERE conv_id=? ORDER BY id", (conv_id,))
+
+
+@app.delete("/api/chats/{conv_id}")
+def delete_chat(conv_id: int):
+    db.execute("DELETE FROM chat_messages WHERE conv_id=?", (conv_id,))
+    return {"ok": True}
+
+
+@app.post("/api/chat")
+def chat(body: dict = Body(...)):
+    msg = (body.get("message") or "").strip()
+    if not msg:
+        raise HTTPException(400, "Type a question first")
+    try:
+        conv_id, text = analysis.chat_reply(body.get("conv_id"), msg, body.get("include_records", True))
+    except Exception as e:
+        return JSONResponse({"error": f"{e}"}, 500)
+    return {"conv_id": conv_id, "reply": text}
+
+
+@app.delete("/api/studies/{uid}")
+def delete_study(uid: str):
+    for se in db.rows("SELECT * FROM series WHERE study_uid=?", (uid,)):
+        shutil.rmtree(se["path"], ignore_errors=True)
+        shutil.rmtree(config.RESULTS_DIR / Path(se["path"]).name, ignore_errors=True)
+    db.execute("DELETE FROM findings WHERE study_uid=?", (uid,))
+    db.execute("DELETE FROM series WHERE study_uid=?", (uid,))
+    db.execute("DELETE FROM studies WHERE study_uid=?", (uid,))
+    return {"ok": True}
+
+
+@app.get("/api/series/{uid}")
+def series(uid: str):
+    s = _series_or_404(uid)
+    try:
+        s["info"] = imaging.series_info(uid)
+    except Exception as e:
+        s["info"] = {"count": 0, "error": str(e)}
+    s["default_preset"] = imaging.default_preset(s)
+    fs = db.rows("SELECT * FROM findings WHERE series_uid=? ORDER BY kind, image_index, created_at", (uid,))
+    for f in fs:
+        if f["kind"] in ("vision", "question"):
+            f["content"] = analysis.clean_repeats(f["content"])  # also tidies notes saved before the fix
+        if f["kind"] == "totalseg":
+            try:
+                f["content"] = json.loads(f["content"])
+            except Exception:
+                pass
+    s["findings"] = fs
+    return s
+
+
+@app.post("/api/series/{uid}/hide")
+def hide_series(uid: str):
+    s = _series_or_404(uid)
+    db.execute("UPDATE series SET hidden=? WHERE series_uid=?", (0 if s["hidden"] else 1, uid))
+    return {"hidden": not s["hidden"]}
+
+
+@app.get("/api/series/{uid}/image/{i}")
+def image(uid: str, i: int, preset: str = "auto", size: int = 0,
+          wc: float | None = None, ww: float | None = None):
+    _series_or_404(uid)
+    try:
+        png = imaging.render(uid, i, preset=preset, max_size=size or None, wc=wc, ww=ww)
+    except Exception as e:
+        raise HTTPException(500, f"Couldn't render image: {e}")
+    return Response(png, media_type="image/png", headers={"Cache-Control": "max-age=3600"})
+
+
+@app.get("/api/series/{uid}/window/{i}")
+def window(uid: str, i: int, preset: str = "auto"):
+    w = imaging.window_for(uid, i, preset)
+    return {"wc": w[0], "ww": w[1]} if w else {}
+
+
+@app.get("/api/series/{uid}/thumb")
+def thumb(uid: str):
+    s = _series_or_404(uid)
+    try:
+        n = len(imaging.get_index(uid))
+        jpg = imaging.render(uid, n // 2, preset=imaging.default_preset(s), max_size=256, fmt="JPEG")
+    except Exception:
+        raise HTTPException(500)
+    return Response(jpg, media_type="image/jpeg", headers={"Cache-Control": "max-age=86400"})
+
+
+@app.get("/api/series/{uid}/overlay/{i}")
+def overlay(uid: str, i: int):
+    png = analysis.overlay_png(uid, i)
+    if png is None:
+        raise HTTPException(404)
+    return Response(png, media_type="image/png", headers={"Cache-Control": "max-age=3600"})
+
+
+@app.get("/api/series/{uid}/highlights/{i}")
+def highlights(uid: str, i: int):
+    return analysis.flagged_structure_boxes(uid, i)
+
+
+@app.get("/api/series/{uid}/label")
+def label(uid: str, i: int, x: int, y: int):
+    return {"name": analysis.overlay_label_at(uid, i, x, y)}
+
+
+@app.post("/api/import")
+def do_import(body: dict = Body(...)):
+    path = body.get("path", "").strip().strip('"')
+    if not path or not Path(path).exists():
+        raise HTTPException(400, "That folder doesn't exist")
+    return {"job": jobs.enqueue_import(path, body.get("label") or path, body.get("auto_analyze"))}
+
+
+@app.post("/api/analyze")
+def do_analyze(body: dict = Body(...)):
+    uid = body.get("study_uid")
+    if not db.one("SELECT 1 x FROM studies WHERE study_uid=?", (uid,)):
+        raise HTTPException(404)
+    steps = body.get("steps") or ["vision", "totalseg", "summary"]
+    return {"job": jobs.enqueue_analysis(uid, body.get("series_uids"), steps)}
+
+
+@app.post("/api/ask")
+def ask(body: dict = Body(...)):
+    uid = body.get("series_uid")
+    _series_or_404(uid)
+    q = (body.get("question") or "").strip() or "What do you see on this image? Anything abnormal?"
+    try:
+        text = analysis.ask_image(uid, int(body.get("index", 0)), q, body.get("preset", "auto"),
+                                  body.get("wc"), body.get("ww"))
+    except ollama_client.VisionUnsupported as e:
+        return JSONResponse({"error": str(e)}, 400)
+    except Exception as e:
+        return JSONResponse({"error": f"{e}"}, 500)
+    return {"answer": text}
+
+
+@app.get("/api/jobs")
+def job_list(limit: int = 15):
+    return db.rows("SELECT * FROM jobs ORDER BY id DESC LIMIT ?", (limit,))
+
+
+# Static files of the built dashboard (JS/CSS under /_next, favicon...). Mounted last so the
+# API routes above always win.
+if WEB_OUT.exists():
+    from fastapi.staticfiles import StaticFiles
+    app.mount("/", StaticFiles(directory=WEB_OUT, html=True), name="web")

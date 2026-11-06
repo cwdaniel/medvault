@@ -1,0 +1,762 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MedVault</title>
+<link rel="icon" href="data:,">
+<style>
+:root{
+  --bg:#0d1014; --panel:#151a20; --panel2:#1b2129; --line:#262e38; --text:#e6eaef;
+  --muted:#8b96a3; --accent:#4fb3ff; --flag:#f5b041; --ok:#4cc38a; --bad:#f06a6a;
+  --radius:10px; font-size:14px;
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--text);
+  font-family:"Segoe UI",system-ui,-apple-system,sans-serif}
+button{font:inherit;color:inherit;background:var(--panel2);border:1px solid var(--line);
+  border-radius:8px;padding:6px 12px;cursor:pointer}
+button:hover{border-color:var(--accent)}
+button.primary{background:var(--accent);color:#04111d;border-color:var(--accent);font-weight:600}
+button.small{padding:3px 8px;font-size:12px}
+button.on{border-color:var(--accent);color:var(--accent)}
+input,textarea{font:inherit;color:var(--text);background:var(--bg);border:1px solid var(--line);
+  border-radius:8px;padding:7px 10px;width:100%}
+.app{display:grid;grid-template-columns:290px 1fr;grid-template-rows:52px 1fr;height:100vh}
+header{grid-column:1/3;display:flex;align-items:center;gap:14px;padding:0 16px;
+  border-bottom:1px solid var(--line);background:var(--panel)}
+header h1{font-size:17px;margin:0;letter-spacing:.3px}
+header h1 span{color:var(--accent)}
+.chips{display:flex;gap:8px;margin-left:8px;flex-wrap:wrap}
+.chip{font-size:12px;padding:3px 9px;border-radius:99px;border:1px solid var(--line);color:var(--muted);cursor:default}
+.chip.ok{color:var(--ok);border-color:#24533d}.chip.bad{color:var(--bad);border-color:#5a2a2a}
+.chip.warn{color:var(--flag);border-color:#5a4520}
+header .spacer{flex:1}
+aside{border-right:1px solid var(--line);overflow:auto;background:var(--panel);display:flex;flex-direction:column}
+.section-title{font-size:11px;text-transform:uppercase;letter-spacing:1px;color:var(--muted);padding:14px 14px 6px}
+.study{margin:4px 10px;padding:10px 12px;border-radius:var(--radius);border:1px solid transparent;cursor:pointer}
+.study:hover{background:var(--panel2)}
+.study.sel{background:var(--panel2);border-color:var(--accent)}
+.study .d{font-weight:600}
+.study .m{font-size:12px;color:var(--muted);margin-top:3px;display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.badge{font-size:11px;padding:1px 7px;border-radius:99px;background:#22303e;color:#9fd2ff}
+.badge.flag{background:#3d3018;color:var(--flag)}
+.badge.ok{background:#173326;color:var(--ok)}
+.jobs{margin-top:auto;border-top:1px solid var(--line);padding-bottom:10px}
+.job{margin:6px 12px;font-size:12px}
+.job .t{display:flex;justify-content:space-between;gap:8px}
+.job .msg{color:var(--muted);margin-top:2px;word-break:break-word}
+.job.error .msg{color:var(--bad)}
+.bar{height:4px;background:var(--line);border-radius:3px;margin-top:4px;overflow:hidden}
+.bar>i{display:block;height:100%;background:var(--accent);transition:width .4s}
+main{overflow:hidden;display:flex;flex-direction:column;min-width:0}
+.empty{margin:auto;text-align:center;color:var(--muted);max-width:460px;line-height:1.6}
+.empty h2{color:var(--text)}
+.studyhead{display:flex;align-items:center;gap:12px;padding:12px 16px;border-bottom:1px solid var(--line)}
+.studyhead h2{margin:0;font-size:18px}
+.studyhead .sub{color:var(--muted);font-size:13px}
+.summary{margin:10px 16px 0;padding:12px 14px;background:var(--panel);border:1px solid var(--line);
+  border-radius:var(--radius);max-height:30vh;overflow:auto;white-space:pre-wrap;line-height:1.5;font-size:13.5px}
+.summary.collapsed{max-height:44px;overflow:hidden;position:relative;cursor:pointer}
+.summary.collapsed:after{content:"";position:absolute;inset:auto 0 0 0;height:24px;background:linear-gradient(transparent,var(--panel))}
+.strip{display:flex;gap:10px;padding:10px 16px;overflow-x:auto;border-bottom:1px solid var(--line);flex:none}
+.thumb{flex:none;width:118px;cursor:pointer;border-radius:8px;border:2px solid transparent;
+  background:var(--panel);position:relative;padding:4px}
+.thumb.sel{border-color:var(--accent)}
+.thumb img{width:100%;height:84px;object-fit:contain;background:#000;border-radius:5px;display:block}
+.thumb .l{font-size:11px;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.thumb .n{font-size:10px;color:var(--muted)}
+.thumb .badge{position:absolute;top:8px;right:8px}
+.thumb.hidden{opacity:.35}
+.work{flex:1;display:grid;grid-template-columns:1fr 380px;min-height:0}
+.viewer{display:flex;flex-direction:column;min-width:0;min-height:0;background:#000}
+.tools{display:flex;gap:6px;padding:8px 10px;background:var(--panel);border-bottom:1px solid var(--line);flex-wrap:wrap;align-items:center}
+.tools .sep{width:1px;height:20px;background:var(--line);margin:0 4px}
+.stage{flex:1;position:relative;overflow:hidden;cursor:crosshair;user-select:none}
+.stage img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
+.stage img.ov{pointer-events:none}
+.marks{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;overflow:visible}
+.marks rect{fill:none;stroke-width:2;vector-effect:non-scaling-stroke}
+.marks g.vision rect{stroke:var(--flag);fill:rgba(245,176,65,.08)}
+.marks g.question rect{stroke:var(--accent);fill:rgba(79,179,255,.08)}
+.marks g.seg rect{stroke:var(--flag);stroke-dasharray:6 4}
+.marks text{font-weight:700;paint-order:stroke;stroke:#000;stroke-linejoin:round}
+.marks g.vision text,.marks g.seg text{fill:var(--flag)}
+.marks g.question text{fill:var(--accent)}
+.marks g{transition:opacity .15s}
+.marks.focus g{opacity:.25}
+.marks.focus g.hot{opacity:1}
+.marks.focus g.hot rect{stroke-width:3.5}
+.mk{display:inline-block;min-width:17px;padding:0 4px;margin-left:4px;border-radius:5px;font-size:11px;font-weight:700;
+  text-align:center;background:#3d3018;color:var(--flag);vertical-align:1px}
+.mk.q{background:#16304a;color:var(--accent)}
+.hud{position:absolute;left:10px;top:8px;font-size:12px;color:#cfd8e3;text-shadow:0 1px 2px #000;pointer-events:none;line-height:1.5}
+.hud.r{left:auto;right:10px;text-align:right}
+.tip{position:absolute;padding:4px 8px;background:#000c;border:1px solid var(--line);border-radius:6px;font-size:12px;pointer-events:none;display:none}
+.scrub{display:flex;align-items:center;gap:10px;padding:6px 12px;background:var(--panel);border-top:1px solid var(--line)}
+.track{flex:1;position:relative;height:22px}
+.track input{position:absolute;inset:0;margin:0;padding:0;border:0;background:transparent;width:100%}
+.ticks{position:absolute;left:0;right:0;top:0;height:6px;pointer-events:none}
+.ticks i{position:absolute;width:3px;height:6px;border-radius:2px;transform:translateX(-1px)}
+.side{border-left:1px solid var(--line);background:var(--panel);display:flex;flex-direction:column;min-height:0}
+.tabs{display:flex;border-bottom:1px solid var(--line)}
+.tabs button{flex:1;border:0;border-radius:0;background:transparent;padding:10px 4px;color:var(--muted);border-bottom:2px solid transparent}
+.tabs button.on{color:var(--text);border-bottom-color:var(--accent)}
+.pane{flex:1;overflow:auto;padding:12px}
+.note{border:1px solid var(--line);border-radius:var(--radius);padding:10px 12px;margin-bottom:10px;cursor:pointer;background:var(--panel2)}
+.note:hover{border-color:var(--accent)}
+.note.flag{border-left:4px solid var(--flag)}
+.note.clear{border-left:4px solid var(--ok)}
+.note.cur{outline:1px solid var(--accent)}
+.note .h{display:flex;justify-content:space-between;font-size:12px;color:var(--muted);margin-bottom:6px}
+.note .b{white-space:pre-wrap;font-size:13px;line-height:1.45}
+table{width:100%;border-collapse:collapse;font-size:12.5px}
+td,th{padding:5px 6px;border-bottom:1px solid var(--line);text-align:left}
+th{color:var(--muted);font-weight:500;position:sticky;top:-12px;background:var(--panel)}
+tr.click{cursor:pointer}tr.click:hover td{background:var(--panel2)}
+.warnbox{background:#2b2312;border:1px solid #5a4520;color:#f3d79b;border-radius:var(--radius);padding:10px 12px;margin-bottom:10px;font-size:13px;line-height:1.45}
+.errbox{background:#2b1515;border:1px solid #5a2a2a;color:#f5b3b3;border-radius:var(--radius);padding:10px 12px;margin-bottom:10px;font-size:13px}
+.muted{color:var(--muted)}
+.modal{position:fixed;inset:0;background:#000a;display:none;align-items:center;justify-content:center;z-index:10}
+.modal.open{display:flex}
+.modal .box{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:20px;width:min(540px,92vw)}
+.modal h3{margin:0 0 12px}
+.row{display:flex;gap:8px;align-items:center;margin-top:10px}
+.modal .box.wide{width:min(720px,94vw);max-height:90vh;overflow:auto}
+.form{display:grid;grid-template-columns:150px 1fr;gap:8px 12px;align-items:start}
+.form label{font-size:13px;color:var(--muted);padding-top:8px}
+.form .hint{grid-column:2;font-size:11.5px;color:var(--muted);margin-top:-4px}
+.ctx{font-size:12.5px;color:var(--muted);margin-top:4px}
+.ctx b{color:var(--text);font-weight:500}
+.chatwrap{flex:1;display:grid;grid-template-columns:240px 1fr;min-height:0}
+.convs{border-right:1px solid var(--line);overflow:auto;padding:10px;background:var(--panel)}
+.conv{padding:8px 10px;border-radius:8px;cursor:pointer;font-size:13px;margin-top:4px;display:flex;gap:6px;align-items:center}
+.conv span{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.conv:hover{background:var(--panel2)} .conv.sel{background:var(--panel2);outline:1px solid var(--accent)}
+.conv button{padding:0 6px;border:0;background:transparent;color:var(--muted)}
+.chatmain{display:flex;flex-direction:column;min-height:0}
+.msgs{flex:1;overflow:auto;padding:18px 22px;display:flex;flex-direction:column;gap:12px}
+.msg{max-width:min(760px,85%);padding:10px 14px;border-radius:12px;white-space:pre-wrap;line-height:1.5;font-size:13.5px}
+.msg.user{align-self:flex-end;background:#16304a;border:1px solid #23496e}
+.msg.assistant{align-self:flex-start;background:var(--panel2);border:1px solid var(--line)}
+.msg.wait{color:var(--muted);font-style:italic}
+.composer{border-top:1px solid var(--line);padding:12px 16px;background:var(--panel)}
+.disclaimer{font-size:11.5px;color:var(--muted);padding:8px 16px;border-top:1px solid var(--line);background:var(--panel)}
+@media print{
+  header,aside,.strip,.work,.studyhead button,.disclaimer{display:none!important}
+  body,.app,main{display:block;background:#fff;color:#000;height:auto}
+  .summary{max-height:none!important;border:0;background:#fff;color:#000}
+}
+</style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <h1>Med<span>Vault</span></h1>
+    <div class="chips" id="chips"></div>
+    <div class="spacer"></div>
+    <button onclick="openChat()" title="Ask the medical AI anything — no image needed">Ask the AI</button>
+    <button onclick="openProfile()">My health info</button>
+    <button onclick="openImport()">+ Import</button>
+  </header>
+
+  <aside>
+    <div class="section-title">Studies</div>
+    <div id="studies"></div>
+    <div class="jobs">
+      <div class="section-title">Activity</div>
+      <div id="jobs"></div>
+    </div>
+  </aside>
+
+  <main id="main">
+    <div class="empty" id="empty">
+      <h2>Insert an imaging CD</h2>
+      <p>MedVault copies the images automatically, then MedGemma and TotalSegmentator start reading them.
+      You can also import a folder you've already copied with <b>+ Import</b>.</p>
+    </div>
+  </main>
+</div>
+
+<div class="modal" id="importModal">
+  <div class="box">
+    <h3>Import images</h3>
+    <div id="mediaList"></div>
+    <div class="muted" style="font-size:13px;margin-top:12px">Or a folder on your PC (e.g. a copied CD):</div>
+    <div class="row"><input id="importPath" placeholder="C:\Scans\MR_Brain"></div>
+    <div class="row"><label style="display:flex;gap:6px;align-items:center;font-size:13px">
+      <input type="checkbox" id="importAuto" checked style="width:auto"> Run AI automatically after import</label></div>
+    <div class="row" style="justify-content:flex-end">
+      <button onclick="closeImport()">Cancel</button>
+      <button class="primary" onclick="importFolder()">Import folder</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal" id="profileModal">
+  <div class="box wide">
+    <h3>My health info</h3>
+    <div class="muted" style="font-size:12.5px;margin-bottom:14px;line-height:1.5">Given to the AI as background when it reads your
+      images, writes summaries and answers questions. Leave anything blank. Stays on this PC, in <b id="dataDir"></b>.</div>
+    <div class="form">
+      <label>Date of birth</label><input id="p_dob" type="date">
+      <div class="hint" id="p_dob_hint"></div>
+      <label>Sex</label><input id="p_sex" placeholder="e.g. male">
+      <div class="hint" id="p_sex_hint"></div>
+      <label>Conditions / history</label><textarea id="p_conditions" rows="3" placeholder="e.g. acid reflux since 2022, asthma"></textarea>
+      <label>Medications</label><textarea id="p_medications" rows="2" placeholder="e.g. omeprazole 20 mg daily"></textarea>
+      <label>Allergies</label><input id="p_allergies" placeholder="e.g. penicillin, iodine contrast">
+      <label>Surgeries / procedures</label><textarea id="p_surgeries" rows="2" placeholder="e.g. appendix removed 2015"></textarea>
+      <label>Family history</label><textarea id="p_family" rows="2" placeholder="e.g. father: esophageal cancer at 60"></textarea>
+      <label>Anything else</label><textarea id="p_other" rows="2" placeholder="Smoking, alcohol, job, sports injuries…"></textarea>
+    </div>
+    <div class="row" style="justify-content:flex-end;margin-top:16px">
+      <button onclick="$('#profileModal').classList.remove('open')">Cancel</button>
+      <button class="primary" onclick="saveProfile()">Save</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal" id="detailsModal">
+  <div class="box wide">
+    <h3>Visit details — <span id="d_title"></span></h3>
+    <div class="form">
+      <label>Reason for the exam / symptoms</label>
+      <textarea id="d_reason" rows="3" placeholder="e.g. Trouble swallowing solids for 3 months, food feels stuck mid-chest"></textarea>
+      <label>Doctor's / radiologist's notes</label>
+      <textarea id="d_notes" rows="8" placeholder="Paste the radiology report or anything the doctor told you about this exam"></textarea>
+      <div class="hint">The AI uses this for this exam's summary and questions. Re-run the AI after changing it.</div>
+    </div>
+    <div class="row" style="justify-content:flex-end;margin-top:16px">
+      <button onclick="$('#detailsModal').classList.remove('open')">Cancel</button>
+      <button class="primary" onclick="saveDetails()">Save</button>
+    </div>
+  </div>
+</div>
+
+<script>
+const $ = s => document.querySelector(s);
+const api = async (url, opts={}) => {
+  const r = await fetch(url, {headers:{'Content-Type':'application/json'}, ...opts});
+  const j = await r.json().catch(()=>({}));
+  if (!r.ok) throw new Error(j.detail || j.error || r.statusText);
+  return j;
+};
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const fmtDate = d => d && d.length===8 ? `${d.slice(0,4)}-${d.slice(4,6)}-${d.slice(6)}` : (d||'');
+
+const S = { studies:[], study:null, series:null, idx:0, preset:'auto', wl:null, overlay:false,
+            marks:true, tab:'notes', playing:null, status:null, lastJobsSig:'' };
+
+/* AI findings carry "BOX: [x1, y1, x2, y2]" on a 0-1000 scale (see analysis.BOX_FORMAT).
+   Returns the note as HTML with each box replaced by a numbered tag, plus the boxes as
+   fractions of the image. Bad or whole-image boxes are dropped from both. */
+const BOX_RE = /\s*BOX\s*:?\s*\[([^\]]*)\]/gi;
+function parseNote(text, prefix=''){
+  const boxes = [];
+  const clean = String(text||'').replace(/\n?FLAG\s*:\s*(yes|no)\s*$/i,'');
+  const html = esc(clean).replace(BOX_RE, (m, inner) => {
+    const v = inner.split(/[,\s]+/).filter(Boolean).map(Number);
+    if (v.length!==4 || v.some(isNaN)) return '';
+    const scale = Math.max(...v) <= 1 ? 1 : 1000;   // tolerate 0-1 answers too
+    let [x1,y1,x2,y2] = v.map(n=>Math.max(0, Math.min(1, n/scale)));
+    [x1,x2] = [Math.min(x1,x2), Math.max(x1,x2)]; [y1,y2] = [Math.min(y1,y2), Math.max(y1,y2)];
+    const area = (x2-x1)*(y2-y1);
+    if (area < 1e-5 || area > 0.85) return '';      // a dot, or "the whole image": not a location
+    const n = prefix + (boxes.length+1);
+    boxes.push({n, box:[x1,y1,x2,y2]});
+    return `<span class="mk${prefix?' q':''}">${n}</span>`;
+  });
+  return {html, boxes};
+}
+
+/* ---------------- status & jobs ---------------- */
+async function loadStatus(){
+  try{ S.status = await api('/api/status'); }catch(e){ return; }
+  const st = S.status, o = st.ollama, c = [];
+  c.push(o.ok ? (o.vision_ok ? `<span class="chip ok" title="${esc(o.message)}">Vision: ${esc(o.vision_model)}</span>`
+                             : `<span class="chip warn" title="${esc(o.message)}">Vision model: check</span>`)
+              : `<span class="chip bad" title="${esc(o.message)}">Ollama offline</span>`);
+  c.push(st.totalseg ? `<span class="chip ok">TotalSegmentator</span>` : `<span class="chip warn" title="Not installed — see README">TotalSegmentator: not installed</span>`);
+  c.push(st.watcher==='watching' ? `<span class="chip ok">Watching CD drives</span>` : `<span class="chip">${esc('Drive watcher: '+st.watcher)}</span>`);
+  $('#chips').innerHTML = c.join('');
+}
+
+async function loadJobs(){
+  let jobs; try{ jobs = await api('/api/jobs'); }catch(e){ return; }
+  const sig = JSON.stringify(jobs.map(j=>[j.id,j.status,j.message,Math.round(j.progress*100)]));
+  if (sig === S.lastJobsSig) return;
+  const finished = S.lastJobsSig && jobs.some(j => j.status==='done' && !S.lastJobsSig.includes(`[${j.id},"done"`));
+  S.lastJobsSig = sig;
+  $('#jobs').innerHTML = jobs.slice(0,8).map(j => `
+    <div class="job ${j.status}">
+      <div class="t"><b>${j.kind==='import'?'Import':'AI'}: ${esc(j.target).slice(0,32)}</b><span class="muted">${j.status}</span></div>
+      <div class="msg">${esc(j.message)}</div>
+      ${j.status==='running'||j.status==='queued' ? `<div class="bar"><i style="width:${Math.round(j.progress*100)}%"></i></div>`:''}
+    </div>`).join('') || '<div class="job muted">Nothing yet</div>';
+  // refresh views as work completes
+  loadStudies();
+  if (finished && S.study) { await openStudy(S.study.study_uid, true); }
+  else if (S.study && jobs.some(j=>j.status==='running')) { refreshFindingsQuiet(); }
+}
+
+/* ---------------- studies ---------------- */
+async function loadStudies(){
+  S.studies = await api('/api/studies');
+  $('#studies').innerHTML = S.studies.map(s => `
+    <div class="study ${S.study&&S.study.study_uid===s.study_uid?'sel':''}" onclick="openStudy('${s.study_uid}')">
+      <div class="d">${esc(s.description || 'Untitled study')}</div>
+      <div class="m">${fmtDate(s.study_date)} ${(s.modalities||'').split(',').filter(Boolean).map(m=>`<span class="badge">${esc(m)}</span>`).join('')}
+        ${s.flags ? `<span class="badge flag">${s.flags} flagged</span>` : (s.analyzed ? '<span class="badge ok">reviewed</span>' : '')}</div>
+    </div>`).join('') || '<div class="study muted">No studies yet</div>';
+  if (!S.study && S.studies.length && !openStudy.started){ openStudy.started = true; openStudy(S.studies[0].study_uid); }
+}
+
+async function openStudy(uid, keepSeries){
+  const st = await api('/api/studies/'+encodeURIComponent(uid));
+  const prevSeries = keepSeries && S.series ? S.series.series_uid : null;
+  S.study = st;
+  document.querySelectorAll('.study').forEach(e=>e.classList.toggle('sel', e.getAttribute('onclick').includes(uid)));
+  const visible = st.series.filter(s=>!s.hidden && s.num_files>0);
+  $('#main').innerHTML = `
+    <div class="studyhead">
+      <div><h2>${esc(st.description||'Untitled study')}</h2>
+        <div class="sub">${fmtDate(st.study_date)} · ${esc(st.patient_name||'')}${st.patient_line?` · ${esc(st.patient_line)}`:''} · ${st.series.length} series · from ${esc(st.source||'')}</div>
+        <div class="ctx">${st.reason ? `Reason: <b>${esc(st.reason)}</b>` : 'No reason for visit entered.'}
+          ${st.clinical_notes ? ' · doctor\'s notes added' : ''} <a href="#" onclick="openDetails();return false" style="color:var(--accent)">${st.reason||st.clinical_notes?'Edit':'Add'} visit details</a></div></div>
+      <div class="spacer" style="flex:1"></div>
+      <button class="primary" onclick="analyze()">Run AI on this study</button>
+      ${st.summary?'<button onclick="window.print()">Print summary</button>':''}
+      <button class="small" title="Remove this study from MedVault" onclick="deleteStudy()">Remove</button>
+    </div>
+    ${st.summary ? `<div class="summary collapsed" id="summary" onclick="this.classList.toggle('collapsed')"><b>AI summary</b> <span class="muted">(click to expand)</span>\n\n${esc(st.summary)}</div>`
+                 : `<div class="summary muted" style="max-height:none">No AI summary yet. Click <b>Run AI on this study</b> — results fill in as each series finishes.</div>`}
+    <div class="strip">${st.series.map(s=>`
+      <div class="thumb ${s.hidden?'hidden':''}" data-uid="${s.series_uid}" onclick="openSeries('${s.series_uid}')" title="${esc(s.description)}">
+        ${s.flags?`<span class="badge flag">${s.flags}</span>`:''}
+        <img loading="lazy" src="/api/series/${encodeURIComponent(s.series_uid)}/thumb">
+        <div class="l">${esc(s.description||'Series')}</div>
+        <div class="n">${esc(s.modality)} · ${s.num_files} file${s.num_files==1?'':'s'}${s.seg?' · organs':''}</div>
+      </div>`).join('')}</div>
+    <div class="work">
+      <div class="viewer">
+        <div class="tools" id="tools"></div>
+        <div class="stage" id="stage">
+          <img id="img" alt=""><img id="ov" class="ov" alt="" style="display:none">
+          <svg id="marks" class="marks" preserveAspectRatio="xMidYMid meet"></svg>
+          <div class="hud" id="hudL"></div><div class="hud r" id="hudR"></div>
+          <div class="tip" id="tip"></div>
+        </div>
+        <div class="scrub">
+          <button class="small" id="playBtn" onclick="togglePlay()">▶</button>
+          <div class="track"><div class="ticks" id="ticks"></div><input type="range" id="slider" min="0" max="0" value="0"></div>
+          <span id="count" class="muted" style="min-width:70px;text-align:right"></span>
+        </div>
+      </div>
+      <div class="side">
+        <div class="tabs">
+          <button data-t="notes" onclick="setTab('notes')">AI notes</button>
+          <button data-t="organs" onclick="setTab('organs')">Organs</button>
+          <button data-t="ask" onclick="setTab('ask')">Ask</button>
+          <button data-t="info" onclick="setTab('info')">Info</button>
+        </div>
+        <div class="pane" id="pane"></div>
+      </div>
+    </div>
+    <div class="disclaimer">AI output from research models — it misses things and invents things. The radiologist's report is the reference; use this to prepare questions for your doctor.</div>`;
+  bindStage();
+  const first = (prevSeries && st.series.find(s=>s.series_uid===prevSeries)) ? prevSeries : (visible[0]||st.series[0]||{}).series_uid;
+  if (first) openSeries(first, keepSeries);
+}
+
+async function analyze(){
+  try{ await api('/api/analyze',{method:'POST',body:JSON.stringify({study_uid:S.study.study_uid})}); loadJobs(); }
+  catch(e){ alert(e.message); }
+}
+async function deleteStudy(){
+  if(!confirm('Remove this study and its copied images from MedVault? (Your CD is not affected.)')) return;
+  await api('/api/studies/'+encodeURIComponent(S.study.study_uid),{method:'DELETE'});
+  S.study=null; S.series=null; openStudy.started=false;
+  $('#main').innerHTML = '<div class="empty"><h2>Study removed</h2></div>'; loadStudies();
+}
+
+/* ---------------- series viewer ---------------- */
+async function openSeries(uid, keepIdx){
+  const prev = S.series && S.series.series_uid===uid ? S.idx : null;
+  S.series = await api('/api/series/'+encodeURIComponent(uid));
+  document.querySelectorAll('.thumb').forEach(t=>t.classList.toggle('sel', t.dataset.uid===uid));
+  stopPlay();
+  S.preset = S.series.default_preset; S.wl = null;
+  const n = S.series.info.count || 0;
+  const flags = visionNotes().filter(f=>f.title==='flag');
+  S.idx = (keepIdx && prev!=null) ? prev : (flags.length ? flags[0].image_index : Math.floor(n/2));
+  S.overlay = S.overlay && hasOverlay();
+  $('#slider').max = Math.max(n-1,0);
+  renderTools(); renderTicks(); setTab(S.tab); show(S.idx);
+}
+
+function visionNotes(){ return (S.series?.findings||[]).filter(f=>f.kind==='vision'); }
+function hasSegFlags(){ const r=segResult(); return !!(r && r.overlay && r.flags?.length); }
+
+/* ---------------- highlight boxes over the image ---------------- */
+async function drawMarks(){
+  const svg = $('#marks'), img = $('#img');
+  if (!svg) return;
+  const W = img.naturalWidth, H = img.naturalHeight, i = S.idx, uid = S.series?.series_uid;
+  if (!S.marks || !W || !uid){ svg.innerHTML=''; return; }
+  const groups = [];
+  for (const f of (S.series.findings||[])){
+    if (f.image_index!==i || (f.kind!=='vision' && f.kind!=='question')) continue;
+    const q = f.kind==='question';
+    parseNote(f.content, q?'Q':'').boxes.forEach(b => groups.push({cls:q?'question':'vision', fid:f.id, tag:b.n, box:b.box}));
+  }
+  if (hasSegFlags()){
+    try{
+      const segs = await api(`/api/series/${encodeURIComponent(uid)}/highlights/${i}`);
+      if (S.idx!==i || S.series?.series_uid!==uid) return;  // moved on while loading
+      segs.forEach(s => groups.push({cls:'seg', fid:'seg', tag:s.label, box:s.box}));
+    }catch(e){}
+  }
+  const fs = Math.max(W,H)*0.03;
+  svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+  svg.innerHTML = groups.map(g=>{
+    const [x1,y1,x2,y2] = [g.box[0]*W, g.box[1]*H, g.box[2]*W, g.box[3]*H];
+    const ty = y1 > fs*1.2 ? y1 - fs*0.3 : y2 + fs;   // label above the box, or below if no room
+    return `<g class="${g.cls}" data-fid="${g.fid}"><rect x="${x1}" y="${y1}" width="${x2-x1}" height="${y2-y1}" rx="${fs*0.2}"/>
+      <text x="${x1}" y="${ty}" font-size="${fs}" stroke-width="${fs*0.18}">${esc(g.tag)}</text></g>`;
+  }).join('');
+}
+function focusMarks(fid){
+  const svg=$('#marks'); if(!svg) return;
+  svg.classList.toggle('focus', fid!=null);
+  svg.querySelectorAll('g').forEach(g=>g.classList.toggle('hot', g.dataset.fid===String(fid)));
+}
+function toggleMarks(){ S.marks=!S.marks; renderTools(); drawMarks(); }
+function segResult(){ const f=(S.series?.findings||[]).find(f=>f.kind==='totalseg'); return f?f.content:null; }
+function hasOverlay(){ const r=segResult(); return !!(r && r.overlay); }
+
+function renderTools(){
+  const s = S.series, mono = s.modality!=='OT';
+  const presets = s.modality==='CT' ? ['soft','liver','bone','lung','brain','auto'] : ['auto'];
+  $('#tools').innerHTML = `
+    ${presets.map(p=>`<button class="small ${S.preset===p&&!S.wl?'on':''}" onclick="setPreset('${p}')">${p==='auto'?'Auto':p[0].toUpperCase()+p.slice(1)}</button>`).join('')}
+    <span class="sep"></span>
+    <button class="small ${S.marks?'on':''}" onclick="toggleMarks()" title="Boxes around what the AI found (H)">Highlights</button>
+    ${hasOverlay()?`<button class="small ${S.overlay?'on':''}" onclick="toggleOverlay()">Organ overlay</button>`:''}
+    <button class="small" onclick="nextFlag(-1)" title="Previous flagged image">◀ flag</button>
+    <button class="small" onclick="nextFlag(1)" title="Next flagged image">flag ▶</button>
+    <span class="sep"></span>
+    <button class="small" onclick="hideSeries()">${s.hidden?'Unhide series':'Hide series'}</button>
+    <span class="muted" style="font-size:11.5px;margin-left:auto">Scroll = slices · Right-drag = brightness/contrast · Click = name structure</span>`;
+}
+
+function renderTicks(){
+  const n = S.series.info.count||1;
+  $('#ticks').innerHTML = visionNotes().map(f=>{
+    const c = f.title==='flag'?'var(--flag)':(f.title==='clear'?'var(--ok)':'var(--muted)');
+    return `<i style="left:${n>1? (f.image_index/(n-1))*100 : 0}%;background:${c}"></i>`;}).join('');
+}
+
+function imgUrl(i){
+  const u = `/api/series/${encodeURIComponent(S.series.series_uid)}/image/${i}?preset=${S.preset}`;
+  return S.wl ? `${u}&wc=${S.wl.wc.toFixed(1)}&ww=${S.wl.ww.toFixed(1)}` : u;
+}
+const preloaded = new Map();
+function preload(i){
+  const n = S.series.info.count||0;
+  for (let d=1; d<=6; d++) for (const j of [i+d, i-d]) if (j>=0 && j<n){
+    const u = imgUrl(j); if(!preloaded.has(u)){ const im=new Image(); im.src=u; preloaded.set(u,im); if(preloaded.size>400) preloaded.delete(preloaded.keys().next().value);} }
+}
+
+function show(i){
+  const n = S.series.info.count||0;
+  if (!n){ $('#img').removeAttribute('src'); $('#hudL').textContent='No images in this series'; return; }
+  S.idx = Math.max(0, Math.min(i, n-1));
+  const im = $('#img'), url = imgUrl(S.idx);
+  // boxes need the image's pixel size: draw now if it's already loaded, else once it loads
+  if (im.getAttribute('src')===url) drawMarks();
+  else { $('#marks').innerHTML=''; im.onload = drawMarks; im.src = url; }
+  const ov = $('#ov');
+  if (S.overlay){ ov.style.display=''; ov.src = `/api/series/${encodeURIComponent(S.series.series_uid)}/overlay/${S.idx}`; }
+  else ov.style.display='none';
+  $('#slider').value = S.idx;
+  $('#count').textContent = `${S.idx+1} / ${n}`;
+  const s = S.series, inf = s.info;
+  $('#hudL').innerHTML = `${esc(s.description)}<br>${esc(s.modality)}${inf.SliceThickness?` · ${esc(inf.SliceThickness)} mm`:''}`;
+  const note = visionNotes().find(f=>f.image_index===S.idx);
+  $('#hudR').innerHTML = (S.wl?`W ${Math.round(S.wl.ww)} / L ${Math.round(S.wl.wc)}`:esc(S.preset)) +
+     (note? `<br><span style="color:${note.title==='flag'?'var(--flag)':'var(--ok)'}">AI: ${note.title==='flag'?'flagged':'reviewed'}</span>`:'');
+  document.querySelectorAll('.note[data-i]').forEach(e=>e.classList.toggle('cur', +e.dataset.i===S.idx));
+  if (S.tab==='ask') { const c=$('#askImg'); if(c) c.textContent = S.idx+1; }
+  preload(S.idx);
+}
+
+function setPreset(p){ S.preset=p; S.wl=null; renderTools(); show(S.idx); }
+function toggleOverlay(){ S.overlay=!S.overlay; renderTools(); show(S.idx); }
+function nextFlag(dir){
+  const fl = visionNotes().filter(f=>f.title==='flag').map(f=>f.image_index).sort((a,b)=>a-b);
+  if(!fl.length) return;
+  const t = dir>0 ? (fl.find(x=>x>S.idx) ?? fl[0]) : ([...fl].reverse().find(x=>x<S.idx) ?? fl[fl.length-1]);
+  show(t);
+}
+async function hideSeries(){
+  await api(`/api/series/${encodeURIComponent(S.series.series_uid)}/hide`,{method:'POST'});
+  openStudy(S.study.study_uid, true);
+}
+function togglePlay(){ S.playing ? stopPlay() : startPlay(); }
+function startPlay(){ const n=S.series.info.count||0; if(n<2) return;
+  $('#playBtn').textContent='❚❚'; S.playing=setInterval(()=>show((S.idx+1)%n), S.series.modality==='CT'||S.series.modality==='MR'?80:120); }
+function stopPlay(){ if(S.playing){clearInterval(S.playing);S.playing=null;} const b=$('#playBtn'); if(b) b.textContent='▶'; }
+
+function bindStage(){
+  const stage=$('#stage'), img=$('#img');
+  $('#slider').oninput = e => show(+e.target.value);
+  stage.onwheel = e => { e.preventDefault(); show(S.idx + (e.deltaY>0?1:-1)); };
+  stage.oncontextmenu = e => e.preventDefault();
+  let drag=null, wlTimer=null;
+  stage.onmousedown = async e => {
+    if (e.button===2 && S.series.modality!=='OT'){
+      const base = S.wl || await api(`/api/series/${encodeURIComponent(S.series.series_uid)}/window/${S.idx}?preset=${S.preset}`);
+      if (base.ww==null) return;
+      drag = {x:e.clientX, y:e.clientY, wc:base.wc, ww:base.ww};
+    }
+  };
+  window.onmouseup = () => { drag=null; };
+  stage.onmousemove = e => {
+    if (!drag) return;
+    const k = Math.max(drag.ww/300, 0.5);
+    S.wl = { ww: Math.max(1, drag.ww + (e.clientX-drag.x)*k), wc: drag.wc + (e.clientY-drag.y)*k };
+    clearTimeout(wlTimer); wlTimer=setTimeout(()=>{ renderToolsLight(); show(S.idx); }, 60);
+  };
+  stage.onclick = async e => {
+    const tip=$('#tip');
+    if (!hasOverlay()){ tip.style.display='none'; return; }
+    if (!img.naturalWidth) return;
+    // account for object-fit: contain letterboxing
+    const b = img.getBoundingClientRect(), sc = Math.min(b.width/img.naturalWidth, b.height/img.naturalHeight);
+    const w = img.naturalWidth*sc, h = img.naturalHeight*sc, ox = b.left+(b.width-w)/2, oy = b.top+(b.height-h)/2;
+    if (e.clientX<ox||e.clientX>ox+w||e.clientY<oy||e.clientY>oy+h) return;
+    const x = Math.floor((e.clientX-ox)/sc), y = Math.floor((e.clientY-oy)/sc);
+    const j = await api(`/api/series/${encodeURIComponent(S.series.series_uid)}/label?i=${S.idx}&x=${x}&y=${y}`);
+    const sr = stage.getBoundingClientRect();
+    tip.style.left=(e.clientX-sr.left+12)+'px'; tip.style.top=(e.clientY-sr.top+12)+'px';
+    tip.textContent = j.name ? j.name.replace(/_/g,' ') : 'no labelled structure here';
+    tip.style.display='block'; clearTimeout(tip._t); tip._t=setTimeout(()=>tip.style.display='none',2500);
+  };
+  document.onkeydown = e => {
+    if (!S.series || ['INPUT','TEXTAREA'].includes(document.activeElement.tagName)) return;
+    if (e.key==='ArrowDown'||e.key==='ArrowRight') show(S.idx+1);
+    if (e.key==='ArrowUp'||e.key==='ArrowLeft') show(S.idx-1);
+    if (e.key===' ') { e.preventDefault(); togglePlay(); }
+    if (e.key==='f') nextFlag(1);
+    if (e.key==='o' && hasOverlay()) toggleOverlay();
+    if (e.key==='h') toggleMarks();
+  };
+}
+function renderToolsLight(){ document.querySelectorAll('#tools button.on').forEach(b=>{ if(!b.textContent.includes('overlay')) b.classList.remove('on'); }); }
+
+/* ---------------- side panel ---------------- */
+function setTab(t){
+  S.tab=t; document.querySelectorAll('.tabs button').forEach(b=>b.classList.toggle('on', b.dataset.t===t));
+  const p=$('#pane'); if(!p) return;
+  if (t==='notes') p.innerHTML = notesHtml();
+  if (t==='organs') p.innerHTML = organsHtml();
+  if (t==='ask') p.innerHTML = askHtml();
+  if (t==='info') p.innerHTML = infoHtml();
+  document.querySelectorAll('.note[data-i]').forEach(e=>e.classList.toggle('cur', +e.dataset.i===S.idx));
+}
+
+function notesHtml(){
+  const st = S.status?.ollama;
+  let warn = st && !st.vision_ok ? `<div class="warnbox">${esc(st.message||'Vision model unavailable')}</div>` : '';
+  const notes = visionNotes();
+  if (!notes.length) return warn + `<div class="muted">No AI notes for this series yet. Run AI on the study, or use the <b>Ask</b> tab on any image.</div>`;
+  const sorted = [...notes].sort((a,b)=>(b.title==='flag')-(a.title==='flag') || a.image_index-b.image_index);
+  return warn + sorted.map(f=>{ const p = parseNote(f.content); return `
+    <div class="note ${f.title}" data-i="${f.image_index}" onclick="show(${f.image_index})"
+         onmouseenter="focusMarks(${f.id})" onmouseleave="focusMarks(null)">
+      <div class="h"><span>Image ${f.image_index+1}${p.boxes.length?` · ${p.boxes.length} marked`:''}</span><span>${f.title==='flag'?'⚑ worth a look':f.title==='clear'?'nothing obvious':''}</span></div>
+      <div class="b">${p.html}</div>
+    </div>`; }).join('');
+}
+
+function organsHtml(){
+  const r = segResult();
+  if (S.series.modality!=='CT') return `<div class="muted">Organ mapping (TotalSegmentator) runs on CT series. This is ${esc(S.series.modality)}.</div>`;
+  if (!r) return `<div class="muted">No organ map yet. ${S.status?.totalseg ? 'Run AI on this study.' : 'TotalSegmentator is not installed — see README step 4.'}</div>`;
+  if (r.error) return `<div class="errbox">${esc(r.error)}</div>`;
+  let h = '';
+  if (r.flags?.length) h += r.flags.map(f=>`<div class="warnbox" style="cursor:pointer" onclick="show(${f.slice??S.idx})"
+      onmouseenter="focusMarks('seg')" onmouseleave="focusMarks(null)">⚑ ${esc(f.note)}${r.overlay?' <span class="muted">(dashed box on the image)</span>':''}</div>`).join('');
+  if (r.not_found?.length) h += `<div class="warnbox">Not found on this scan: ${esc(r.not_found.join(', ').replace(/_/g,' '))}. Could be removed surgically, outside the scanned area, or a miss.</div>`;
+  h += `<div class="muted" style="font-size:12px;margin-bottom:8px">${r.structures.length} structures mapped. Click a row to jump to where it's largest${r.overlay?'; turn on <b>Organ overlay</b> to see the map':''}.</div>`;
+  h += `<table><tr><th>Structure</th><th>Volume (mL)</th><th>Mean HU</th></tr>` +
+       r.structures.map(s=>`<tr class="click" onclick="${s.slice!=null?`show(${s.slice})`:''}"><td>${esc(s.name.replace(/_/g,' '))}</td><td>${s.volume_ml}</td><td>${s.mean_hu}</td></tr>`).join('') + `</table>`;
+  return h;
+}
+
+function askHtml(){
+  const qs = (S.series.findings||[]).filter(f=>f.kind==='question').reverse();
+  return `
+    <div class="muted" style="font-size:12.5px;margin-bottom:8px">Ask MedGemma about the image currently shown (image <b id="askImg">${S.idx+1}</b>). It sees exactly what's on screen, including your brightness/contrast.</div>
+    <textarea id="q" rows="3" placeholder="e.g. Is there anything unusual about the kidneys on this slice?"></textarea>
+    <div class="row" style="justify-content:flex-end"><button class="primary" id="askBtn" onclick="ask()">Ask about this image</button></div>
+    <div id="askOut" style="margin-top:12px">${qs.map(f=>`
+      <div class="note" onclick="show(${f.image_index})" onmouseenter="focusMarks(${f.id})" onmouseleave="focusMarks(null)">
+      <div class="h"><span>Image ${f.image_index+1}</span></div>
+      <div class="b"><b>${esc(f.title)}</b>\n\n${parseNote(f.content,'Q').html}</div></div>`).join('')}</div>`;
+}
+
+async function ask(){
+  const btn=$('#askBtn'), q=$('#q').value;
+  btn.disabled=true; btn.textContent='MedGemma is looking…';
+  try{
+    // send the exact window the user sees
+    const body = {series_uid:S.series.series_uid, index:S.idx, question:q, preset:S.preset};
+    if (S.wl) { body.wc = S.wl.wc; body.ww = S.wl.ww; }
+    await api('/api/ask',{method:'POST',body:JSON.stringify(body)});
+    S.series = await api('/api/series/'+encodeURIComponent(S.series.series_uid));
+    setTab('ask'); drawMarks();
+  }catch(e){ $('#askOut').insertAdjacentHTML('afterbegin',`<div class="errbox">${esc(e.message)}</div>`); }
+  btn.disabled=false; btn.textContent='Ask about this image';
+}
+
+function infoHtml(){
+  const inf=S.series.info, s=S.series;
+  const rows = [['Series',s.description],['Modality',s.modality],['Body part',s.body_part],['Images',inf.count],
+    ...Object.entries(inf).filter(([k])=>k!=='count')];
+  return `<table>${rows.filter(r=>r[1]!==''&&r[1]!=null).map(([k,v])=>`<tr><td class="muted">${esc(k)}</td><td>${esc(v)}</td></tr>`).join('')}</table>
+    <div class="muted" style="font-size:12px;margin-top:12px">Stored in ${esc(s.path)}</div>`;
+}
+
+async function refreshFindingsQuiet(){
+  if(!S.series) return;
+  try{
+    const s = await api('/api/series/'+encodeURIComponent(S.series.series_uid));
+    if (JSON.stringify(s.findings)!==JSON.stringify(S.series.findings)){
+      S.series.findings = s.findings; renderTicks(); renderTools(); if(S.tab!=='ask') setTab(S.tab); drawMarks();
+    }
+  }catch(e){}
+}
+
+/* ---------------- import ---------------- */
+function openImport(){
+  const m = S.status?.media||[];
+  $('#mediaList').innerHTML = m.length ? '<div class="muted" style="font-size:13px">Discs and drives detected:</div>' + m.map(d=>
+    `<div class="row"><div style="flex:1">${esc(d.type)} <b>${esc(d.root)}</b> ${esc(d.label)}</div>
+     <button class="primary small" onclick="importPath('${d.root.replace(/\\/g,'\\\\')}','${esc(d.type+' '+d.root+' — '+d.label)}')">Import</button></div>`).join('')
+    : '<div class="muted" style="font-size:13px">No CD or USB drive detected right now. Inserting a disc imports it automatically.</div>';
+  $('#importModal').classList.add('open');
+}
+function closeImport(){ $('#importModal').classList.remove('open'); }
+async function importPath(path,label){
+  try{ await api('/api/import',{method:'POST',body:JSON.stringify({path,label,auto_analyze:$('#importAuto').checked})}); closeImport(); loadJobs(); }
+  catch(e){ alert(e.message); }
+}
+function importFolder(){ const p=$('#importPath').value.trim(); if(p) importPath(p,p); }
+
+/* ---------------- health info & visit details ---------------- */
+const PKEYS = ['dob','sex','conditions','medications','allergies','surgeries','family','other'];
+async function openProfile(){
+  const p = await api('/api/profile');
+  PKEYS.forEach(k => $('#p_'+k).value = p[k]||'');
+  // offer what the disc says if the user hasn't filled it in
+  const fd = p.from_disc||{};
+  $('#p_dob_hint').innerHTML = !p.dob && fd.dob ? `Your disc says ${esc(fd.dob)} — <a href="#" style="color:var(--accent)" onclick="$('#p_dob').value='${esc(fd.dob)}';return false">use it</a>` : '';
+  $('#p_sex_hint').innerHTML = !p.sex && fd.sex ? `Your disc says ${esc(fd.sex)} — <a href="#" style="color:var(--accent)" onclick="$('#p_sex').value='${esc(fd.sex)}';return false">use it</a>` : '';
+  $('#dataDir').textContent = p.data_dir;
+  $('#profileModal').classList.add('open');
+}
+async function saveProfile(){
+  const body = {}; PKEYS.forEach(k => body[k] = $('#p_'+k).value);
+  try{ await api('/api/profile',{method:'PUT',body:JSON.stringify(body)}); $('#profileModal').classList.remove('open');
+       if (S.study) openStudy(S.study.study_uid, true); }
+  catch(e){ alert(e.message); }
+}
+function openDetails(){
+  $('#d_title').textContent = S.study.description || 'this exam';
+  $('#d_reason').value = S.study.reason||''; $('#d_notes').value = S.study.clinical_notes||'';
+  $('#detailsModal').classList.add('open');
+}
+async function saveDetails(){
+  try{ await api(`/api/studies/${encodeURIComponent(S.study.study_uid)}/details`,{method:'PUT',
+         body:JSON.stringify({reason:$('#d_reason').value, clinical_notes:$('#d_notes').value})});
+       $('#detailsModal').classList.remove('open'); openStudy(S.study.study_uid, true); }
+  catch(e){ alert(e.message); }
+}
+
+/* ---------------- general chat (no image) ---------------- */
+const C = { conv:null, busy:false };
+async function openChat(conv){
+  stopPlay(); S.study=null; S.series=null;
+  document.querySelectorAll('.study').forEach(e=>e.classList.remove('sel'));
+  if (conv!==undefined) C.conv = conv;
+  $('#main').innerHTML = `
+    <div class="studyhead"><div><h2>Ask the AI</h2>
+      <div class="sub">General questions to ${esc(S.status?.ollama?.text_model||'the medical AI')} — no image needed. It can see your health info and every exam's details and AI summary.</div></div></div>
+    <div class="chatwrap">
+      <div class="convs"><button class="primary" style="width:100%" onclick="openChat(null)">+ New conversation</button><div id="convList"></div></div>
+      <div class="chatmain">
+        <div class="msgs" id="msgs"></div>
+        <div class="composer">
+          <textarea id="chatIn" rows="3" placeholder="e.g. What is a hiatal hernia and how does it relate to my trouble swallowing? (Enter to send, Shift+Enter for a new line)"></textarea>
+          <div class="row" style="margin-top:8px">
+            <label style="display:flex;gap:6px;align-items:center;font-size:12.5px;flex:1"><input type="checkbox" id="chatRec" checked style="width:auto"> Include my health info and exam results</label>
+            <button class="primary" id="chatBtn" onclick="sendChat()">Send</button>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="disclaimer">AI answers can be wrong or out of date. Use them to understand things and prepare questions — your doctor is the reference. For anything urgent, call your doctor or emergency services.</div>`;
+  $('#chatIn').onkeydown = e => { if (e.key==='Enter' && !e.shiftKey){ e.preventDefault(); sendChat(); } };
+  await loadConvs();
+  const msgs = C.conv ? await api('/api/chats/'+C.conv) : [];
+  renderMsgs(msgs);
+  $('#chatIn').focus();
+}
+async function loadConvs(){
+  const cs = await api('/api/chats');
+  $('#convList').innerHTML = cs.map(c=>`<div class="conv ${c.conv_id===C.conv?'sel':''}" onclick="openChat(${c.conv_id})">
+      <span title="${esc(c.first)}">${esc(c.first||'Conversation')}</span>
+      <button title="Delete" onclick="event.stopPropagation();deleteConv(${c.conv_id})">✕</button></div>`).join('')
+    || '<div class="muted" style="font-size:12.5px;margin-top:10px">No conversations yet.</div>';
+}
+function renderMsgs(msgs){
+  const box = $('#msgs');
+  box.innerHTML = msgs.length ? msgs.map(m=>`<div class="msg ${m.role}">${esc(m.content)}</div>`).join('')
+    : `<div class="muted" style="margin:auto;text-align:center;max-width:420px;line-height:1.6">Ask about a finding, a symptom, a medication, what a word in your report means, or what to ask at your next appointment.</div>`;
+  box.scrollTop = box.scrollHeight;
+}
+async function sendChat(){
+  const inp=$('#chatIn'), text=inp.value.trim();
+  if (!text || C.busy) return;
+  C.busy=true; $('#chatBtn').disabled=true;
+  const box=$('#msgs'); if (!box.querySelector('.msg')) box.innerHTML='';
+  box.insertAdjacentHTML('beforeend', `<div class="msg user">${esc(text)}</div><div class="msg assistant wait" id="waitMsg">Thinking… (a big model can take a minute)</div>`);
+  box.scrollTop = box.scrollHeight; inp.value='';
+  try{
+    const r = await api('/api/chat',{method:'POST',body:JSON.stringify({conv_id:C.conv, message:text, include_records:$('#chatRec').checked})});
+    C.conv = r.conv_id;
+    $('#waitMsg').outerHTML = `<div class="msg assistant">${esc(r.reply)}</div>`;
+    loadConvs();
+  }catch(e){
+    $('#waitMsg').outerHTML = `<div class="errbox">${esc(e.message)}</div>`;
+    inp.value = text;   // nothing was saved; let them retry
+  }
+  box.scrollTop = box.scrollHeight;
+  C.busy=false; $('#chatBtn').disabled=false;
+}
+async function deleteConv(id){
+  if(!confirm('Delete this conversation?')) return;
+  await api('/api/chats/'+id,{method:'DELETE'});
+  if (C.conv===id) C.conv=null;
+  openChat();
+}
+
+/* ---------------- boot ---------------- */
+loadStatus(); loadStudies(); loadJobs();
+setInterval(loadJobs, 2500);
+setInterval(loadStatus, 20000);
+</script>
+</body>
+</html>

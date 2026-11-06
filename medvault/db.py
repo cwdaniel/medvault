@@ -1,0 +1,208 @@
+"""Tiny SQLite layer. One connection per call keeps it thread-safe."""
+import json
+import sqlite3
+import time
+from contextlib import contextmanager
+
+from . import config
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS studies (
+    study_uid     TEXT PRIMARY KEY,
+    patient_name  TEXT,
+    patient_id    TEXT,
+    study_date    TEXT,
+    description   TEXT,
+    modalities    TEXT,
+    source        TEXT,
+    imported_at   REAL,
+    summary       TEXT
+);
+CREATE TABLE IF NOT EXISTS series (
+    series_uid    TEXT PRIMARY KEY,
+    study_uid     TEXT,
+    modality      TEXT,
+    description   TEXT,
+    body_part     TEXT,
+    series_number INTEGER,
+    num_files     INTEGER DEFAULT 0,
+    path          TEXT,
+    hidden        INTEGER DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS findings (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    study_uid     TEXT,
+    series_uid    TEXT,
+    kind          TEXT,          -- 'vision' | 'totalseg' | 'summary' | 'question'
+    image_index   INTEGER,
+    title         TEXT,
+    content       TEXT,          -- text, or JSON for totalseg
+    created_at    REAL
+);
+CREATE TABLE IF NOT EXISTS jobs (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind          TEXT,
+    target        TEXT,
+    status        TEXT,          -- queued | running | done | error
+    message       TEXT,
+    progress      REAL DEFAULT 0,
+    created_at    REAL,
+    updated_at    REAL
+);
+CREATE TABLE IF NOT EXISTS profile (       -- the patient's own health info, entered in the app
+    key           TEXT PRIMARY KEY,
+    value         TEXT
+);
+CREATE TABLE IF NOT EXISTS chat_messages (  -- general "Ask the AI" conversations
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    conv_id       INTEGER,
+    role          TEXT,          -- 'user' | 'assistant'
+    content       TEXT,
+    created_at    REAL
+);
+CREATE INDEX IF NOT EXISTS ix_chat_conv ON chat_messages(conv_id);
+CREATE INDEX IF NOT EXISTS ix_series_study ON series(study_uid);
+CREATE INDEX IF NOT EXISTS ix_findings_series ON findings(series_uid);
+CREATE INDEX IF NOT EXISTS ix_findings_study ON findings(study_uid);
+"""
+
+
+# patient_age/sex/birth come from the DICOM headers; reason/clinical_notes are typed in by the user.
+STUDY_EXTRA_COLS = ("patient_age", "patient_sex", "patient_birth", "reason", "clinical_notes")
+
+
+@contextmanager
+def conn():
+    c = sqlite3.connect(config.DB_PATH, timeout=30)
+    c.row_factory = sqlite3.Row
+    try:
+        yield c
+        c.commit()
+    finally:
+        c.close()
+
+
+def init():
+    config.ensure_dirs()
+    with conn() as c:
+        c.executescript(SCHEMA)
+        # Columns added after the first release (CREATE TABLE IF NOT EXISTS won't add them).
+        have = {r[1] for r in c.execute("PRAGMA table_info(studies)")}
+        for col in STUDY_EXTRA_COLS:
+            if col not in have:
+                c.execute(f"ALTER TABLE studies ADD COLUMN {col} TEXT")
+        # A job left "running" when the app was closed will never finish.
+        c.execute("UPDATE jobs SET status='error', message='Interrupted (app was closed)' "
+                  "WHERE status IN ('running','queued')")
+
+
+def rows(sql, args=()):
+    with conn() as c:
+        return [dict(r) for r in c.execute(sql, args).fetchall()]
+
+
+def one(sql, args=()):
+    r = rows(sql, args)
+    return r[0] if r else None
+
+
+def execute(sql, args=()):
+    with conn() as c:
+        cur = c.execute(sql, args)
+        return cur.lastrowid
+
+
+# ---- studies / series -------------------------------------------------------
+
+def upsert_study(study_uid, **f):
+    existing = one("SELECT study_uid, modalities FROM studies WHERE study_uid=?", (study_uid,))
+    if existing:
+        mods = set(filter(None, (existing["modalities"] or "").split(",")))
+        if f.get("modalities"):
+            mods |= set(f["modalities"].split(","))
+        execute("UPDATE studies SET modalities=?, patient_age=COALESCE(patient_age, ?), "
+                "patient_sex=COALESCE(patient_sex, ?), patient_birth=COALESCE(patient_birth, ?) "
+                "WHERE study_uid=?", (",".join(sorted(mods)), f.get("patient_age"),
+                                      f.get("patient_sex"), f.get("patient_birth"), study_uid))
+        return
+    execute(
+        "INSERT INTO studies (study_uid, patient_name, patient_id, study_date, description, "
+        "modalities, source, imported_at, patient_age, patient_sex, patient_birth) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+        (study_uid, f.get("patient_name"), f.get("patient_id"), f.get("study_date"),
+         f.get("description"), f.get("modalities"), f.get("source"), time.time(),
+         f.get("patient_age"), f.get("patient_sex"), f.get("patient_birth")),
+    )
+
+
+# ---- patient profile ----------------------------------------------------------
+
+PROFILE_KEYS = ("dob", "sex", "conditions", "medications", "allergies", "surgeries", "family", "other")
+
+
+def get_profile():
+    p = {k: "" for k in PROFILE_KEYS}
+    p.update({r["key"]: r["value"] or "" for r in rows("SELECT key, value FROM profile")})
+    return p
+
+
+def set_profile(values):
+    with conn() as c:
+        for k in PROFILE_KEYS:
+            if k in values:
+                c.execute("INSERT INTO profile(key, value) VALUES (?, ?) "
+                          "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                          (k, str(values[k] or "").strip()))
+
+
+def upsert_series(series_uid, study_uid, path, **f):
+    if one("SELECT series_uid FROM series WHERE series_uid=?", (series_uid,)):
+        return
+    execute(
+        "INSERT INTO series (series_uid, study_uid, modality, description, body_part, "
+        "series_number, path) VALUES (?,?,?,?,?,?,?)",
+        (series_uid, study_uid, f.get("modality"), f.get("description"), f.get("body_part"),
+         f.get("series_number"), str(path)),
+    )
+
+
+def set_series_count(series_uid, n):
+    execute("UPDATE series SET num_files=? WHERE series_uid=?", (n, series_uid))
+
+
+# ---- findings ---------------------------------------------------------------
+
+def add_finding(study_uid, series_uid, kind, content, title=None, image_index=None):
+    if not isinstance(content, str):
+        content = json.dumps(content)
+    return execute(
+        "INSERT INTO findings (study_uid, series_uid, kind, image_index, title, content, created_at) "
+        "VALUES (?,?,?,?,?,?,?)",
+        (study_uid, series_uid, kind, image_index, title, content, time.time()),
+    )
+
+
+def clear_findings(series_uid, kinds):
+    q = ",".join("?" * len(kinds))
+    execute(f"DELETE FROM findings WHERE series_uid=? AND kind IN ({q})", (series_uid, *kinds))
+
+
+# ---- jobs -------------------------------------------------------------------
+
+def new_job(kind, target, message="Queued"):
+    now = time.time()
+    return execute(
+        "INSERT INTO jobs (kind, target, status, message, created_at, updated_at) "
+        "VALUES (?,?,?,?,?,?)", (kind, target, "queued", message, now, now))
+
+
+def update_job(job_id, status=None, message=None, progress=None):
+    sets, args = ["updated_at=?"], [time.time()]
+    if status is not None:
+        sets.append("status=?"); args.append(status)
+    if message is not None:
+        sets.append("message=?"); args.append(message)
+    if progress is not None:
+        sets.append("progress=?"); args.append(progress)
+    args.append(job_id)
+    execute(f"UPDATE jobs SET {', '.join(sets)} WHERE id=?", args)
