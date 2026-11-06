@@ -159,6 +159,8 @@ def propose(header_for=None):
         info = classify(s, {"description": s.get("study_description")}, header)
         if info.kind is None or info.region is None:
             continue
+        if info.plane is None and not info.is_3d and not info.kind.startswith("xr_"):
+            continue  # 2D stacks only pair within a known plane
         kind = "related" if info.kind in ("swi", "gre") else info.kind
         key = (info.region, kind, info.contrast, None if info.is_3d else info.plane)
         s = dict(s, _info=info, _thick=_num(getattr(header, "SliceThickness", None)))

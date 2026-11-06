@@ -177,3 +177,14 @@ def test_classify_basics():
     for d in ("AAHScout", "AX RECON", "X_MPR_cor", "B0.", "Exam Protocol (CR)"):
         assert pairing.classify({"description": d, "modality": "MR", "num_files": 5}, st, None).kind is None
     assert pairing.classify({"description": "T1", "modality": "OT"}, st, None).kind is None
+
+
+def test_unknown_plane_2d_never_pairs(mv):
+    for suid, date, uid in (("u1", "20240101", "u1.a"), ("u2", "20250101", "u2.a")):
+        db.upsert_study(suid, patient_name="X", patient_id="1", study_date=date,
+                        description="MRI BRAIN", modalities="MR")
+        db.upsert_series(uid, suid, "p", modality="MR", description="AX FLAIR", series_number=1)
+        db.set_series_count(uid, 25)
+    noplane = NS(Manufacturer="Siemens", ManufacturerModelName="Aera", SliceThickness=5)
+    assert pairing.propose(header_for=lambda uid: noplane) == []
+    assert pairing.propose(header_for=lambda uid: None) == []
