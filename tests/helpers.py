@@ -2,10 +2,16 @@
 import numpy as np
 import pydicom
 from pydicom.dataset import FileDataset, FileMetaDataset
+from pydicom.valuerep import format_number_as_ds
 from pydicom.uid import ExplicitVRLittleEndian, generate_uid
 
 from medvault import config, db
 from medvault.importer import _safe
+
+
+def _ds(v):
+    """Format a number as a DICOM DS string (max 16 chars)."""
+    return format_number_as_ds(float(v))
 
 
 def phantom(shape=(40, 96, 96), spacing=(4.0, 1.0, 1.0), seed=0):
@@ -54,7 +60,8 @@ def write_series(mv, *, study_uid, series_uid, study_date, study_desc, series_de
     rowdir, coldir, normal = d[:, 0], d[:, 1], d[:, 2]
     origin = np.asarray(origin, float)
     lo, hi = float(vol.min()), float(vol.max())
-    slope = (hi - lo) / 65535.0 or 1.0
+    slope = float(_ds((hi - lo) / 65535.0 or 1.0))
+    lo = float(_ds(lo))  # use the values exactly as stored in the DS fields
     arr = np.clip(np.round((vol - lo) / slope), 0, 65535).astype(np.uint16)
     xray = modality in ("CR", "DX") and nz == 1
 
@@ -76,26 +83,26 @@ def write_series(mv, *, study_uid, series_uid, study_date, study_desc, series_de
         ds.StudyDate, ds.StudyDescription = study_date, study_desc
         ds.SeriesDescription, ds.Modality = series_desc, modality
         ds.Manufacturer, ds.ManufacturerModelName = manufacturer, model
-        ds.MagneticFieldStrength = field
+        ds.MagneticFieldStrength = _ds(field)
         ds.InstanceNumber = k + 1
         if tr is not None:
-            ds.RepetitionTime = tr
+            ds.RepetitionTime = _ds(tr)
         if te is not None:
-            ds.EchoTime = te
+            ds.EchoTime = _ds(te)
         if contrast:
             ds.ContrastBolusAgent = contrast
         ds.Rows, ds.Columns = ny, nx
-        ds.PixelSpacing = [sy, sx]
-        ds.SliceThickness = sz
+        ds.PixelSpacing = [_ds(sy), _ds(sx)]
+        ds.SliceThickness = _ds(sz)
         if not xray:
-            ds.ImageOrientationPatient = [float(v) for v in (*rowdir, *coldir)]
-            ds.ImagePositionPatient = [float(v) for v in origin + k * sz * normal]
+            ds.ImageOrientationPatient = [_ds(v) for v in (*rowdir, *coldir)]
+            ds.ImagePositionPatient = [_ds(v) for v in origin + k * sz * normal]
         ds.SamplesPerPixel = 1
         ds.PhotometricInterpretation = "MONOCHROME2"
         ds.BitsAllocated = ds.BitsStored = 16
         ds.HighBit = 15
         ds.PixelRepresentation = 0
-        ds.RescaleSlope, ds.RescaleIntercept = slope, lo
+        ds.RescaleSlope, ds.RescaleIntercept = _ds(slope), _ds(lo)
         ds.PixelData = arr[k].tobytes()
         for key, val in (extra or {}).items():
             if val is None:
