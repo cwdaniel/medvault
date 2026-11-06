@@ -360,6 +360,34 @@ def test_routes_build_labels_on_demand(analysed_ct, client):
     _assert_raw_gzip(client.get(f"/api/series/{uid}/labels.nii.gz"))
 
 
+def test_label_colours_match_2d_overlay(analysed_ct, client):
+    """One colour per organ: labels-colors.json gives each structure NAME the colour the 2D
+    overlay PNG paints it (matched by name, not just by number)."""
+    uid = analysed_ct
+    names3d = client.get(f"/api/series/{uid}/labels.json").json()
+    cols = client.get(f"/api/series/{uid}/labels-colors.json").json()
+    assert set(cols) == set(names3d)
+    lab2d, names2d, pal = analysis._overlay(uid)
+    by_name_2d = {name: [int(c) for c in pal[int(i)]] for i, name in names2d.items()}
+    for i, name in names3d.items():
+        assert cols[i] == by_name_2d[name], name
+        assert all(60 <= c < 255 for c in cols[i])
+    # and the PNG really uses it: a liver pixel of the overlay image has the liver colour
+    from io import BytesIO
+    from PIL import Image
+    png = np.asarray(Image.open(BytesIO(analysis.overlay_png(uid, NZ - 1 - 7))))
+    liver = next(k for k, v in names3d.items() if v == "liver")
+    assert list(png[20, 14, :3]) == cols[liver]
+    # the palette is prefix-stable: an id's colour doesn't depend on how many labels exist
+    assert (analysis.label_palette(3) == analysis.label_palette(40)[:4]).all()
+
+
+def test_label_colours_404_without_labels(mv, client):
+    uid = _write_mr(mv)
+    assert client.get(f"/api/series/{uid}/labels-colors.json").status_code == 404
+    assert client.get("/api/series/nope/labels-colors.json").status_code == 404
+
+
 def _write_mr(mv, uid="MR1", nz=24):
     write_series(mv, study_uid="STMR", series_uid=uid, study_date="20250102",
                  study_desc="MRI BRAIN", series_desc="T1", volume=phantom(shape=(nz, 48, 48)),

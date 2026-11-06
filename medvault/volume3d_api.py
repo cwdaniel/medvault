@@ -11,7 +11,7 @@ import logging
 from fastapi import APIRouter
 from fastapi.responses import FileResponse, JSONResponse
 
-from . import volume3d
+from . import analysis, volume3d
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api")
@@ -67,3 +67,14 @@ def labels_json(uid: str):
     if not got:
         return _err("No organ labels for this series (only analysed CT scans have them)")
     return JSONResponse(got[1], headers=_HEADERS)
+
+
+@router.get("/series/{uid}/labels-colors.json")
+def labels_colors(uid: str):
+    """{"<id>": [r, g, b]} for the ids in labels.json - the same colours as the 2D organ overlay."""
+    got, err = _labels(uid)
+    if err:
+        return err
+    if not got:
+        return _err("No organ labels for this series (only analysed CT scans have them)")
+    return JSONResponse(analysis.label_colors(got[1].keys()), headers=_HEADERS)

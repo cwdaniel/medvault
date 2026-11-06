@@ -394,6 +394,26 @@ def _build_overlay(seg_dir, rd, order, idx):
     return {"ok": True, "slices": slices}
 
 
+def label_palette(max_id):
+    """RGB per organ label number (row = label id; row 0 = background, unused).
+
+    The one source of organ colours: the 2D overlay PNGs and the 3D viewer
+    (/api/series/{uid}/labels-colors.json) both use it, and label numbers mean the same structure
+    in overlay.npz and labels.nii.gz, so an organ has the same colour in 2D and 3D. The rows are a
+    fixed seeded sequence, so a given id gets the same colour whatever max_id is."""
+    rng = np.random.default_rng(7)
+    return rng.integers(60, 255, size=(int(max_id) + 1, 3), dtype=np.uint8)
+
+
+def label_colors(ids):
+    """{"<id>": [r, g, b]} for the given label numbers (see label_palette)."""
+    ids = sorted({int(i) for i in ids if int(i) > 0})
+    if not ids:
+        return {}
+    pal = label_palette(ids[-1])
+    return {str(i): [int(c) for c in pal[i]] for i in ids}
+
+
 _overlay_cache = {}
 
 
@@ -405,8 +425,7 @@ def _overlay(series_uid):
         _overlay_cache.clear()
         d = np.load(p)
         names = dict(s.split(":", 1) for s in d["names"])
-        rng = np.random.default_rng(7)  # stable colour per label
-        pal = rng.integers(60, 255, size=(int(d["labels"].max()) + 1, 3), dtype=np.uint8)
+        pal = label_palette(int(d["labels"].max()))
         _overlay_cache[series_uid] = (d["labels"], names, pal)
     return _overlay_cache[series_uid]
 
