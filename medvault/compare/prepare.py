@@ -14,7 +14,7 @@ import SimpleITK as sitk
 from .. import config, db, imaging
 from ..importer import _safe
 from . import pairing, store
-from .register import canonical_grid, map_slices, ncc, register, resample
+from .register import canonical_grid, coverage, edge_ncc, map_slices, register, resample
 from .volume import (MATCH_QUANTILES, GeometryError, head_mask, load_volume, match_intensity,
                      n4, to_um2_per_s)
 
@@ -111,7 +111,8 @@ def _prep_gridded(d, ref, mov, ref_mask, mov_mask, tx, quantitative, xray, ref_n
     for k, a in out.items():
         _save(d, k + ".npy", a)
     _save(d, "ref_mask.npy", rm.astype(np.uint8))
-    quality = ncc(ref_norm, out["mov_aligned_norm"], rm)
+    quality = edge_ncc(ref_norm, out["mov_aligned_norm"], rm, grid.GetSpacing(),
+                       valid=coverage(mov, grid, tx))
     if xray:
         (d / "ref_geom.json").write_text(json.dumps(_geom_json(ref)))
         (d / "mov_geom.json").write_text(json.dumps(_geom_json(mov)))
@@ -146,7 +147,8 @@ def _prep_stack(d, ref, mov, ref_mask, mov_mask, tx, quantitative, plane, ref_n)
     # quality only (never displayed): linear full resample of the normalised earlier volume
     shown_img = sitk.GetImageFromArray(shown)
     shown_img.CopyInformation(mov)
-    quality = ncc(ref_arr, _arr(resample(shown_img, ref, tx)), rm)
+    quality = edge_ncc(ref_arr, _arr(resample(shown_img, ref, tx)), rm, ref.GetSpacing(),
+                       inplane=True, valid=coverage(mov, ref, tx))
     return quality, "2d", [plane], {plane: ref.GetSize()[2]}
 
 

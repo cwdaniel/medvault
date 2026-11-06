@@ -1,11 +1,13 @@
 import math
 
 import numpy as np
+import pytest
 import SimpleITK as sitk
 
 from conftest import phantom, write_series
-from medvault.compare.register import (canonical_grid, inplane_slice, map_slices, ncc, register,
-                                       resample)
+from medvault.compare.register import (canonical_grid, coverage, edge_ncc, inplane_slice,
+                                       map_slices, ncc, register, resample)
+from medvault.compare.store import QUALITY_THRESHOLD
 from medvault.compare.volume import head_mask, load_volume
 
 
@@ -64,20 +66,86 @@ def test_recovers_known_rigid_transform():
     assert q > 0.9 and q > q_before
 
 
+def _neck15():
+    """A neck-like phantom on the same 64^3 1.5 mm grid as _phantom15: a soft-tissue cylinder
+    along z with a posterior column of bright 'vertebral bodies' and a dark anterior 'airway'."""
+    n, sp = 64, 1.5
+    z, y, x = np.meshgrid(*[(np.arange(n) - (n - 1) / 2) * sp] * 3, indexing="ij")
+    vol = np.zeros((n, n, n), np.float32)
+    vol[(x / 30) ** 2 + (y / 26) ** 2 <= 1] = 700
+    vol[(x / 4) ** 2 + ((y + 14) / 4) ** 2 <= 1] = 50           # airway
+    for zc in np.arange(-40, 41, 13.0):                          # vertebral bodies + discs
+        vol[(x / 9) ** 2 + ((y - 6) / 7) ** 2 + ((z - zc) / 5) ** 2 <= 1] = 1400
+    vol[(x / 3) ** 2 + ((y - 17) / 3) ** 2 <= 1] = 250          # spinal canal
+    return sitk.SmoothingRecursiveGaussian(_img(vol, (sp, sp, sp)), 1.0)
+
+
 def test_unrelated_volumes_score_low():
-    # A different-seed phantom whose anatomy is shifted 40 mm (superiorly) within the same field
-    # of view, so a large part of it is missing -- like pairing a brain with a neck scan. (Only
-    # moving the image origin would leave the same head anatomy, which registers with NCC ~0.92.)
+    # The user pairs a brain with a neck scan: registration finishes, but the edges don't match.
+    # (A shifted copy of the same head phantom with part of it cut away is NOT unrelated for the
+    # edge metric: the overlapping anatomy really is aligned and the missing part is featureless.)
     ref = _phantom15(0)
-    base = _phantom15(1)
-    other = sitk.Resample(base, base, sitk.TranslationTransform(3, (0.0, 0.0, -40.0)),
-                          sitk.sitkLinear, 0.0, sitk.sitkFloat32)
+    other = _neck15()
     ref_mask = head_mask(ref)
     tx = register(ref, other, ref_mask, head_mask(other))
-    q = ncc(sitk.GetArrayFromImage(resample(other, ref, tx)), sitk.GetArrayFromImage(ref),
-            sitk.GetArrayFromImage(ref_mask) > 0)
-    print(f"unrelated: ncc {q:.4f}")
-    assert q < 0.5
+    warped = sitk.GetArrayFromImage(resample(other, ref, tx))
+    m = sitk.GetArrayFromImage(ref_mask) > 0
+    q = edge_ncc(sitk.GetArrayFromImage(ref), warped, m, ref.GetSpacing(),
+                 valid=coverage(other, ref, tx))
+    print(f"unrelated: edge ncc {q:.4f} (intensity {ncc(sitk.GetArrayFromImage(ref), warped, m):.4f})")
+    assert q < QUALITY_THRESHOLD
+
+
+def _shifted(img, mm):
+    return sitk.Resample(img, img, sitk.TranslationTransform(3, (float(mm), 0.0, 0.0)),
+                         sitk.sitkLinear, 0.0, sitk.sitkFloat32)
+
+
+def test_edge_ncc_aligned_high_shifted_low():
+    ref = _phantom15(0)
+    a = sitk.GetArrayFromImage(ref)
+    m = sitk.GetArrayFromImage(head_mask(ref)) > 0
+    sp = ref.GetSpacing()
+    # a different "scanner": contrast inverted between tissues, plus a global scale and offset
+    other = np.where(a > 1000, 400.0, np.where(a > 500, 900.0, a)).astype(np.float32) * 1.7 + 50
+    other = sitk.GetArrayFromImage(sitk.SmoothingRecursiveGaussian(sitk.GetImageFromArray(other), 1.0))
+    q0 = edge_ncc(a, a, m, sp)
+    q_vendor = edge_ncc(a, other, m, sp)
+    q3 = edge_ncc(a, sitk.GetArrayFromImage(_shifted(ref, 3)), m, sp)
+    q6 = edge_ncc(a, sitk.GetArrayFromImage(_shifted(ref, 6)), m, sp)
+    print(f"edge ncc: same {q0:.3f} other-contrast {q_vendor:.3f} 3mm {q3:.3f} 6mm {q6:.3f}")
+    assert q0 > 0.999
+    assert q_vendor > QUALITY_THRESHOLD
+    assert q0 > q3 > q6 and q6 < QUALITY_THRESHOLD
+
+
+def test_edge_ncc_ignores_outside_coverage():
+    # the earlier scan covers only part of the head: the edge of its field of view must not count
+    ref = _phantom15(0)
+    a = sitk.GetArrayFromImage(ref)
+    m = sitk.GetArrayFromImage(head_mask(ref)) > 0
+    part = a.copy()
+    part[:24] = 0
+    valid = np.ones(a.shape, bool)
+    valid[:24] = False
+    assert edge_ncc(a, part, m, ref.GetSpacing(), valid=valid) > 0.99
+    assert edge_ncc(a, part, m, ref.GetSpacing()) < edge_ncc(a, part, m, ref.GetSpacing(), valid=valid)
+
+
+def test_edge_ncc_inplane_and_shapes():
+    a = _phantom15(0)
+    arr = sitk.GetArrayFromImage(a)
+    m = sitk.GetArrayFromImage(head_mask(a)) > 0
+    assert edge_ncc(arr, arr, m, (1.0, 1.0, 5.0), inplane=True) > 0.999
+    with pytest.raises(ValueError, match="shapes"):
+        edge_ncc(arr, arr[:-1], m, (1.0, 1.0, 1.0))
+
+
+def test_coverage_marks_field_of_view():
+    ref = _phantom15(0)
+    small = sitk.RegionOfInterest(ref, (64, 64, 32), (0, 0, 0))
+    cov = coverage(small, ref)
+    assert cov[:32].all() and not cov[32:].any()
 
 
 def test_register_2d_similarity():

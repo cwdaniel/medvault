@@ -1,4 +1,4 @@
-"""Rigid registration (3D Euler / 2D similarity), NCC quality, canonical 1 mm LPS grid, and the
+"""Rigid registration (3D Euler / 2D similarity), edge-NCC quality, canonical 1 mm LPS grid, and the
 2D-stack slice mapping (nearest *acquired* earlier slice, transformed in-plane only).
 
 Conventions (later tasks rely on them):
@@ -65,6 +65,71 @@ def ncc(a: np.ndarray, b: np.ndarray, mask: np.ndarray) -> float:
     if not np.isfinite(den) or den <= 0:
         return 0.0
     return float(np.dot(x, y) / den)
+
+
+EDGE_SIGMA_MM = 1.0   # gradient-magnitude smoothing
+EDGE_ERODE_MM = 3.0   # drop the scalp/skin boundary from the quality mask
+
+
+def _grad_mag(arr, spacing, sigma):
+    img = sitk.GetImageFromArray(np.ascontiguousarray(arr, dtype=np.float32))
+    img.SetSpacing(tuple(float(v) for v in spacing))
+    return sitk.GetArrayFromImage(sitk.GradientMagnitudeRecursiveGaussian(img, float(sigma)))
+
+
+def _erode_mm(mask, spacing, mm):
+    img = sitk.GetImageFromArray(np.ascontiguousarray(mask, dtype=np.uint8))
+    img.SetSpacing(tuple(float(v) for v in spacing))
+    dist = sitk.GetArrayFromImage(sitk.SignedMaurerDistanceMap(
+        img, insideIsPositive=True, squaredDistance=False, useImageSpacing=True))
+    return (np.asarray(mask) > 0) & (dist >= mm)
+
+
+def _clip_to_mask(a, mask):
+    lo, hi = np.percentile(a[mask], (0.5, 99.5))
+    return np.clip(a, lo, hi)
+
+
+def coverage(mov: sitk.Image, grid: sitk.Image, transform=None) -> np.ndarray:
+    """Bool array on grid: where the (transformed) moving image has data at all, i.e. inside its
+    field of view (resampling pads with 0 elsewhere)."""
+    ones = sitk.Image(mov.GetSize(), sitk.sitkUInt8) + 1
+    ones.CopyInformation(mov)
+    if transform is None:
+        transform = sitk.Transform(mov.GetDimension(), sitk.sitkIdentity)
+    return sitk.GetArrayFromImage(sitk.Resample(ones, grid, transform, sitk.sitkNearestNeighbor,
+                                                0, sitk.sitkUInt8)) > 0
+
+
+def edge_ncc(ref, mov, mask, spacing, inplane=False, sigma=EDGE_SIGMA_MM, erode_mm=EDGE_ERODE_MM,
+             valid=None):
+    """Alignment quality: NCC of the gradient-magnitude images (Gaussian sigma in mm) inside the
+    reference mask eroded by erode_mm. Edges line up whatever the scanner's brightness/contrast,
+    so this reads good alignment as good across vendors where intensity NCC does not.
+    Arrays are [z, y, x] or [y, x]; spacing is sitk order (x, y[, z]). inplane=True (2D stacks):
+    gradients and erosion per slice, never through the thick, gapped slice direction.
+    valid (optional, e.g. coverage()) restricts the mask to where the earlier image has data, so
+    the edge of its field of view isn't scored as a misaligned edge (it is eroded like the mask).
+    Each image is first clipped to its own 0.5-99.5 percentile inside the mask, so a few extreme
+    pixels (e.g. X-ray side markers placed differently on each date) can't dominate."""
+    ref, mov, mask = np.asarray(ref, np.float32), np.asarray(mov, np.float32), np.asarray(mask) > 0
+    if valid is not None:  # judge only where the earlier scan has data (see coverage())
+        mask = mask & (np.asarray(valid) > 0)
+    if ref.shape != mov.shape or ref.shape != mask.shape:
+        raise ValueError("edge_ncc: array and mask shapes differ")
+    if mask.any():  # robust to a few extreme pixels (burnt-in markers, flow artefacts)
+        ref, mov = _clip_to_mask(ref, mask), _clip_to_mask(mov, mask)
+    if inplane and ref.ndim == 3:
+        sp = tuple(spacing)[:2]
+        ga = np.stack([_grad_mag(r, sp, sigma) for r in ref])
+        gb = np.stack([_grad_mag(m, sp, sigma) for m in mov])
+        em = np.stack([_erode_mm(k, sp, erode_mm) if k.any() else k for k in mask])
+    else:
+        ga, gb = _grad_mag(ref, spacing, sigma), _grad_mag(mov, spacing, sigma)
+        em = _erode_mm(mask, spacing, erode_mm) if mask.any() else mask
+    if em.sum() < 0.05 * mask.sum():  # tiny region: erosion would leave too little to judge
+        em = mask
+    return ncc(ga, gb, em)
 
 
 def _geom(img):

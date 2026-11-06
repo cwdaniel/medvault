@@ -187,10 +187,18 @@ def reorder_items(report_id, item_ids):
     _touch(report_id)
 
 
+# Alignment quality (register.edge_ncc: NCC of gradient-magnitude images inside the eroded
+# reference mask) below this reads "alignment may be off". Calibrated 2026-11-06 on the patient's
+# real pairs: registered T1 3D 0.594, FLAIR 0.601, dADC 0.598, chest PA 0.614; the same pairs with
+# an extra 6 mm shift or 5 deg rotation scored 0.12-0.49. Midpoint of the 0.49..0.59 gap.
+QUALITY_THRESHOLD = 0.54
+
+
 def quality_state(member):
-    """'good'/'off' when the user flagged it, else 'may_be_off' below NCC 0.5, else 'ok'."""
+    """'good'/'off' when the user flagged it, else 'may_be_off' below QUALITY_THRESHOLD, else
+    'ok'."""
     uq = member.get("user_quality")
     if uq:
         return uq
     aq = member.get("auto_quality")
-    return "may_be_off" if aq is not None and aq < 0.5 else "ok"
+    return "may_be_off" if aq is not None and aq < QUALITY_THRESHOLD else "ok"

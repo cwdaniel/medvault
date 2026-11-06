@@ -158,6 +158,9 @@ def test_quality_state_unit():
     assert store.quality_state({"user_quality": "good", "auto_quality": 0.1}) == "good"
     assert store.quality_state({"user_quality": None, "auto_quality": 0.4}) == "may_be_off"
     assert store.quality_state({"user_quality": None, "auto_quality": 0.9}) == "ok"
+    t = store.QUALITY_THRESHOLD
+    assert store.quality_state({"user_quality": None, "auto_quality": t - 0.01}) == "may_be_off"
+    assert store.quality_state({"user_quality": None, "auto_quality": t}) == "ok"
     assert store.quality_state({"user_quality": None, "auto_quality": None}) == "ok"
 
 
