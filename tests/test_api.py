@@ -95,6 +95,55 @@ def test_image_endpoint_clamps_and_rejects_bad_plane(stack):
     assert r.status_code == 400
 
 
+def _two(mv, d1, d2, desc_r, desc_e):
+    v = phantom(shape=(20, 32, 32), spacing=(2, 2, 2))
+    _study(mv, "R", "20260130", v, (2, 2, 2), desc_r)
+    _study(mv, "E", "20240206", v, (2, 2, 2), desc_e)
+
+
+def _post(c):
+    return c.post("/api/compare/sets", json={"reference_series_uid": "UR",
+                                             "earlier_series_uids": ["UE"], "kind": "t1"})
+
+
+def test_mismatched_types_rejected(mv, client):
+    _two(mv, 0, 0, "T1 MPRAGE 3D", "FLAIR_TRA")
+    r = _post(client)
+    assert r.status_code == 400 and "same type" in r.json()["error"]
+
+
+def test_contrast_mismatch_rejected(mv, client):
+    _two(mv, 0, 0, "T1 MPRAGE 3D", "T1 MPRAGE 3D +C")
+    assert _post(client).status_code == 400
+
+
+def test_gre_swi_is_related(mv, client):
+    _two(mv, 0, 0, "SWI_TRA", "GRE_TRA")
+    r = _post(client)
+    assert r.status_code == 200
+    assert store.get_set(r.json()["id"])["kind"] == "related"
+
+
+def test_unclassifiable_is_manual(mv, client):
+    _two(mv, 0, 0, "mystery one", "mystery two")
+    r = _post(client)
+    assert r.status_code == 200
+    assert store.get_set(r.json()["id"])["kind"] == "manual"
+
+
+def test_bad_inputs_are_json_errors(pair):
+    r = pair.post("/api/compare/sets", json={"reference_series_uid": "UR",
+                                             "earlier_series_uids": "UE"})
+    assert r.status_code == 400 and "error" in r.json()
+    sid = _create(pair)
+    r = pair.post(f"/api/compare/sets/{sid}/members/zzz/quality", json={"flag": "off"})
+    assert r.status_code == 400 and "error" in r.json()
+    r = pair.get(f"/api/compare/sets/{sid}/image",
+                 params={"series": "UE", "plane": "axial", "aligned": 2})
+    assert r.status_code == 400
+    assert pair.get("/api/compare/sets/999").json() == {"error": "comparison set not found"}
+
+
 def test_quality_flag_overrides(pair):
     sid = _create(pair)
     url = f"/api/compare/sets/{sid}/members/UE/quality"
