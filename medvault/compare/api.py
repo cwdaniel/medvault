@@ -188,13 +188,13 @@ def _bad_flag(*vals):
 @router.get("/compare/sets/{set_id}/image")
 def image(set_id: int, series: str, plane: str = "axial", i: int = 0, aligned: int = 1,
           normalized: int = 1, wc: float | None = None, ww: float | None = None,
-          size: int | None = None, earlier: str | None = None):
-    if _bad_flag(aligned, normalized):
-        return _err("aligned and normalized must be 0 or 1")
+          size: int | None = None, earlier: str | None = None, markers: int = 1):
+    if _bad_flag(aligned, normalized, markers):
+        return _err("aligned, normalized and markers must be 0 or 1")
     if size is not None:
         size = max(64, min(2048, size))
     return _png(render.side_png, set_id, series, plane, i, bool(aligned), bool(normalized),
-                wc, ww, size, earlier_uid=earlier)
+                wc, ww, size, earlier_uid=earlier, markers=bool(markers))
 
 
 @router.get("/compare/sets/{set_id}/window")

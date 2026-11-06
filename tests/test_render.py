@@ -253,3 +253,50 @@ def test_xray_side_png(mv):
     assert a.size == b.size == (96, 96)
     assert render.slice_info(sid, "UE", "image", 0)["warn"] is False
     assert _dec(render.diff_png(sid, "UE", "image", 0)).size == (96, 96)
+
+
+# ---- orientation letters -----------------------------------------------------------------------
+
+def test_orientation_letters_axial_canonical(pair3d):
+    assert render.orientation_letters(pair3d, "axial") == ("R", "A")
+    assert render.orientation_letters(pair3d, "coronal") == ("R", "S")
+    assert render.orientation_letters(pair3d, "sagittal") == ("A", "S")
+
+
+def test_orientation_letters_sagittal_stack_direction():
+    # sagittal 2D stack: rows run toward P (+y), columns toward I (-z); normal along x
+    rowdir, coldir = [0, 1, 0], [0, 0, -1]
+    normal = np.cross(rowdir, coldir)
+    d = np.column_stack([rowdir, coldir, normal]).ravel().tolist()
+    assert render.letters_from_direction(d) == ("A", "S")
+    assert render.letters_from_direction(np.eye(3).ravel().tolist()) == ("R", "A")  # axial
+
+
+def test_orientation_letters_from_2d_stack_geometry(mv):
+    rowdir, coldir = np.array([0, 1, 0]), np.array([0, 0, -1])
+    direction = np.column_stack([rowdir, coldir, np.cross(rowdir, coldir)])
+    v = phantom(shape=(20, 48, 48), spacing=(4, 1.5, 1.5))
+    for tag, date in (("R", "20260130"), ("E", "20240206")):
+        _study(mv, tag, date, v, (4, 1.5, 1.5), "SAG T2", direction=direction)
+    sid = store.create_set("brain", "UR", ["UE"], "same", "x")
+    prepare.prepare_set(sid)
+    assert store.get_set(sid)["members"][0]["info"]["planes"] == ["sagittal"]
+    assert render.orientation_letters(sid, "sagittal") == ("A", "S")
+
+
+def test_markers_drawn_unless_off(pair3d):
+    on = np.array(_dec(render.side_png(pair3d, "UE", "axial", 20, True, True)), float)
+    off = np.array(_dec(render.side_png(pair3d, "UE", "axial", 20, True, True, markers=False)), float)
+    h, w = on.shape
+    changed = np.abs(on - off) > 0
+    assert changed[h // 3: 2 * h // 3, : w // 5].any()   # "R" at mid-left
+    assert changed[: h // 5, w // 3: 2 * w // 3].any()   # "A" at top-centre
+    assert not changed[h // 3: 2 * h // 3, w // 3: 2 * w // 3].any()  # the anatomy is untouched
+    assert on[changed].max() > 200 and on[changed].min() < 40  # white letter, dark outline
+
+
+def test_overlay_respects_raw_flags(pair3d_scaled):
+    sid = pair3d_scaled
+    raw = render.overlay_png(sid, "UE", "axial", 20, 1.0, aligned=False, normalized=False, markers=False)
+    side = render.side_png(sid, "UE", "axial", 20, False, False, markers=False)
+    assert np.array_equal(np.array(_dec(raw)), np.array(_dec(side)))

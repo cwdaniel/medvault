@@ -2,7 +2,10 @@
 
 Display orientation: 3D/gridded arrays are canonical [z, y, x]; axial = arr[i],
 coronal = flipud(arr[:, i, :]), sagittal = flipud(arr[:, :, i]). 2D stacks and X-rays keep the
-reference's native orientation (rows = array rows), as imaging.render does.
+reference's native orientation (rows = array rows), as imaging.render does. Every display slice
+(both dates, aligned or not) is in the reference's pixel grid, so one pair of orientation letters
+(left edge, top edge) describes every pane of a set and plane; side_png / overlay_png draw them
+unless markers=False.
 
 `series_uid` may be the set's reference uid or a member (earlier) uid. Each member cache holds its
 own copy of the reference arrays, so the reference side is read from `earlier_uid`'s cache
@@ -14,7 +17,7 @@ from pathlib import Path
 
 import numpy as np
 import SimpleITK as sitk
-from PIL import Image
+from PIL import Image, ImageDraw, ImageFont
 
 from .. import imaging
 from . import store
@@ -213,18 +216,90 @@ def _gray(arr, wc, ww):
     return imaging._window(arr, _META, "auto", wc, ww)
 
 
-def _png(img, max_size=None):
+# ---- orientation letters -----------------------------------------------------------------------
+
+_AXIS_LETTERS = (("R", "L"), ("A", "P"), ("I", "S"))  # LPS: (negative, positive) per x, y, z
+# canonical 1 mm LPS grid (3D pairs): axial = arr[i]; coronal/sagittal are flipped up-down
+_CANONICAL = {"axial": ("R", "A"), "coronal": ("R", "S"), "sagittal": ("A", "S")}
+# PatientOrientation letter -> the letter of the opposite edge (H = head / S, F = feet / I)
+_OPPOSITE = {"L": "R", "R": "L", "A": "P", "P": "A", "H": "I", "F": "S"}
+
+
+def _toward(vec, sign=1.0):
+    """LPS letter of the dominant axis of sign*vec (+x L / -x R, +y P / -y A, +z S / -z I)."""
+    v = sign * np.asarray(vec, float)
+    a = int(np.argmax(np.abs(v)))
+    return _AXIS_LETTERS[a][1 if v[a] > 0 else 0]
+
+
+def letters_from_direction(direction):
+    """(left, top) letters of an image whose array columns run along direction column 0 and rows
+    along column 1 (sitk row-major 3x3 direction): each edge shows where the opposite way points."""
+    d = np.asarray(direction, float).reshape(3, 3)
+    return _toward(d[:, 0], -1.0), _toward(d[:, 1], -1.0)
+
+
+def _patient_orientation(series_uid):
+    """(left, top) from an X-ray's PatientOrientation (row direction, column direction): the left
+    edge is opposite the row direction, the top edge opposite the column direction."""
+    try:
+        po = getattr(imaging.get_index(series_uid).first, "PatientOrientation", None)
+        row, col = str(po[0]).strip().upper(), str(po[1]).strip().upper()
+        return _OPPOSITE[row[0]], _OPPOSITE[col[0]]
+    except Exception:
+        return None
+
+
+def orientation_letters(set_id, plane, earlier_uid=None):
+    """(left, top) letters of this set's display in `plane`, or None when the geometry doesn't say
+    (an X-ray without PatientOrientation)."""
+    s = _set(set_id)
+    m = _member(s, earlier_uid)
+    info = _info(m)
+    if info.get("dims") == "3d":
+        return _CANONICAL.get(plane)
+    d, _ = _resolve(set_id, m, plane, 0)
+    try:
+        direction = json.loads((d / "ref_geom.json").read_text())["direction"]
+    except (OSError, ValueError, KeyError):
+        direction = None
+    if direction is not None and len(direction) == 9:
+        return letters_from_direction(direction)
+    return _patient_orientation(s["reference_series_uid"])  # 2D X-ray: no direction cosines
+
+
+def draw_markers(img, letters):
+    """Draw the (left, top) orientation letters on a PIL image in place: white with a dark
+    outline, so they read on black and in greyscale print. Returns the image."""
+    if not letters:
+        return img
+    w, h = img.size
+    size = max(10, round(min(w, h) * 0.06))
+    font = ImageFont.load_default(size=size)
+    draw = ImageDraw.Draw(img)
+    if img.mode == "L":
+        white, black = 255, 0
+    elif img.mode == "RGBA":
+        white, black = (255, 255, 255, 255), (0, 0, 0, 255)
+    else:
+        white, black = (255, 255, 255), (0, 0, 0)
+    pad = max(3, size // 3)
+    stroke = max(1, size // 7)
+    left, top = letters
+    draw.text((pad, h / 2), left, font=font, anchor="lm", fill=white, stroke_width=stroke,
+              stroke_fill=black)
+    draw.text((w / 2, pad), top, font=font, anchor="mt", fill=white, stroke_width=stroke,
+              stroke_fill=black)
+    return img
+
+
+def _png(img, max_size=None, letters=None):
     if max_size:
         img.thumbnail((max_size, max_size))
+    draw_markers(img, letters)
     buf = io.BytesIO()
     img.save(buf, "PNG")
     return buf.getvalue()
-
-
-def _window_for(set_id, earlier_uid, plane, index, normalized, wc, ww):
-    if wc is not None and ww:
-        return wc, ww
-    return shared_window(set_id, earlier_uid, plane, index, normalized)
 
 
 def _own_window(arr, mask):
@@ -262,16 +337,17 @@ def pane_window(set_id, series_uid, plane, index, aligned, normalized, wc=None, 
 
 
 def side_png(set_id, series_uid, plane, index, aligned, normalized, wc=None, ww=None,
-             max_size=None, *, earlier_uid=None) -> bytes:
+             max_size=None, *, earlier_uid=None, markers=True) -> bytes:
     """Greyscale PNG of one side, windowed as pane_window: with brightness matching on both
     sides use the reference slice's window, so they are directly comparable; in raw mode each
-    pane is auto-windowed on its own values."""
+    pane is auto-windowed on its own values. markers: draw the orientation letters."""
     s = _set(set_id)
     m = _member_for(s, series_uid, earlier_uid)
     arr = side_array(set_id, series_uid, plane, index, aligned, normalized,
                      earlier_uid=m["series_uid"])
     wc, ww = _pane_window(s, m, series_uid, arr, plane, index, normalized, wc, ww)
-    return _png(Image.fromarray(_gray(arr, wc, ww)), max_size)
+    letters = orientation_letters(set_id, plane, m["series_uid"]) if markers else None
+    return _png(Image.fromarray(_gray(arr, wc, ww)), max_size, letters)
 
 
 # ---- difference, overlay, slice info -----------------------------------------------------------
@@ -318,16 +394,22 @@ def diff_png(set_id, earlier_uid, plane, index) -> bytes:
     return _png(Image.fromarray(rgba, "RGBA"))
 
 
-def overlay_png(set_id, earlier_uid, plane, index, alpha, wc=None, ww=None) -> bytes:
-    """Newer image with the older blended on top at `alpha` (greyscale)."""
-    wc, ww = _window_for(set_id, earlier_uid, plane, index, True, wc, ww)
+def overlay_png(set_id, earlier_uid, plane, index, alpha, wc=None, ww=None, aligned=True,
+                normalized=True, max_size=None, markers=True) -> bytes:
+    """Newer image with the older blended on top at `alpha` (greyscale), each date exactly as
+    side_png shows it for these aligned / normalized settings (raw mode windows each date on its
+    own values, like the side-by-side panes)."""
     s = _set(set_id)
     m = _member(s, earlier_uid)
-    d, i = _resolve(set_id, m, plane, index)
-    new = _gray(_ref_slice(d, m, plane, i, True), wc, ww).astype(np.float32)
-    old = _gray(_earlier_slice(d, m, plane, i, True, True), wc, ww).astype(np.float32)
+    ref_uid = s["reference_series_uid"]
+    new_a = side_array(set_id, ref_uid, plane, index, aligned, normalized, earlier_uid=earlier_uid)
+    old_a = side_array(set_id, earlier_uid, plane, index, aligned, normalized)
+    new = _gray(new_a, *_pane_window(s, m, ref_uid, new_a, plane, index, normalized, wc, ww))
+    old = _gray(old_a, *_pane_window(s, m, earlier_uid, old_a, plane, index, normalized, wc, ww))
     a = float(min(max(alpha, 0.0), 1.0))
-    return _png(Image.fromarray(np.rint(new * (1 - a) + old * a).astype(np.uint8)))
+    blend = np.rint(new.astype(np.float32) * (1 - a) + old.astype(np.float32) * a)
+    letters = orientation_letters(set_id, plane, earlier_uid) if markers else None
+    return _png(Image.fromarray(blend.astype(np.uint8)), max_size, letters)
 
 
 def slice_info(set_id, earlier_uid, plane, index) -> dict:
