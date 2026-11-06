@@ -1,0 +1,280 @@
+"""PNG rendering of a prepared comparison set (reads the Task 5 cache; never touches sources).
+
+Display orientation: 3D/gridded arrays are canonical [z, y, x]; axial = arr[i],
+coronal = flipud(arr[:, i, :]), sagittal = flipud(arr[:, :, i]). 2D stacks and X-rays keep the
+reference's native orientation (rows = array rows), as imaging.render does.
+
+`series_uid` may be the set's reference uid or a member (earlier) uid. Each member cache holds its
+own copy of the reference arrays, so the reference side is read from `earlier_uid`'s cache
+(default: the first ready member)."""
+import functools
+import io
+import json
+from pathlib import Path
+
+import numpy as np
+import SimpleITK as sitk
+from PIL import Image
+
+from .. import imaging
+from . import store
+from .prepare import cache_dir
+from .register import inplane_slice
+
+_META = {"color": False, "invert": False, "wc": None, "ww": None}
+
+
+# ---- cache access ------------------------------------------------------------------------------
+
+def _set(set_id):
+    s = store.get_set(set_id)
+    if not s:
+        raise ValueError("comparison set not found")
+    return s
+
+
+def _member(s, uid=None):
+    ms = s["members"]
+    if uid is not None:
+        for m in ms:
+            if m["series_uid"] == uid:
+                return m
+        raise ValueError("series is not part of this comparison")
+    for m in ms:
+        if m["status"] == "ready":
+            return m
+    raise ValueError("no prepared member in this comparison")
+
+
+def _member_for(s, series_uid, earlier_uid):
+    """The member whose cache serves this request: the earlier series itself, or (for the
+    reference) earlier_uid / the first ready member."""
+    if series_uid == s["reference_series_uid"]:
+        return _member(s, earlier_uid)
+    return _member(s, series_uid)
+
+
+def _load(d, name):
+    return np.load(d / name, mmap_mode="r")
+
+
+def _info(m):
+    return m.get("info") or {}
+
+
+def _clamp(i, n):
+    return int(min(max(int(i), 0), max(n - 1, 0)))
+
+
+def _orient(vol, plane, i):
+    """One display slice of a canonical [z,y,x] volume."""
+    if vol.ndim == 2:
+        return np.asarray(vol)
+    if plane in ("axial", "image"):
+        return np.asarray(vol[i])
+    if plane == "coronal":
+        return np.flipud(np.asarray(vol[:, i, :]))
+    return np.flipud(np.asarray(vol[:, :, i]))
+
+
+def _axis_len(vol, plane):
+    if vol.ndim == 2:
+        return 1
+    return vol.shape[{"axial": 0, "coronal": 1, "sagittal": 2}.get(plane, 0)]
+
+
+def _img(arr, geom):
+    im = sitk.GetImageFromArray(np.ascontiguousarray(arr, dtype=np.float32))
+    im.SetOrigin(geom["origin"])
+    im.SetSpacing(geom["spacing"])
+    im.SetDirection(geom["direction"])
+    return im
+
+
+def _apply_match(arr, match):
+    """Quantile mapping exactly as volume.match_intensity (duplicates removed from the moving
+    quantiles together with their reference values)."""
+    mq = np.asarray(match["moving_quantiles"], np.float64)
+    rq = np.asarray(match["reference_quantiles"], np.float64)
+    mq, uniq = np.unique(mq, return_index=True)
+    return np.interp(np.asarray(arr, np.float32), mq, rq[uniq]).astype(np.float32)
+
+
+@functools.lru_cache(maxsize=4)
+def _stack(path, stamp, with_match):
+    """(ref image, earlier image [histogram-matched if with_match], transform, slice map) of a 2D
+    stack member; keyed on tx.tfm's mtime so a re-prepare invalidates it."""
+    d = Path(path)
+    ref = _img(np.load(d / "ref_n4.npy"), json.loads((d / "ref_geom.json").read_text()))
+    mov_arr = np.load(d / "mov_n4.npy")
+    if with_match and (d / "match.json").exists():
+        mov_arr = _apply_match(mov_arr, json.loads((d / "match.json").read_text()))
+    mov = _img(mov_arr, json.loads((d / "mov_geom.json").read_text()))
+    tx = sitk.ReadTransform(str(d / "tx.tfm"))
+    sm = json.loads((d / "slice_map.json").read_text())
+    return ref, mov, tx, sm
+
+
+def _stack_ctx(d, with_match):
+    return _stack(str(d), (d / "tx.tfm").stat().st_mtime_ns, with_match)
+
+
+# ---- slices ------------------------------------------------------------------------------------
+
+def _ref_slice(d, m, plane, i, normalized):
+    if _info(m).get("dims") == "2d":
+        return np.asarray(_load(d, "ref_n4.npy")[i], np.float32)
+    vol = _load(d, "ref_norm.npy" if normalized else "ref_raw.npy")
+    return _orient(vol, plane, i).astype(np.float32)
+
+
+def _mask_slice(d, m, plane, i):
+    mk = _load(d, "ref_mask.npy")
+    if _info(m).get("dims") == "2d":
+        return np.asarray(mk[i]) > 0
+    return _orient(mk, plane, i) > 0
+
+
+def _earlier_slice(d, m, plane, i, aligned, normalized):
+    if _info(m).get("dims") == "2d":
+        ref, mov, tx, sm = _stack_ctx(d, bool(normalized))
+        return inplane_slice(ref, mov, tx, i, sm[i]["earlier_index"], aligned)
+    name = f"mov_{'aligned' if aligned else 'unaligned'}_{'norm' if normalized else 'raw'}.npy"
+    return _orient(_load(d, name), plane, i).astype(np.float32)
+
+
+def _resolve(set_id, member, plane, index):
+    """(cache dir, clamped index) for a member; ValueError if the plane isn't available."""
+    info = _info(member)
+    if plane not in (info.get("planes") or []):
+        raise ValueError(f"plane {plane!r} is not available for this series")
+    d = cache_dir(set_id, member["series_uid"])
+    if info.get("dims") == "2d":
+        n = int((info.get("n") or {}).get(plane, 1))
+    else:
+        n = _axis_len(_load(d, "ref_mask.npy"), plane)
+    return d, _clamp(index, n)
+
+
+def side_array(set_id, series_uid, plane, index, aligned=True, normalized=True, *, earlier_uid=None):
+    """2D float32 display slice. series_uid == the set's reference -> the reference slice (read
+    from earlier_uid's cache); otherwise that earlier member's slice, aligned or not, brightness
+    matched or not. For 2D stacks `normalized=False` means no histogram matching only (the N4 bias
+    correction stays, since only bias-corrected arrays are cached); 3D/X-ray use the raw arrays."""
+    s = _set(set_id)
+    m = _member_for(s, series_uid, earlier_uid)
+    d, i = _resolve(set_id, m, plane, index)
+    if series_uid == s["reference_series_uid"]:
+        return _ref_slice(d, m, plane, i, normalized)
+    return _earlier_slice(d, m, plane, i, aligned, normalized)
+
+
+# ---- windows and PNGs --------------------------------------------------------------------------
+
+def _adc_scale(vals):
+    hi = float(np.percentile(vals, 99.5)) if vals.size else 0.0
+    return 1.0e6 if hi > 0.1 else 1.0  # stored as x10^-6 mm2/s vs mm2/s
+
+
+def shared_window(set_id, earlier_uid, plane, index, normalized) -> tuple:
+    """(center, width) shared by both sides: 0.5-99.5 percentile of the reference slice inside its
+    mask. ADC: fixed 1.0e-3..2.5e-3 mm2/s scaled to the stored units."""
+    s = _set(set_id)
+    m = _member(s, earlier_uid)
+    d, i = _resolve(set_id, m, plane, index)
+    ref = _ref_slice(d, m, plane, i, normalized)
+    mask = _mask_slice(d, m, plane, i)
+    vals = ref[mask] if mask.any() else ref.ravel()
+    if s["kind"] == "adc":
+        k = _adc_scale(vals)
+        lo, hi = 1.0e-3 * k, 2.5e-3 * k
+    else:
+        lo, hi = np.percentile(vals, (0.5, 99.5))
+    return float((lo + hi) / 2), float(max(hi - lo, 1e-6))
+
+
+def _gray(arr, wc, ww):
+    return imaging._window(arr, _META, "auto", wc, ww)
+
+
+def _png(img, max_size=None):
+    if max_size:
+        img.thumbnail((max_size, max_size))
+    buf = io.BytesIO()
+    img.save(buf, "PNG")
+    return buf.getvalue()
+
+
+def _window_for(set_id, earlier_uid, plane, index, normalized, wc, ww):
+    if wc is not None and ww:
+        return wc, ww
+    return shared_window(set_id, earlier_uid, plane, index, normalized)
+
+
+def side_png(set_id, series_uid, plane, index, aligned, normalized, wc=None, ww=None,
+             max_size=None, *, earlier_uid=None) -> bytes:
+    """Greyscale PNG of one side. Without wc/ww both sides use shared_window (the reference
+    slice's window), so they are directly comparable."""
+    s = _set(set_id)
+    m = _member_for(s, series_uid, earlier_uid)
+    arr = side_array(set_id, series_uid, plane, index, aligned, normalized,
+                     earlier_uid=m["series_uid"])
+    wc, ww = _window_for(set_id, m["series_uid"], plane, index, normalized, wc, ww)
+    return _png(Image.fromarray(_gray(arr, wc, ww)), max_size)
+
+
+# ---- difference, overlay, slice info -----------------------------------------------------------
+
+def _diverging(t):
+    """t in [-1, 1] -> RGB uint8: -1 blue, 0 white, +1 red."""
+    t = np.clip(t, -1, 1)
+    neg, pos = np.clip(-t, 0, 1), np.clip(t, 0, 1)
+    r = 255 * (1 - neg * 0.78)
+    g = 255 * (1 - neg * 0.5 - pos * 0.78)
+    b = 255 * (1 - pos * 0.78 - neg * 0.1)
+    return np.stack([r, g, b], -1).round().astype(np.uint8)
+
+
+def diff_png(set_id, earlier_uid, plane, index) -> bytes:
+    """Signed (newer - older) / sigma of the reference inside its mask, clipped to +-3 (ADC: the
+    difference in x10^-3 mm2/s clipped to +-1). Blue = older brighter, red = newer brighter,
+    transparent outside the head mask."""
+    s = _set(set_id)
+    m = _member(s, earlier_uid)
+    d, i = _resolve(set_id, m, plane, index)
+    new = _ref_slice(d, m, plane, i, True)
+    old = _earlier_slice(d, m, plane, i, True, True)
+    mask = _mask_slice(d, m, plane, i)
+    sel = new[mask] if mask.any() else new.ravel()
+    diff = new.astype(np.float64) - old
+    if s["kind"] == "adc":
+        t = np.clip(diff / _adc_scale(sel) * 1e3, -1.0, 1.0)
+    else:
+        sigma = float(np.std(sel))
+        t = np.clip(diff / (sigma if sigma > 1e-6 else 1.0), -3, 3) / 3
+    rgba = np.dstack([_diverging(t), np.where(mask, 255, 0).astype(np.uint8)])
+    return _png(Image.fromarray(rgba, "RGBA"))
+
+
+def overlay_png(set_id, earlier_uid, plane, index, alpha, wc=None, ww=None) -> bytes:
+    """Newer image with the older blended on top at `alpha` (greyscale)."""
+    wc, ww = _window_for(set_id, earlier_uid, plane, index, True, wc, ww)
+    s = _set(set_id)
+    m = _member(s, earlier_uid)
+    d, i = _resolve(set_id, m, plane, index)
+    new = _gray(_ref_slice(d, m, plane, i, True), wc, ww).astype(np.float32)
+    old = _gray(_earlier_slice(d, m, plane, i, True, True), wc, ww).astype(np.float32)
+    a = float(min(max(alpha, 0.0), 1.0))
+    return _png(Image.fromarray(np.rint(new * (1 - a) + old * a).astype(np.uint8)))
+
+
+def slice_info(set_id, earlier_uid, plane, index) -> dict:
+    """{earlier_index, offset_mm, warn}; for 2D stacks straight from slice_map.json (warn is True
+    for clamped / off-plane slices), for 3D/X-ray the same index with zero offset."""
+    m = _member(_set(set_id), earlier_uid)
+    d, i = _resolve(set_id, m, plane, index)
+    if _info(m).get("dims") == "2d":
+        r = json.loads((d / "slice_map.json").read_text())[i]
+        return {"earlier_index": int(r["earlier_index"]), "offset_mm": float(r["offset_mm"]),
+                "warn": bool(r["warn"])}
+    return {"earlier_index": i, "offset_mm": 0, "warn": False}
