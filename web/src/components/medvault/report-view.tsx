@@ -77,6 +77,20 @@ function ItemCard({ item, index, count, onMove, onRemove, onSave }: {
   const heading = [set?.seq || "Comparison", item.plane !== "image" ? item.plane : null, `position ${item.image_index + 1}`]
     .filter(Boolean).join(" · ")
 
+  const prepareAgain = async () => {
+    setBusy(true)
+    try {
+      await post(`${setUrl(item.set_id)}/prepare`, {})
+      toast.success("Preparing this comparison again — it will refresh when done.")
+      setNonce((x) => x + 1)
+    } catch (e) { toast.error((e as Error).message) } finally { setBusy(false) }
+  }
+  const prepareBtn = (cls?: string) => (
+    <Button size="xs" variant="outline" className={cls} disabled={busy} onClick={prepareAgain}>
+      {busy ? <LoaderIcon className="animate-spin" /> : <RotateCcwIcon />} Prepare again
+    </Button>
+  )
+
   let visual: React.ReactNode = null
   let warn: React.ReactNode = null
   if (set === undefined) {
@@ -86,8 +100,23 @@ function ItemCard({ item, index, count, onMove, onRemove, onSave }: {
   } else {
     const byUid = new Map(set.members.map((m) => [m.series_uid, m]))
     const olds = item.earlier_series_uids.map((u) => byUid.get(u)).filter((m): m is Member => !!m)
-    if (!olds.length || olds.some((m) => m.status !== "ready" || !m.info)) {
+    const waiting = olds.some((m) => m.status === "queued" || m.status === "preparing")
+    const failed = olds.find((m) => m.status === "error")
+    if (!olds.length) {
       visual = <p className="text-sm text-muted-foreground">This comparison is no longer available.</p>
+    } else if (waiting) {
+      visual = (
+        <p className="flex items-center gap-2 text-sm text-muted-foreground">
+          <LoaderIcon className="size-4 animate-spin text-info" /> Preparing this comparison… (it updates when ready)
+        </p>
+      )
+    } else if (failed || olds.some((m) => !m.info)) {
+      visual = (
+        <div className="flex flex-wrap items-center gap-2 text-sm text-destructive">
+          <span>This comparison couldn&apos;t be prepared{failed?.message ? `: ${failed.message}` : "."}</span>
+          {prepareBtn("ml-auto")}
+        </div>
+      )
     } else {
       const newest = olds[olds.length - 1]
       const info = newest.info!
@@ -120,25 +149,14 @@ function ItemCard({ item, index, count, onMove, onRemove, onSave }: {
           )}
         </div>
       )
-      const q = olds.map((m) => ({ m, s: m.quality_state ?? "ok" })).find((x) => x.s === "may_be_off" || x.s === "off")
+      const q = olds.map((m) => ({ m, s: m.quality_state ?? "may_be_off" })).find((x) => x.s === "may_be_off" || x.s === "off")
       if (q) {
         warn = (
           <div className="flex flex-wrap items-center gap-2 rounded-md border border-flag/40 bg-flag/10 px-2 py-1.5 text-xs text-flag">
             <CircleAlertIcon className="size-4 shrink-0" />
             <span className="font-medium">{QUALITY[q.s].text}</span>
             {q.m.quality_note && <span>{q.m.quality_note}</span>}
-            {olds.some(needsPrepareAgain) && (
-              <Button size="xs" variant="outline" className="ml-auto" disabled={busy} onClick={async () => {
-                setBusy(true)
-                try {
-                  await post(`${setUrl(item.set_id)}/prepare`, {})
-                  toast.success("Preparing this comparison again — it will refresh when done.")
-                  setNonce((x) => x + 1)
-                } catch (e) { toast.error((e as Error).message) } finally { setBusy(false) }
-              }}>
-                {busy ? <LoaderIcon className="animate-spin" /> : <RotateCcwIcon />} Prepare again
-              </Button>
-            )}
+            {olds.some(needsPrepareAgain) && prepareBtn("ml-auto")}
           </div>
         )
       }
@@ -288,7 +306,7 @@ export function ReportView() {
   const create = async () => {
     setCreating(true)
     try {
-      const r = await post<{ id: number }>("/api/reports", { title: `For my appointment — ${new Date().toISOString().slice(0, 10)}` })
+      const r = await post<{ id: number }>("/api/reports", { title: `For my appointment — ${new Date().toLocaleDateString("sv")}` })
       setTick((t) => t + 1)
       openReport(r.id)
     } catch (e) { toast.error((e as Error).message) } finally { setCreating(false) }
@@ -322,7 +340,7 @@ export function ReportView() {
           <div className="grid gap-1.5">
             {reports?.map((r) => (
               <div key={r.id} role="button" tabIndex={0} onClick={() => openReport(r.id)}
-                onKeyDown={(e) => e.key === "Enter" && openReport(r.id)}
+                onKeyDown={(e) => { if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); openReport(r.id) } }}
                 className={cn("group relative cursor-pointer rounded-lg border-2 border-transparent bg-card p-2 text-sm transition-colors hover:border-muted-foreground/40",
                   current === r.id && "border-info hover:border-info")}>
                 <div className="pr-6 font-medium">{r.title}</div>
@@ -332,7 +350,7 @@ export function ReportView() {
                 </div>
                 <Button size="icon-xs" variant="ghost" title="Delete this report"
                   className="absolute top-1.5 right-1.5 opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
-                  onClick={(e) => { e.stopPropagation(); remove(r) }}><Trash2Icon /></Button>
+                  onClick={(e) => { e.stopPropagation(); remove(r) }} onKeyDown={(e) => e.stopPropagation()}><Trash2Icon /></Button>
               </div>
             ))}
           </div>
