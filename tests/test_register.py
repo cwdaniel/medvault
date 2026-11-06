@@ -225,3 +225,56 @@ def test_inplane_slice_never_blends_slices():
             vals = out[ref_mask[r] > 0]
             if vals.size:
                 assert np.all(vals == row["earlier_index"]), (r, aligned, np.unique(vals))
+
+
+def test_register_rejects_too_few_slices():
+    import pytest
+    ref = _phantom15(0)
+    for nz in (1, 3):
+        thin = _img(phantom(shape=(nz, 64, 64), spacing=(1.5, 1.5, 1.5), seed=0), (1.5, 1.5, 1.5))
+        with pytest.raises(ValueError, match="too few slices"):
+            register(ref, thin, head_mask(ref), None)
+        with pytest.raises(ValueError, match="too few slices"):
+            register(thin, ref)
+
+
+def test_inplane_slice_matches_sitk_geometry():
+    """Pins the in-plane geometry (K_x vs K_y, reshape order) against sitk.Resample: non-square
+    80x112 reference, oblique direction, anisotropic and different in-plane spacings, moving axes
+    rotated in-plane relative to the reference, and an in-plane rigid transform, so every
+    reference slice coincides with a moving slice (k* == r, offset 0)."""
+    rot = np.array(sitk.VersorTransform((0.2, 0.1, 1.0), 0.3).GetMatrix()).reshape(3, 3)
+    normal = rot[:, 2]
+    ref = sitk.Image([112, 80, 8], sitk.sitkFloat32)  # array [8, 80, 112]
+    ref.SetSpacing((0.8, 1.1, 4.0))
+    ref.SetOrigin((-20.0, -15.0, -10.0))
+    ref.SetDirection(rot.ravel().tolist())
+
+    spin = np.array(sitk.VersorTransform(tuple(normal), 0.25).GetMatrix()).reshape(3, 3)
+    mov_dir = spin @ rot  # same slice normal, in-plane axes rotated
+    a = np.random.default_rng(0).random((8, 150, 130)).astype(np.float32)
+    mov = sitk.SmoothingRecursiveGaussian(sitk.GetImageFromArray(a), 2.0)  # [8, 150, 130]
+    mov.SetSpacing((0.9, 0.7, 4.0))
+    mov.SetDirection(mov_dir.ravel().tolist())
+    mov.SetOrigin(tuple(np.array(ref.GetOrigin()) - 20.0 * mov_dir[:, 0] - 15.0 * mov_dir[:, 1]))
+
+    c = ref.TransformContinuousIndexToPhysicalPoint((55.5, 39.5, 3.0))
+    tx = sitk.VersorRigid3DTransform()
+    tx.SetCenter(c)
+    tx.SetRotation(tuple(normal), 0.2)
+    tx.SetTranslation(tuple(2.0 * rot[:, 0] - 1.5 * rot[:, 1]))
+
+    gt = sitk.GetArrayFromImage(sitk.Resample(mov, ref, tx, sitk.sitkLinear, 0.0, sitk.sitkFloat32))
+    inside = sitk.GetArrayFromImage(sitk.Resample(mov * 0 + 1, ref, tx, sitk.sitkNearestNeighbor,
+                                                  0.0, sitk.sitkFloat32)) > 0
+    rows = map_slices(ref, mov, tx, None)
+    assert [r["earlier_index"] for r in rows] == list(range(8))
+    assert max(r["offset_mm"] for r in rows) < 1e-6 and not any(r["warn"] for r in rows)
+    for r in range(8):
+        out = inplane_slice(ref, mov, tx, r, rows[r]["earlier_index"], True)
+        assert out.shape == (80, 112)
+        valid = inside[r]
+        assert valid.sum() > 0.5 * valid.size
+        diff = float(np.abs(out - gt[r])[valid].max())
+        print(f"slice {r}: valid {valid.mean():.2f}, max abs diff vs sitk {diff:.2e}")
+        assert diff < 1e-4

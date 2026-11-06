@@ -18,6 +18,9 @@ def register(fixed: sitk.Image, moving: sitk.Image, fixed_mask=None, moving_mask
     dim = fixed.GetDimension()
     if moving.GetDimension() != dim:
         raise ValueError("register: fixed and moving images have different dimensions")
+    if dim == 3 and min(*fixed.GetSize(), *moving.GetSize()) < 4:
+        # ITK's multi-resolution smoothing fails on axes this thin; say so in plain words.
+        raise ValueError("too few slices to align (need at least 4)")
     f = sitk.Cast(fixed, sitk.sitkFloat32)
     m = sitk.Cast(moving, sitk.sitkFloat32)
     base = sitk.Euler3DTransform() if dim == 3 else sitk.Similarity2DTransform()
@@ -101,16 +104,25 @@ def resample(img: sitk.Image, grid: sitk.Image, transform=None, default=0) -> si
 
 # ---- 2D stacks -------------------------------------------------------------------------------
 
-def _apply(tx: sitk.Transform, pts: np.ndarray) -> np.ndarray:
-    """tx applied to an (N, 3) array of physical points. Rigid/affine transforms are applied as
-    an exact affine map (derived from tx itself); anything else falls back to point-by-point."""
-    b = np.array(tx.TransformPoint((0.0, 0.0, 0.0)))
-    a = np.stack([np.array(tx.TransformPoint(tuple(e))) - b for e in np.eye(3)], axis=1)
-    out = pts @ a.T + b
-    probe = np.linspace(0, len(pts) - 1, min(8, len(pts))).astype(int)
-    if all(np.allclose(tx.TransformPoint(tuple(pts[i])), out[i], atol=1e-4) for i in probe):
-        return out
-    return np.array([tx.TransformPoint(tuple(p)) for p in pts])
+class _Mapper:
+    """tx applied to (N, 3) arrays of physical points. Rigid/affine transforms are applied as an
+    exact affine map (derived once from tx itself and checked on probe points); anything else
+    falls back to point-by-point."""
+
+    def __init__(self, tx: sitk.Transform):
+        self.tx = tx
+        self.b = np.array(tx.TransformPoint((0.0, 0.0, 0.0)))
+        self.a = np.stack([np.array(tx.TransformPoint(tuple(e))) - self.b for e in np.eye(3)], axis=1)
+        self.affine = None  # decided on the first call
+
+    def __call__(self, pts: np.ndarray) -> np.ndarray:
+        if self.affine is None:
+            probe = np.linspace(0, len(pts) - 1, min(8, len(pts))).astype(int)
+            self.affine = all(np.allclose(self.tx.TransformPoint(tuple(pts[i])),
+                                          pts[i] @ self.a.T + self.b, atol=1e-4) for i in probe)
+        if self.affine:
+            return pts @ self.a.T + self.b
+        return np.array([self.tx.TransformPoint(tuple(p)) for p in pts])
 
 
 def _slice_points(ref: sitk.Image, r: int) -> np.ndarray:
@@ -122,12 +134,12 @@ def _slice_points(ref: sitk.Image, r: int) -> np.ndarray:
     return o + (idx * s) @ d.T
 
 
-def _moving_index(ref, mov, tx, r, aligned):
+def _moving_index(ref, mov, tx, r, aligned, mapper=None):
     """Continuous moving index (N, 3) [K_x, K_y, K_z] of the pixels of reference slice r."""
     p = _slice_points(ref, r)
     nx, ny = ref.GetSize()[0], ref.GetSize()[1]
     if aligned:
-        q = _apply(tx, p)
+        q = (mapper or _Mapper(tx))(p)
     else:
         c = np.array(ref.TransformContinuousIndexToPhysicalPoint(((nx - 1) / 2, (ny - 1) / 2, float(r))))
         q = p + (np.array(tx.TransformPoint(tuple(c))) - c)
@@ -149,8 +161,9 @@ def map_slices(ref: sitk.Image, mov: sitk.Image, tx: sitk.Transform, ref_mask_ar
     n_mov = mov.GetSize()[2]
     sz = mov.GetSpacing()[2]
     rows = []
+    mapper = _Mapper(tx)
     for r in range(ref.GetSize()[2]):
-        k = _moving_index(ref, mov, tx, r, aligned)
+        k = _moving_index(ref, mov, tx, r, aligned, mapper)
         m = _slice_mask(ref_mask_arr, r, len(k))
         kz = k[m, 2]
         k_star = int(min(max(np.floor(kz.mean() + 0.5), 0), n_mov - 1))
