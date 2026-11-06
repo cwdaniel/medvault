@@ -176,7 +176,7 @@ export function MVProvider({ children }: { children: React.ReactNode }) {
       else if (head === "compare") { started.current = true; openCompare(num(id)) }
       else if (head === "report" || head === "reports") { started.current = true; openReport(num(id)) }
       else if (head === "study" && id) {
-        // #study/<study uid>[/<series uid>[/3d]] — the viewer reads the /3d tail itself
+        // #study/<study uid>[/<series uid>[/3d[/slices]]] — the viewer reads (and then clears) the /3d tail
         started.current = true
         const sid = h.slice(1).split("/")[2]
         openStudy(decodeURIComponent(id)).then(() => { if (sid) openSeries(decodeURIComponent(sid)).catch(() => {}) })

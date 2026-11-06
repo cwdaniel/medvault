@@ -5,7 +5,7 @@
 
 import * as React from "react"
 import dynamic from "next/dynamic"
-import { BoxIcon, ChevronLeftIcon, ChevronRightIcon, EyeOffIcon, EyeIcon, PauseIcon, PlayIcon, SquareDashedIcon, LayersIcon } from "lucide-react"
+import { BoxIcon, ImageIcon, ChevronLeftIcon, ChevronRightIcon, EyeOffIcon, EyeIcon, PauseIcon, PlayIcon, SquareDashedIcon, LayersIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Separator } from "@/components/ui/separator"
 import { Slider } from "@/components/ui/slider"
@@ -25,11 +25,13 @@ const View3D = dynamic(() => import("./view3d").then((m) => m.View3D), {
   loading: () => <div className="flex h-full items-center justify-center text-sm text-muted-foreground">Loading 3D viewer…</div>,
 })
 
-/** #study/<study uid>/<series uid>/3d opens this series straight in 3D (see store.tsx) */
-const hashWants3d = (uid?: string) => {
-  if (typeof window === "undefined" || !uid) return false
+/** #study/<study uid>/<series uid>/3d[/slices] opens this series straight in 3D (see store.tsx):
+ * null, "render" or "multi" (the "Slices + 3D" layout) */
+const hash3d = (uid?: string): "render" | "multi" | null => {
+  if (typeof window === "undefined" || !uid) return null
   const p = window.location.hash.slice(1).split("/").map(decodeURIComponent)
-  return p[0] === "study" && p[2] === uid && p[3] === "3d"
+  if (p[0] !== "study" || p[2] !== uid || p[3] !== "3d") return null
+  return p[4] === "slices" ? "multi" : "render"
 }
 
 type Mark ={ cls: "vision" | "question" | "seg"; fid: string; tag: string; box: Box }
@@ -44,8 +46,13 @@ export function Viewer() {
   const [tip, setTip] = React.useState<{ x: number; y: number; text: string } | null>(null)
   const [playing, setPlaying] = React.useState(false)
   // the viewer is keyed by series, so switching series unmounts View3D (disposing NiiVue)
-  const [show3d, setShow3d] = React.useState(() => hashWants3d(series?.series_uid))
+  const [from3dHash] = React.useState(() => hash3d(series?.series_uid))
+  const [show3d, setShow3d] = React.useState(from3dHash !== null)
   const in3d = show3d && !!series?.has_3d
+  // the /3d address is consumed once: clear it so picking this series again opens it in 2D
+  React.useEffect(() => {
+    if (from3dHash) history.replaceState(null, "", location.pathname + location.search)
+  }, [from3dHash])
 
   const n = series?.info.count || 0
   const uid = series?.series_uid
@@ -195,13 +202,10 @@ export function Viewer() {
       <div className="flex flex-wrap items-center gap-1 border-b bg-card px-2 py-1.5">
         {series.has_3d && (
           <>
-            <Button size="xs" variant={in3d ? "secondary" : "ghost"} aria-pressed={in3d} onClick={() => {
-              // leaving a 3D view opened from the address: drop the hash so it doesn't reopen in 3D
-              if (in3d && hashWants3d(uid)) history.replaceState(null, "", location.pathname + location.search)
-              setShow3d(!in3d); setPlaying(false)
-            }}
+            <Button size="xs" variant={in3d ? "secondary" : "ghost"} aria-pressed={in3d}
+              onClick={() => { setShow3d(!in3d); setPlaying(false) }}
               title={in3d ? "Back to the 2D images" : "Rotatable 3D view of this series"}>
-              <BoxIcon /> 3D
+              {in3d ? <><ImageIcon /> Back to 2D</> : <><BoxIcon /> 3D view</>}
             </Button>
             <Separator orientation="vertical" className="mx-1 h-4 data-vertical:self-auto" />
           </>
@@ -236,7 +240,7 @@ export function Viewer() {
         )}
       </div>
 
-      {in3d ? <div className="min-h-0 flex-1"><View3D series={series} /></div> : <>
+      {in3d ? <div className="min-h-0 flex-1"><View3D series={series} initialLayout={from3dHash ?? "render"} /></div> : <>
       {/* image */}
       <div
         ref={stageRef}
