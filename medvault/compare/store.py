@@ -185,3 +185,12 @@ def reorder_items(report_id, item_ids):
             c.execute("UPDATE report_items SET position=? WHERE id=? AND report_id=?",
                       (pos, iid, report_id))
     _touch(report_id)
+
+
+def quality_state(member):
+    """'good'/'off' when the user flagged it, else 'may_be_off' below NCC 0.5, else 'ok'."""
+    uq = member.get("user_quality")
+    if uq:
+        return uq
+    aq = member.get("auto_quality")
+    return "may_be_off" if aq is not None and aq < 0.5 else "ok"

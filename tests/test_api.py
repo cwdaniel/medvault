@@ -1,0 +1,129 @@
+import pytest
+from fastapi.testclient import TestClient
+
+from conftest import phantom, write_series
+from medvault import app as medapp, jobs
+from medvault.compare import prepare, store
+
+
+@pytest.fixture
+def client(mv, monkeypatch):
+    monkeypatch.setattr(jobs, "enqueue_compare", lambda sid: (prepare.prepare_set(sid), 1)[1])
+    return TestClient(medapp.app)
+
+
+def _study(mv, tag, date, vol, spacing, desc):
+    write_series(mv, study_uid=f"S{tag}", series_uid=f"U{tag}", study_date=date,
+                 study_desc="MRI BRAIN", series_desc=desc, volume=vol, spacing=spacing)
+
+
+@pytest.fixture
+def pair(mv, client):
+    v = phantom(shape=(40, 40, 40), spacing=(2, 2, 2))
+    _study(mv, "R", "20260130", v, (2, 2, 2), "T1 MPRAGE 3D")
+    _study(mv, "E", "20240206", v, (2, 2, 2), "T1 MPRAGE 3D")
+    return client
+
+
+@pytest.fixture
+def stack(mv, client):
+    _study(mv, "R", "20260130", phantom(shape=(24, 64, 64), spacing=(4, 1.5, 1.5)),
+           (4, 1.5, 1.5), "FLAIR_TRA")
+    _study(mv, "E", "20240206", phantom(shape=(19, 64, 64), spacing=(5, 1.5, 1.5)),
+           (5, 1.5, 1.5), "FLAIR_TRA")
+    return client
+
+
+def _create(c):
+    r = c.post("/api/compare/sets", json={"reference_series_uid": "UR",
+                                          "earlier_series_uids": ["UE"]})
+    assert r.status_code == 200, r.text
+    return r.json()["id"]
+
+
+def test_create_set_and_fetch_image(pair):
+    sid = _create(pair)
+    s = pair.get(f"/api/compare/sets/{sid}").json()
+    assert s["status"] == "ready"
+    assert s["members"][0]["quality_state"] in ("ok", "may_be_off")
+    assert isinstance(s["members"][0]["info"], dict)
+    r = pair.get(f"/api/compare/sets/{sid}/image",
+                 params={"series": "UE", "plane": "axial", "i": 20})
+    assert r.status_code == 200 and r.headers["content-type"] == "image/png"
+    r = pair.get(f"/api/compare/sets/{sid}/image",
+                 params={"series": "UR", "plane": "axial", "i": 20, "earlier": "UE"})
+    assert r.status_code == 200
+    w = pair.get(f"/api/compare/sets/{sid}/window",
+                 params={"earlier": "UE", "plane": "axial", "i": 20}).json()
+    assert set(w) == {"wc", "ww"}
+    d = pair.get(f"/api/compare/sets/{sid}/diff", params={"earlier": "UE", "plane": "axial", "i": 20})
+    assert d.headers["content-type"] == "image/png"
+    assert isinstance(pair.get(f"/api/compare/sets/{sid}/slice",
+                               params={"earlier": "UE", "plane": "axial", "i": 20}).json(), dict)
+    assert pair.get("/api/compare/sets").json()[0]["id"] == sid
+    c = pair.get("/api/compare/candidates").json()
+    assert c and c[0]["existing_set_id"] == sid
+
+
+def test_same_date_rejected(mv, client):
+    v = phantom(shape=(20, 32, 32), spacing=(2, 2, 2))
+    _study(mv, "R", "20260130", v, (2, 2, 2), "T1 MPRAGE 3D")
+    _study(mv, "E", "20260130", v, (2, 2, 2), "T1 MPRAGE 3D")
+    r = client.post("/api/compare/sets", json={"reference_series_uid": "UR",
+                                               "earlier_series_uids": ["UE"]})
+    assert r.status_code == 400
+    r = client.post("/api/compare/sets", json={"reference_series_uid": "UR",
+                                               "earlier_series_uids": ["nope"]})
+    assert r.status_code == 400
+    r = client.post("/api/compare/sets", json={"reference_series_uid": "UR",
+                                               "earlier_series_uids": []})
+    assert r.status_code == 400
+
+
+def test_image_endpoint_clamps_and_rejects_bad_plane(stack):
+    sid = _create(stack)
+    r = stack.get(f"/api/compare/sets/{sid}/image",
+                  params={"series": "UE", "plane": "axial", "i": 9999})
+    assert r.status_code == 200
+    r = stack.get(f"/api/compare/sets/{sid}/image",
+                  params={"series": "UE", "plane": "sagittal", "i": 1})
+    assert r.status_code == 400 and "error" in r.json()
+    assert stack.get("/api/compare/sets/999/image",
+                     params={"series": "UE", "plane": "axial"}).status_code == 404
+    r = stack.get(f"/api/compare/sets/{sid}/image",
+                  params={"series": "zzz", "plane": "axial"})
+    assert r.status_code == 400
+
+
+def test_quality_flag_overrides(pair):
+    sid = _create(pair)
+    url = f"/api/compare/sets/{sid}/members/UE/quality"
+    assert pair.post(url, json={"flag": "off"}).json() == {"ok": True}
+    assert pair.get(f"/api/compare/sets/{sid}").json()["members"][0]["quality_state"] == "off"
+    pair.post(url, json={"flag": None})
+    assert pair.get(f"/api/compare/sets/{sid}").json()["members"][0]["quality_state"] in ("ok", "may_be_off")
+    assert pair.post(url, json={"flag": "bogus"}).status_code == 400
+
+
+def test_quality_state_unit():
+    assert store.quality_state({"user_quality": "good", "auto_quality": 0.1}) == "good"
+    assert store.quality_state({"user_quality": None, "auto_quality": 0.4}) == "may_be_off"
+    assert store.quality_state({"user_quality": None, "auto_quality": 0.9}) == "ok"
+    assert store.quality_state({"user_quality": None, "auto_quality": None}) == "ok"
+
+
+def test_not_ready_member_is_409(pair, monkeypatch):
+    sid = _create(pair)
+    store.update_member(sid, "UE", status="error", message="x")
+    r = pair.get(f"/api/compare/sets/{sid}/image", params={"series": "UE", "plane": "axial"})
+    assert r.status_code == 409
+
+
+def test_deleting_study_removes_its_sets(pair, mv):
+    sid = _create(pair)
+    d = mv / "results" / "compare" / str(sid)
+    assert d.exists()
+    assert pair.delete("/api/studies/SR").status_code == 200
+    assert pair.get(f"/api/compare/sets/{sid}").status_code == 404
+    assert not d.exists()
+    assert pair.delete(f"/api/compare/sets/{sid}").status_code == 404

@@ -8,6 +8,7 @@ from fastapi import Body, FastAPI, HTTPException
 from fastapi.responses import FileResponse, JSONResponse, Response
 
 from . import analysis, config, db, imaging, jobs, ollama_client
+from .compare import api as compare_api, store as compare_store
 
 log = logging.getLogger("medvault.app")
 STATIC = Path(__file__).parent / "static"
@@ -142,6 +143,8 @@ def chat(body: dict = Body(...)):
 
 @app.delete("/api/studies/{uid}")
 def delete_study(uid: str):
+    for sid in compare_store.sets_for_study(uid):
+        compare_store.delete_set(sid)
     for se in db.rows("SELECT * FROM series WHERE study_uid=?", (uid,)):
         shutil.rmtree(se["path"], ignore_errors=True)
         shutil.rmtree(config.RESULTS_DIR / Path(se["path"]).name, ignore_errors=True)
@@ -261,6 +264,8 @@ def ask(body: dict = Body(...)):
 def job_list(limit: int = 15):
     return db.rows("SELECT * FROM jobs ORDER BY id DESC LIMIT ?", (limit,))
 
+
+app.include_router(compare_api.router)  # before the static mount, which catches everything
 
 # Static files of the built dashboard (JS/CSS under /_next, favicon...). Mounted last so the
 # API routes above always win.
