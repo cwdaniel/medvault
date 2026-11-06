@@ -153,7 +153,7 @@ def _resolve(set_id, member, plane, index):
                          "unify ADC units; prepare it again")
     if plane not in (info.get("planes") or []):
         raise ValueError(f"plane {plane!r} is not available for this series")
-    d = cache_dir(set_id, member["series_uid"])
+    d = cache_dir(set_id, member["series_uid"], info)
     if info.get("dims") == "2d":
         n = int((info.get("n") or {}).get(plane, 1))
     else:

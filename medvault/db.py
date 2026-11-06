@@ -147,6 +147,11 @@ def init():
         # A job left "running" when the app was closed will never finish.
         c.execute("UPDATE jobs SET status='error', message='Interrupted (app was closed)' "
                   "WHERE status IN ('running','queued')")
+        # ... and a comparison that was waiting for / in the compare worker then never will.
+        for t in ("compare_sets", "compare_members"):
+            c.execute(f"UPDATE {t} SET status='error', message='Interrupted (MedVault was "
+                      "closed while preparing); prepare it again' "
+                      "WHERE status IN ('queued','preparing')")
 
 
 def rows(sql, args=()):

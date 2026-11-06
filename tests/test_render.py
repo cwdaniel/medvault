@@ -26,8 +26,8 @@ def _ready(mv, ref, earlier, rsp, esp, desc, **kw):
 
 @pytest.fixture
 def pair3d(mv):
-    v = phantom(shape=(40, 40, 40), spacing=(2, 2, 2))
-    return _ready(mv, v, v, (2, 2, 2), (2, 2, 2), "T1 MPRAGE 3D")
+    v = phantom(shape=(40, 40, 40), spacing=(1.5, 1.5, 1.5))
+    return _ready(mv, v, v, (1.5, 1.5, 1.5), (1.5, 1.5, 1.5), "T1 MPRAGE 3D")
 
 
 @pytest.fixture
@@ -52,8 +52,8 @@ def test_side_png_shapes_match(pair3d):
 
 @pytest.fixture
 def pair3d_scaled(mv):
-    v = phantom(shape=(40, 40, 40), spacing=(2, 2, 2))
-    return _ready(mv, v, v * 1.7, (2, 2, 2), (2, 2, 2), "T1 MPRAGE 3D")
+    v = phantom(shape=(40, 40, 40), spacing=(1.5, 1.5, 1.5))
+    return _ready(mv, v, v * 1.7, (1.5, 1.5, 1.5), (1.5, 1.5, 1.5), "T1 MPRAGE 3D")
 
 
 def test_raw_mode_each_pane_has_own_window(pair3d_scaled):

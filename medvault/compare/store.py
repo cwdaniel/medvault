@@ -58,8 +58,15 @@ def create_set(region, reference_uid, earlier_uids, kind, seq):
 
 
 def _members(set_id):
-    return [_dec(m, "info") for m in db.rows(
+    out = [_dec(m, "info") for m in db.rows(
         "SELECT * FROM compare_members WHERE set_id=? ORDER BY rowid", (set_id,))]
+    for m in out:
+        info = m.get("info")
+        if isinstance(info, dict) and not info.get("mov_label"):
+            # prepared before info carried the older series' own description: look it up
+            row = db.one("SELECT description FROM series WHERE series_uid=?", (m["series_uid"],))
+            info["mov_label"] = (row or {}).get("description") or m["series_uid"]
+    return out
 
 
 def get_set(set_id):
@@ -82,6 +89,15 @@ def delete_set(set_id):
     db.execute("DELETE FROM compare_findings WHERE set_id=?", (set_id,))
     db.execute("DELETE FROM compare_sets WHERE id=?", (set_id,))
     shutil.rmtree(config.RESULTS_DIR / "compare" / str(set_id), ignore_errors=True)
+
+
+BUSY = ("queued", "preparing")
+
+
+def mark_queued(set_id):
+    """The set and every member wait for the compare worker (set as soon as a job is queued)."""
+    db.execute("UPDATE compare_sets SET status='queued', message=NULL WHERE id=?", (set_id,))
+    db.execute("UPDATE compare_members SET status='queued', message=NULL WHERE set_id=?", (set_id,))
 
 
 def update_set(set_id, **fields):

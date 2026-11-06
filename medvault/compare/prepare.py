@@ -1,11 +1,18 @@
 """Per-member preparation pipeline and cache layout for a comparison set.
 
-Cache: RESULTS_DIR/compare/<set_id>/<safe series uid>/ ; see the files written by the _prep_*
-functions. Source DICOMs are only ever read."""
+Cache: RESULTS_DIR/compare/<set_id>/<safe series uid>~<version>/ (see the files written by the
+_prep_* functions). Each preparation writes a new version into a temporary sibling dir, renames it
+into place and only then records its name in the member's info["cache"]; renderers read whatever
+info names, so they never see a half-written cache. Old versions are removed when possible (on
+Windows a version an in-flight request still has memory-mapped can't be deleted; it is retried on
+the next preparation and removed with the set). Caches from before versioning live at
+<safe series uid>/ with no info["cache"]. Source DICOMs are only ever read."""
 import json
 import logging
+import os
 import re
 import shutil
+import time
 from pathlib import Path
 
 import numpy as np
@@ -24,8 +31,45 @@ _EXPECTED = (GeometryError, ValueError, RuntimeError)
 _QUANTILES = MATCH_QUANTILES
 
 
-def cache_dir(set_id, series_uid) -> Path:
+class SetDeleted(Exception):
+    """The comparison set was deleted while it was being prepared."""
+
+
+def _base_dir(set_id, series_uid) -> Path:
     return config.RESULTS_DIR / "compare" / str(set_id) / _safe(series_uid)
+
+
+def cache_dir(set_id, series_uid, info=None) -> Path:
+    """The member's current cache dir (info: the member's info dict; looked up when omitted)."""
+    if info is None:
+        row = db.one("SELECT info FROM compare_members WHERE set_id=? AND series_uid=?",
+                     (set_id, series_uid))
+        try:
+            info = json.loads(row["info"]) if row and row.get("info") else {}
+        except ValueError:
+            info = {}
+    base = _base_dir(set_id, series_uid)
+    name = (info or {}).get("cache") if isinstance(info, dict) else None
+    if isinstance(name, str) and re.fullmatch(re.escape(base.name) + r"~[0-9a-f]+", name):
+        return base.parent / name
+    return base
+
+
+def _alive(set_id):
+    if store.get_set(set_id) is None:
+        raise SetDeleted(set_id)
+
+
+def _prune(base: Path, keep: str):
+    """Remove this member's other cache versions, the pre-versioning dir and stale temp dirs."""
+    if not base.parent.exists():
+        return
+    for p in base.parent.iterdir():
+        if p.name == keep:
+            continue
+        if (p.name == base.name or p.name.startswith(base.name + "~")
+                or p.name.startswith(f".tmp~{base.name}~")):
+            shutil.rmtree(p, ignore_errors=True)
 
 
 # ---- helpers ---------------------------------------------------------------------------------
@@ -156,9 +200,12 @@ def _prep_stack(d, ref, mov, ref_mask, mov_mask, tx, quantitative, plane, ref_n)
 # ---- public API ------------------------------------------------------------------------------
 
 def prepare_member(set_id, series_uid, progress=None, _ref=None):
-    """Prepare one earlier series against the set's reference. Idempotent (the member's cache
-    dir is rebuilt). Raises on failure; prepare_set turns that into a member error."""
+    """Prepare one earlier series against the set's reference. Idempotent (a new cache version
+    replaces the old). Raises on failure; prepare_set turns that into a member error, except
+    SetDeleted (the set was deleted meanwhile: nothing is written)."""
     st = store.get_set(set_id)
+    if st is None:
+        raise SetDeleted(set_id)
     ref_uid = st["reference_series_uid"]
     rs, rstudy, rhead, rdesc, rdate = _series_context(ref_uid)
     _, _, mhead, mdesc, mdate = _series_context(series_uid)
@@ -179,26 +226,40 @@ def prepare_member(set_id, series_uid, progress=None, _ref=None):
         mov, mov_units = to_um2_per_s(mov, mov_mask)
         log.info("ADC units of %s (%s): x%s mm2/s", mdesc, mdate, mov_units)
     tx = register(ref, mov, ref_mask, mov_mask)
+    _alive(set_id)  # deleted while aligning: write nothing
 
-    d = cache_dir(set_id, series_uid)
-    shutil.rmtree(d, ignore_errors=True)
-    d.mkdir(parents=True)
-    sitk.WriteTransform(tx, str(d / "tx.tfm"))
-    if xray or rinfo.is_3d:
-        quality, dims, planes, n = _prep_gridded(d, ref, mov, ref_mask, mov_mask, tx,
-                                                 quantitative, xray, _ref.corrected)
-    else:
-        quality, dims, planes, n = _prep_stack(d, ref, mov, ref_mask, mov_mask, tx, quantitative,
-                                               rinfo.plane or "axial", _ref.corrected)
+    base = _base_dir(set_id, series_uid)
+    version = f"{base.name}~{time.time_ns():x}"
+    tmp = base.parent / f".tmp~{version}"
+    tmp.mkdir(parents=True)
+    try:
+        sitk.WriteTransform(tx, str(tmp / "tx.tfm"))
+        if xray or rinfo.is_3d:
+            quality, dims, planes, n = _prep_gridded(tmp, ref, mov, ref_mask, mov_mask, tx,
+                                                     quantitative, xray, _ref.corrected)
+        else:
+            quality, dims, planes, n = _prep_stack(tmp, ref, mov, ref_mask, mov_mask, tx,
+                                                   quantitative, rinfo.plane or "axial",
+                                                   _ref.corrected)
+        _alive(set_id)
+        os.replace(tmp, base.parent / version)  # a fresh name: never blocked by open files
+    except BaseException:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise
     quality, cov = quality
     info = {"dims": dims, "planes": planes, "n": n, "quality": float(quality),
             "quality_metric": store.QUALITY_METRIC, "coverage": float(cov),
             "ref_scanner": pairing.scanner_label(rhead), "mov_scanner": pairing.scanner_label(mhead),
-            "ref_date": rdate, "mov_date": mdate, "seq_label": rdesc}
+            "ref_date": rdate, "mov_date": mdate, "seq_label": rdesc, "mov_label": mdesc,
+            "cache": version}
     if quantitative:  # unit each series was stored in; the cache is x10^-6 mm2/s for both
         info["adc_units"] = {"ref": _ref.adc_units, "mov": mov_units}
     store.update_member(set_id, series_uid, status="ready", message=None,
                         auto_quality=float(quality), info=info)
+    _prune(base, keep=version)
+    if store.get_set(set_id) is None:  # deleted between the last check and now: clean up
+        shutil.rmtree(base.parent, ignore_errors=True)
+        raise SetDeleted(set_id)
     if progress:
         progress(1.0, f"Aligned {mdesc} ({mdate})")
 
@@ -231,10 +292,13 @@ def prepare_set(set_id, progress=None) -> None:
                 if progress:
                     progress((k + frac) / n, msg)
             try:
+                _alive(set_id)
                 if ref_err:
                     raise GeometryError(ref_err)
                 prepare_member(set_id, uid, prog, _ref=ref)
                 ready += 1
+            except SetDeleted:
+                raise
             except _EXPECTED as e:
                 msg = str(e) if desc in str(e) else f"{desc}: {e}"
                 log.warning("compare member %s failed: %s", uid, msg)
@@ -251,6 +315,9 @@ def prepare_set(set_id, progress=None) -> None:
         else:
             store.update_set(set_id, status="error",
                              message="; ".join(errors)[:500] or "Nothing to compare")
+    except SetDeleted:
+        log.info("comparison %s was deleted while it was being prepared", set_id)
+        shutil.rmtree(config.RESULTS_DIR / "compare" / str(set_id), ignore_errors=True)
     except Exception as e:
         log.exception("prepare_set failed")
         try:

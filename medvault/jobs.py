@@ -99,30 +99,38 @@ def _ai_worker():
 def enqueue_compare(set_id):
     from .compare import store
     s = store.get_set(set_id) or {}
+    store.mark_queued(set_id)  # visible as "waiting" at once; the API refuses a second enqueue
     jid = db.new_job("compare", s.get("seq") or f"comparison {set_id}", "Waiting to align")
     _compare_q.put((jid, set_id))
     return jid
 
 
-def _compare_worker():
+def run_compare(jid, set_id):
+    """One compare job (the worker loop body); never raises."""
     from .compare import prepare, store
+    try:
+        db.update_job(jid, "running", "Starting")
+
+        def prog(frac, msg):
+            db.update_job(jid, progress=frac, message=msg)
+
+        prepare.prepare_set(set_id, prog)
+        s = store.get_set(set_id)
+        if s is None:
+            db.update_job(jid, "done", "Comparison was deleted", 1)
+        elif s.get("status") == "ready":
+            db.update_job(jid, "done", s.get("message") or "Comparison ready", 1)
+        else:
+            db.update_job(jid, "error", s.get("message") or "Comparison failed", 1)
+    except Exception as e:
+        log.exception("compare failed")
+        db.update_job(jid, "error", f"Comparison failed: {e}")
+
+
+def _compare_worker():
     while True:
         jid, set_id = _compare_q.get()
-        try:
-            db.update_job(jid, "running", "Starting")
-
-            def prog(frac, msg):
-                db.update_job(jid, progress=frac, message=msg)
-
-            prepare.prepare_set(set_id, prog)
-            s = store.get_set(set_id) or {}
-            if s.get("status") == "ready":
-                db.update_job(jid, "done", s.get("message") or "Comparison ready", 1)
-            else:
-                db.update_job(jid, "error", s.get("message") or "Comparison failed", 1)
-        except Exception as e:
-            log.exception("compare failed")
-            db.update_job(jid, "error", f"Comparison failed: {e}")
+        run_compare(jid, set_id)
 
 
 def start():

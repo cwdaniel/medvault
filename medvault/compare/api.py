@@ -97,21 +97,28 @@ def create_set(body: dict = Body(...)):
         d = row.get("study_date")
         if not d or not ref.get("study_date") or d in dates:
             return _err("Each scan in a comparison needs a different date")
+        if str(d) > str(ref.get("study_date")):
+            return _err("The newer scan has to be the most recent date in the comparison")
         dates.add(d)
         rows.append(row)
     rinfo = _classify(ref)
+    rcontrast = rinfo.contrast or pairing.has_contrast(ref.get("description"))
     derived = None
     manual = rinfo.kind is None
     for row in rows:
         minfo = _classify(row)
+        # pre-contrast is never paired with +C, even for a pairing the classifier can't name
+        if rcontrast != (minfo.contrast or pairing.has_contrast(row.get("description"))):
+            return _err("These scans aren't the same type, so they can't be compared: "
+                        f"{ref.get('description')} vs {row.get('description')} "
+                        "(one was taken with contrast and the other without)")
         if minfo.kind is None:
             manual = True
             continue
         if rinfo.kind is None:
             continue
         related = rinfo.kind in ("swi", "gre") and minfo.kind in ("swi", "gre")
-        if bool(rinfo.contrast) != bool(minfo.contrast) or (
-                rinfo.kind != minfo.kind and not related):
+        if rinfo.kind != minfo.kind and not related:
             return _err("These scans aren't the same type, so they can't be compared: "
                         f"{ref.get('description')} vs {row.get('description')}")
         if rinfo.kind != minfo.kind:
@@ -125,7 +132,7 @@ def create_set(body: dict = Body(...)):
         kind = derived
     region = body.get("region") or rinfo.region or "other"
     seq = body.get("seq") or ref.get("description") or ref_uid
-    sid = store.create_set(region, ref_uid, earlier, kind, seq)
+    sid = store.create_set(region, ref_uid, earlier, kind, seq)  # set and members start "queued"
     return {"id": sid, "job": jobs.enqueue_compare(sid)}
 
 
@@ -151,8 +158,12 @@ def delete_set(set_id: int):
 @router.post("/compare/sets/{set_id}/prepare")
 def prepare_again(set_id: int):
     """Re-run preparation for an existing set (e.g. one made by an older MedVault)."""
-    if not store.get_set(set_id):
+    s = store.get_set(set_id)
+    if not s:
         return _err("comparison set not found", 404)
+    if s["status"] in store.BUSY:  # one preparation per set at a time
+        return _err("This comparison is already being prepared", 409)
+    store.mark_queued(set_id)
     return {"job": jobs.enqueue_compare(set_id)}
 
 

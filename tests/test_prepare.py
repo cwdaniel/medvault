@@ -22,9 +22,9 @@ def _make_set(ref, earlier, seq="x"):
 
 
 def test_prepare_3d_pair_ready(mv):
-    v = phantom(shape=(48, 48, 48), spacing=(2, 2, 2))
-    _study(mv, "R", "20260130", "t1", v, (2, 2, 2), "T1 MPRAGE 3D")
-    _study(mv, "E", "20240206", "t1", v, (2, 2, 2), "T1 MPRAGE 3D", origin=(3, -2, 2))
+    v = phantom(shape=(48, 48, 48), spacing=(1.5, 1.5, 1.5))
+    _study(mv, "R", "20260130", "t1", v, (1.5, 1.5, 1.5), "T1 MPRAGE 3D")
+    _study(mv, "E", "20240206", "t1", v, (1.5, 1.5, 1.5), "T1 MPRAGE 3D", origin=(3, -2, 2))
     sid = _make_set("UR", ["UE"])
     prepare.prepare_set(sid)
     s = store.get_set(sid)
@@ -191,3 +191,50 @@ def test_adc_units_unified_to_um2_per_s(mv):
     diff = np.array(Image.open(io.BytesIO(render.diff_png(sid, "UE", "axial", k))))
     assert (diff[..., 3][mask] == 0).mean() > 0.95
 
+
+
+def _small_pair(mv):
+    v = phantom(shape=(24, 32, 32), spacing=(4, 1.5, 1.5))
+    _study(mv, "R", "20260130", "f", v, (4, 1.5, 1.5), "FLAIR_TRA")
+    _study(mv, "E", "20240206", "f", v, (4, 1.5, 1.5), "AX FLAIR")
+    return _make_set("UR", ["UE"])
+
+
+def test_member_info_has_both_series_labels(mv):
+    sid = _small_pair(mv)
+    prepare.prepare_set(sid)
+    info = store.get_set(sid)["members"][0]["info"]
+    assert info["seq_label"] == "FLAIR_TRA" and info["mov_label"] == "AX FLAIR"
+    # a cache prepared before mov_label existed: looked up from the series table
+    store.update_member(sid, "UE", info={k: v for k, v in info.items() if k != "mov_label"})
+    assert store.get_set(sid)["members"][0]["info"]["mov_label"] == "AX FLAIR"
+
+
+def test_reprepare_writes_new_version_and_prunes_old(mv):
+    sid = _small_pair(mv)
+    prepare.prepare_set(sid)
+    first = prepare.cache_dir(sid, "UE")
+    prepare.prepare_set(sid)
+    second = prepare.cache_dir(sid, "UE")
+    assert first != second and second.exists() and not first.exists()
+    assert (second / "slice_map.json").exists()
+    assert [p.name for p in second.parent.iterdir()] == [second.name]  # no temp dirs left
+
+
+def test_set_deleted_mid_prepare_leaves_nothing(mv, monkeypatch):
+    from medvault import jobs
+    sid = _small_pair(mv)
+    real = prepare.register
+
+    def register_then_delete(*a, **k):
+        tx = real(*a, **k)
+        store.delete_set(sid)  # the user deletes the comparison while it is aligning
+        return tx
+    monkeypatch.setattr(prepare, "register", register_then_delete)
+    jid = db.new_job("compare", "x", "Waiting to align")
+    jobs.run_compare(jid, sid)  # must not raise
+    assert store.get_set(sid) is None
+    assert not (config.RESULTS_DIR / "compare" / str(sid)).exists()
+    job = db.one("SELECT * FROM jobs WHERE id=?", (jid,))
+    assert job["status"] == "done" and "deleted" in job["message"]
+    assert db.rows("SELECT * FROM compare_members WHERE set_id=?", (sid,)) == []

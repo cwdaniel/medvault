@@ -19,11 +19,11 @@ def _flat(pdf):
 
 @pytest.fixture
 def ready(mv):
-    v = phantom(shape=(40, 40, 40), spacing=(2, 2, 2))
+    v = phantom(shape=(40, 40, 40), spacing=(1.5, 1.5, 1.5))
     for tag, date in (("R", "20260130"), ("E", "20240206")):
         write_series(mv, study_uid=f"S{tag}", series_uid=f"U{tag}", study_date=date,
                      study_desc="MRI BRAIN", series_desc="T1 MPRAGE 3D", volume=v,
-                     spacing=(2, 2, 2))
+                     spacing=(1.5, 1.5, 1.5))
     sid = store.create_set("brain", "UR", ["UE"], "same", "T1 MPRAGE 3D")
     prepare.prepare_set(sid)
     return sid

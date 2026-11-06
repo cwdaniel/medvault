@@ -19,9 +19,9 @@ def _study(mv, tag, date, vol, spacing, desc):
 
 @pytest.fixture
 def pair(mv, client):
-    v = phantom(shape=(40, 40, 40), spacing=(2, 2, 2))
-    _study(mv, "R", "20260130", v, (2, 2, 2), "T1 MPRAGE 3D")
-    _study(mv, "E", "20240206", v, (2, 2, 2), "T1 MPRAGE 3D")
+    v = phantom(shape=(40, 40, 40), spacing=(1.5, 1.5, 1.5))
+    _study(mv, "R", "20260130", v, (1.5, 1.5, 1.5), "T1 MPRAGE 3D")
+    _study(mv, "E", "20240206", v, (1.5, 1.5, 1.5), "T1 MPRAGE 3D")
     return client
 
 
@@ -66,9 +66,9 @@ def test_create_set_and_fetch_image(pair):
 
 
 def test_same_date_rejected(mv, client):
-    v = phantom(shape=(20, 32, 32), spacing=(2, 2, 2))
-    _study(mv, "R", "20260130", v, (2, 2, 2), "T1 MPRAGE 3D")
-    _study(mv, "E", "20260130", v, (2, 2, 2), "T1 MPRAGE 3D")
+    v = phantom(shape=(20, 32, 32), spacing=(1.5, 1.5, 1.5))
+    _study(mv, "R", "20260130", v, (1.5, 1.5, 1.5), "T1 MPRAGE 3D")
+    _study(mv, "E", "20260130", v, (1.5, 1.5, 1.5), "T1 MPRAGE 3D")
     r = client.post("/api/compare/sets", json={"reference_series_uid": "UR",
                                                "earlier_series_uids": ["UE"]})
     assert r.status_code == 400
@@ -96,9 +96,9 @@ def test_image_endpoint_clamps_and_rejects_bad_plane(stack):
 
 
 def _two(mv, d1, d2, desc_r, desc_e):
-    v = phantom(shape=(20, 32, 32), spacing=(2, 2, 2))
-    _study(mv, "R", "20260130", v, (2, 2, 2), desc_r)
-    _study(mv, "E", "20240206", v, (2, 2, 2), desc_e)
+    v = phantom(shape=(20, 32, 32), spacing=(1.5, 1.5, 1.5))
+    _study(mv, "R", "20260130", v, (1.5, 1.5, 1.5), desc_r)
+    _study(mv, "E", "20240206", v, (1.5, 1.5, 1.5), desc_e)
 
 
 def _post(c):
@@ -207,3 +207,29 @@ def test_prepare_again_requeues_set(pair, monkeypatch):
     r = pair.post(f"/api/compare/sets/{sid}/prepare")
     assert r.status_code == 200 and r.json() == {"job": 7} and calls == [sid]
     assert pair.post("/api/compare/sets/9999/prepare").status_code == 404
+
+
+def test_manual_pair_still_checks_contrast(mv, client):
+    _two(mv, 0, 0, "COR +C", "COR PD")  # neither is a sequence MedVault can name
+    r = _post(client)
+    assert r.status_code == 400 and "aren't the same type" in r.json()["error"]
+
+
+def test_reference_must_be_newest(mv, client):
+    _two(mv, 0, 0, "mystery one", "mystery two")
+    r = client.post("/api/compare/sets", json={"reference_series_uid": "UE",
+                                               "earlier_series_uids": ["UR"]})
+    assert r.status_code == 400 and "most recent" in r.json()["error"]
+
+
+def test_reenqueue_refused_while_busy(pair, monkeypatch):
+    sid = _create(pair)
+    calls = []
+    monkeypatch.setattr(jobs, "enqueue_compare", lambda s: (calls.append(s), 7)[1])
+    assert pair.post(f"/api/compare/sets/{sid}/prepare").status_code == 200
+    s = store.get_set(sid)  # marked queued at once, members too
+    assert s["status"] == "queued" and {m["status"] for m in s["members"]} == {"queued"}
+    r = pair.post(f"/api/compare/sets/{sid}/prepare")
+    assert r.status_code == 409
+    assert r.json() == {"error": "This comparison is already being prepared"}
+    assert calls == [sid]
