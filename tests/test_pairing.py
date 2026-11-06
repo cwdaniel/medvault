@@ -188,3 +188,28 @@ def test_unknown_plane_2d_never_pairs(mv):
     noplane = NS(Manufacturer="Siemens", ManufacturerModelName="Aera", SliceThickness=5)
     assert pairing.propose(header_for=lambda uid: noplane) == []
     assert pairing.propose(header_for=lambda uid: None) == []
+
+
+def test_mprage_with_underscores_is_t1_3d():
+    st = {"description": "MRI BRAIN"}
+    c = pairing.classify({"description": "T1_MPRAGE_3D", "modality": "MR", "num_files": 176},
+                         st, _header(SIEMENS, "sag", 1.0))
+    assert c.kind == "t1_3d" and c.is_3d
+    # an MPR reformat is still not comparable
+    assert pairing.classify({"description": "T1_MPR_cor", "modality": "MR", "num_files": 176},
+                            st, _header(SIEMENS, "cor", 1.0)).kind is None
+
+
+def test_t1_3d_needs_thin_slices():
+    st = {"description": "MRI BRAIN"}
+    thick = pairing.classify({"description": "T1 3D", "modality": "MR", "num_files": 40},
+                             st, _header(SIEMENS, "ax", 4.0))
+    assert thick.kind == "t1" and not thick.is_3d
+    unknown = pairing.classify({"description": "T1 MPRAGE", "modality": "MR", "num_files": 40},
+                               st, None)  # no header: thickness unknown, keep the keyword rule
+    assert unknown.kind == "t1_3d"
+
+
+def test_has_contrast():
+    assert pairing.has_contrast("COR +C") and pairing.has_contrast("AX T1 POST")
+    assert not pairing.has_contrast("COR PD") and not pairing.has_contrast(None)

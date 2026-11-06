@@ -80,19 +80,24 @@ def _xray_kind(desc, header):
     return None
 
 
+def has_contrast(description) -> bool:
+    """True when a series description says it was taken after contrast (+C, post, gad)."""
+    padded = " " + (description or "").lower() + " "
+    return any(k in padded for k in _CONTRAST)
+
+
 def classify(series, study, header):
     desc = (series.get("description") or "").lower()
     info = SeqInfo(region=_region(study))
     modality = (series.get("modality") or "").upper()
     if modality == "OT" or any(k in desc for k in _NOT_COMPARABLE):
         return info
-    if "_mpr" in desc or "recon" in desc or re.match(r"\s*b0\b", desc):
+    if re.search(r"_mpr(?!age)", desc) or "recon" in desc or re.match(r"\s*b0\b", desc):
         return info
     if modality in ("CR", "DX"):
         info.kind = _xray_kind(desc, header)
         return info
-    padded = " " + desc + " "
-    info.contrast = any(k in padded for k in _CONTRAST)
+    info.contrast = has_contrast(desc)
     info.plane = _plane(header)
     thick = _num(getattr(header, "SliceThickness", None))
     if "adc" in desc:
@@ -111,8 +116,8 @@ def classify(series, study, header):
         info.kind = "t2_fs" if _word("fs", desc) else "t2"
     elif _word("t1", desc):
         big = (series.get("num_files") or 0) >= 100
-        three_d = ("mprage" in desc or _word("3d", desc)
-                   or (thick is not None and thick <= 1.5 and big))
+        thin = thick is None or thick <= 1.5  # 3D resampling needs (near-)isotropic slices
+        three_d = thin and ("mprage" in desc or _word("3d", desc) or (thick is not None and big))
         info.kind = "t1_3d" if three_d else "t1"
     info.is_3d = info.kind == "t1_3d"
     return info

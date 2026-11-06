@@ -1,5 +1,4 @@
 """Series -> sitk.Image, head mask, N4 bias correction, masked quantile intensity matching."""
-from pathlib import Path
 
 import numpy as np
 import pydicom
