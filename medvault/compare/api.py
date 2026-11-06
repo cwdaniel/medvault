@@ -4,8 +4,8 @@ import logging
 from fastapi import APIRouter, Body
 from fastapi.responses import JSONResponse, Response
 
-from .. import db, imaging, jobs
-from . import pairing, render, store
+from .. import db, imaging, jobs, ollama_client
+from . import ai, pairing, render, store
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api")
@@ -194,3 +194,23 @@ def diff(set_id: int, earlier: str, plane: str = "axial", i: int = 0):
 @router.get("/compare/sets/{set_id}/slice")
 def slice_(set_id: int, earlier: str, plane: str = "axial", i: int = 0):
     return _json(render.slice_info, set_id, earlier, plane, i)
+
+
+@router.post("/compare/sets/{set_id}/ai")
+def ai_compare(set_id: int, body: dict = Body(...)):
+    earlier = body.get("earlier")
+    plane = body.get("plane", "axial")
+    i = body.get("i", 0)
+    if not isinstance(earlier, str) or not earlier:
+        return _err("earlier is required")
+    if not isinstance(plane, str) or isinstance(i, bool) or not isinstance(i, int):
+        return _err("plane must be text and i an integer")
+    try:
+        text, fid = ai.compare_slice(set_id, earlier, plane, i)
+    except ValueError as e:
+        return _err(str(e), _status_for(str(e)))
+    except ollama_client.VisionUnsupported as e:
+        return _err(str(e), 400)
+    except ollama_client.OllamaError as e:
+        return _err(str(e), 503)
+    return JSONResponse({"text": text, "finding_id": fid}, headers=_NO_STORE)
