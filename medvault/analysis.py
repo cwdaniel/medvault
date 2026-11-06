@@ -17,7 +17,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import config, db, imaging, ollama_client
+from . import config, db, imaging, ollama_client, volume3d
 from .importer import _safe
 
 log = logging.getLogger("medvault.analysis")
@@ -281,10 +281,17 @@ def totalseg_series(series_uid, progress=None):
     seg_dir = rd / "seg"
     if progress:
         progress(0.05, f"Converting {series['description']} for TotalSegmentator")
-    order = _to_nifti(series_uid, nii)
-    if seg_dir.exists():
-        shutil.rmtree(seg_dir)
-    cmd = [config.TOTALSEG_CMD, "-i", str(nii), "-o", str(seg_dir), "--statistics"]
+    # ct.nii.gz is about to be rewritten: drop the 3D label map built on the old one, write the
+    # new ct.nii.gz atomically, and let TotalSegmentator write to seg.partial so the 3D view
+    # never builds labels from a half-written mask set.
+    seg_tmp = rd / "seg.partial"
+    with volume3d.lock(series_uid):
+        volume3d.clear_labels(series_uid)
+        order = volume3d.write_ct(series_uid)
+        for d in (seg_dir, seg_tmp):
+            if d.exists():
+                shutil.rmtree(d)
+    cmd = [config.TOTALSEG_CMD, "-i", str(nii), "-o", str(seg_tmp), "--statistics"]
     if config.TOTALSEG_FAST:
         cmd.append("--fast")
     if progress:
@@ -293,6 +300,8 @@ def totalseg_series(series_uid, progress=None):
                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     if proc.returncode != 0:
         raise RuntimeError("TotalSegmentator failed: " + (proc.stderr or proc.stdout)[-800:])
+    with volume3d.lock(series_uid):
+        seg_tmp.rename(seg_dir)
     if progress:
         progress(0.8, "Building overlay and checking volumes")
     stats_path = seg_dir / "statistics.json"
@@ -303,6 +312,11 @@ def totalseg_series(series_uid, progress=None):
     result["overlay"] = bool(overlay.get("ok"))
     db.clear_findings(series_uid, ["totalseg"])
     db.add_finding(series["study_uid"], series_uid, "totalseg", result)
+    try:  # merged label map for the 3D view; never let it break the organ results above
+        with volume3d.lock(series_uid):
+            volume3d.build_labels(series_uid)
+    except Exception:
+        log.exception("couldn't build 3D labels for %s", series_uid)
 
 
 def summarize_stats(stats, slices):
@@ -380,6 +394,26 @@ def _build_overlay(seg_dir, rd, order, idx):
     return {"ok": True, "slices": slices}
 
 
+def label_palette(max_id):
+    """RGB per organ label number (row = label id; row 0 = background, unused).
+
+    The one source of organ colours: the 2D overlay PNGs and the 3D viewer
+    (/api/series/{uid}/labels-colors.json) both use it, and label numbers mean the same structure
+    in overlay.npz and labels.nii.gz, so an organ has the same colour in 2D and 3D. The rows are a
+    fixed seeded sequence, so a given id gets the same colour whatever max_id is."""
+    rng = np.random.default_rng(7)
+    return rng.integers(60, 255, size=(int(max_id) + 1, 3), dtype=np.uint8)
+
+
+def label_colors(ids):
+    """{"<id>": [r, g, b]} for the given label numbers (see label_palette)."""
+    ids = sorted({int(i) for i in ids if int(i) > 0})
+    if not ids:
+        return {}
+    pal = label_palette(ids[-1])
+    return {str(i): [int(c) for c in pal[i]] for i in ids}
+
+
 _overlay_cache = {}
 
 
@@ -391,8 +425,7 @@ def _overlay(series_uid):
         _overlay_cache.clear()
         d = np.load(p)
         names = dict(s.split(":", 1) for s in d["names"])
-        rng = np.random.default_rng(7)  # stable colour per label
-        pal = rng.integers(60, 255, size=(int(d["labels"].max()) + 1, 3), dtype=np.uint8)
+        pal = label_palette(int(d["labels"].max()))
         _overlay_cache[series_uid] = (d["labels"], names, pal)
     return _overlay_cache[series_uid]
 

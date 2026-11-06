@@ -162,7 +162,8 @@ export function MVProvider({ children }: { children: React.ReactNode }) {
     return () => { alive = false; clearInterval(a); clearInterval(b) }
   }, [openStudy, reloadSeries, reloadStudies])
 
-  // an address ending in #chat opens the chat (on load, or when typed later); #compare[/<set id>]
+  // an address ending in #chat opens the chat (on load, or when typed later); #study/<uid>[/<series>[/3d]]
+  // opens a study (and series, optionally straight in 3D); #compare[/<set id>]
   // opens the Compare view (the view itself reads an optional /<mode>/<plane>/<slice> tail) and
   // #report[s][/<id>] the Reports view
   const started = React.useRef(false)
@@ -174,11 +175,17 @@ export function MVProvider({ children }: { children: React.ReactNode }) {
       if (h === "#chat") { started.current = true; openChat() }
       else if (head === "compare") { started.current = true; openCompare(num(id)) }
       else if (head === "report" || head === "reports") { started.current = true; openReport(num(id)) }
+      else if (head === "study" && id) {
+        // #study/<study uid>[/<series uid>[/3d[/slices]]] — the viewer reads (and then clears) the /3d tail
+        started.current = true
+        const sid = h.slice(1).split("/")[2]
+        openStudy(decodeURIComponent(id)).then(() => { if (sid) openSeries(decodeURIComponent(sid)).catch(() => {}) })
+      }
     }
     window.addEventListener("hashchange", fromHash)
     queueMicrotask(fromHash)
     return () => window.removeEventListener("hashchange", fromHash)
-  }, [openChat, openCompare, openReport])
+  }, [openChat, openCompare, openReport, openStudy, openSeries])
   // otherwise open the newest study on first load
   React.useEffect(() => {
     if (started.current || view.kind !== "empty" || !studies.length) return

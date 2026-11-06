@@ -4,7 +4,8 @@
 // slices/frames, right-drag brightness/contrast, click-to-name a structure.
 
 import * as React from "react"
-import { ChevronLeftIcon, ChevronRightIcon, EyeOffIcon, EyeIcon, PauseIcon, PlayIcon, SquareDashedIcon, LayersIcon } from "lucide-react"
+import dynamic from "next/dynamic"
+import { BoxIcon, ImageIcon, ChevronLeftIcon, ChevronRightIcon, EyeOffIcon, EyeIcon, PauseIcon, PlayIcon, SquareDashedIcon, LayersIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Separator } from "@/components/ui/separator"
 import { Slider } from "@/components/ui/slider"
@@ -18,6 +19,21 @@ const label = (p: string) => (p === "auto" ? "Auto" : p[0].toUpperCase() + p.sli
 
 const NONE: Highlight[] = []
 
+// NiiVue (WebGL) only loads in the browser, and only once someone opens 3D
+const View3D = dynamic(() => import("./view3d").then((m) => m.View3D), {
+  ssr: false,
+  loading: () => <div className="flex h-full items-center justify-center text-sm text-muted-foreground">Loading 3D viewer…</div>,
+})
+
+/** #study/<study uid>/<series uid>/3d[/slices] opens this series straight in 3D (see store.tsx):
+ * null, "render" or "multi" (the "Slices + 3D" layout) */
+const hash3d = (uid?: string): "render" | "multi" | null => {
+  if (typeof window === "undefined" || !uid) return null
+  const p = window.location.hash.slice(1).split("/").map(decodeURIComponent)
+  if (p[0] !== "study" || p[2] !== uid || p[3] !== "3d") return null
+  return p[4] === "slices" ? "multi" : "render"
+}
+
 type Mark ={ cls: "vision" | "question" | "seg"; fid: string; tag: string; box: Box }
 
 export function Viewer() {
@@ -29,6 +45,14 @@ export function Viewer() {
   const [segFor, setSegFor] = React.useState<{ key: string; items: Highlight[] }>({ key: "", items: [] })
   const [tip, setTip] = React.useState<{ x: number; y: number; text: string } | null>(null)
   const [playing, setPlaying] = React.useState(false)
+  // the viewer is keyed by series, so switching series unmounts View3D (disposing NiiVue)
+  const [from3dHash] = React.useState(() => hash3d(series?.series_uid))
+  const [show3d, setShow3d] = React.useState(from3dHash !== null)
+  const in3d = show3d && !!series?.has_3d
+  // the /3d address is consumed once: clear it so picking this series again opens it in 2D
+  React.useEffect(() => {
+    if (from3dHash) history.replaceState(null, "", location.pathname + location.search)
+  }, [from3dHash])
 
   const n = series?.info.count || 0
   const uid = series?.series_uid
@@ -85,15 +109,15 @@ export function Viewer() {
     const h = (e: WheelEvent) => { e.preventDefault(); setIdx(idxRef.current + (e.deltaY > 0 ? 1 : -1)) }
     el.addEventListener("wheel", h, { passive: false })
     return () => el.removeEventListener("wheel", h)
-  }, [setIdx, uid])
+  }, [setIdx, uid, in3d]) // in3d: the stage is a new element after leaving 3D
 
   // ---- playback (the viewer is keyed by series, so switching series stops it) -------------
   React.useEffect(() => {
-    if (!playing || n < 2) return
+    if (!playing || n < 2 || in3d) return
     const ms = series?.modality === "CT" || series?.modality === "MR" ? 80 : 120
     const t = setInterval(() => setIdx((idxRef.current + 1) % n), ms)
     return () => clearInterval(t)
-  }, [playing, n, series?.modality, setIdx])
+  }, [playing, n, series?.modality, setIdx, in3d])
 
   // ---- flags ----------------------------------------------------------------------------
   const flagIdx = React.useMemo(
@@ -111,6 +135,7 @@ export function Viewer() {
     const h = (e: KeyboardEvent) => {
       const t = document.activeElement?.tagName
       if (!uid || t === "INPUT" || t === "TEXTAREA" || (document.activeElement as HTMLElement)?.isContentEditable) return
+      if (in3d || t === "CANVAS") return // 3D view open: NiiVue handles keys on its own canvas
       if (e.key === "ArrowDown" || e.key === "ArrowRight") setIdx(idxRef.current + 1)
       else if (e.key === "ArrowUp" || e.key === "ArrowLeft") setIdx(idxRef.current - 1)
       else if (e.key === " ") { e.preventDefault(); setPlaying((p) => !p) }
@@ -120,7 +145,7 @@ export function Viewer() {
     }
     window.addEventListener("keydown", h)
     return () => window.removeEventListener("keydown", h)
-  }, [uid, setIdx, nextFlag, ov, overlay, setOverlay, marks, setMarks])
+  }, [uid, setIdx, nextFlag, ov, overlay, setOverlay, marks, setMarks, in3d])
 
   // ---- right-drag = brightness / contrast -------------------------------------------------
   const drag = React.useRef<{ x: number; y: number; wc: number; ww: number } | null>(null)
@@ -175,6 +200,17 @@ export function Viewer() {
     <div className="flex h-full min-h-0 flex-col bg-black">
       {/* toolbar */}
       <div className="flex flex-wrap items-center gap-1 border-b bg-card px-2 py-1.5">
+        {series.has_3d && (
+          <>
+            <Button size="xs" variant={in3d ? "secondary" : "ghost"} aria-pressed={in3d}
+              onClick={() => { setShow3d(!in3d); setPlaying(false) }}
+              title={in3d ? "Back to the 2D images" : "Rotatable 3D view of this series"}>
+              {in3d ? <><ImageIcon /> Back to 2D</> : <><BoxIcon /> 3D view</>}
+            </Button>
+            <Separator orientation="vertical" className="mx-1 h-4 data-vertical:self-auto" />
+          </>
+        )}
+        {!in3d && <>
         {presets.map((p) => (
           <Button key={p} size="xs" variant={preset === p && !wl ? "secondary" : "ghost"} onClick={() => setPreset(p)}>{label(p)}</Button>
         ))}
@@ -190,17 +226,21 @@ export function Viewer() {
         <Button size="xs" variant="ghost" onClick={() => nextFlag(-1)} disabled={!flagIdx.length} title="Previous flagged image"><ChevronLeftIcon /> flag</Button>
         <Button size="xs" variant="ghost" onClick={() => nextFlag(1)} disabled={!flagIdx.length} title="Next flagged image (F)">flag <ChevronRightIcon /></Button>
         <Separator orientation="vertical" className="mx-1 h-4 data-vertical:self-auto" />
+        </>}
         <Button size="xs" variant="ghost" onClick={async () => {
           await post(`${seriesUrl(series.series_uid)}/hide`, {})
           if (study) mv.openStudy(study.study_uid, true)
         }}>
           {series.hidden ? <><EyeIcon /> Unhide series</> : <><EyeOffIcon /> Hide series</>}
         </Button>
-        <span className="ml-auto hidden text-[11px] text-muted-foreground xl:inline">
-          Scroll = images · Right-drag = brightness/contrast · Click = name structure
-        </span>
+        {!in3d && (
+          <span className="ml-auto hidden text-[11px] text-muted-foreground xl:inline">
+            Scroll = images · Right-drag = brightness/contrast · Click = name structure
+          </span>
+        )}
       </div>
 
+      {in3d ? <div className="min-h-0 flex-1"><View3D series={series} initialLayout={from3dHash ?? "render"} /></div> : <>
       {/* image */}
       <div
         ref={stageRef}
@@ -268,6 +308,7 @@ export function Viewer() {
         </div>
         <span className="min-w-16 text-right text-xs text-muted-foreground tabular-nums">{n ? `${idx + 1} / ${n}` : "—"}</span>
       </div>
+      </>}
     </div>
   )
 }
