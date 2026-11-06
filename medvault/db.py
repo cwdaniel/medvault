@@ -60,6 +60,59 @@ CREATE TABLE IF NOT EXISTS chat_messages (  -- general "Ask the AI" conversation
     content       TEXT,
     created_at    REAL
 );
+CREATE TABLE IF NOT EXISTS compare_sets (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    region        TEXT,
+    seq           TEXT,
+    kind          TEXT,
+    reference_series_uid TEXT,
+    status        TEXT DEFAULT 'queued',
+    message       TEXT,
+    created_at    REAL
+);
+CREATE TABLE IF NOT EXISTS compare_members (
+    set_id        INTEGER,
+    series_uid    TEXT,
+    status        TEXT DEFAULT 'queued',
+    message       TEXT,
+    auto_quality  REAL,
+    user_quality  TEXT,
+    info          TEXT,          -- JSON
+    PRIMARY KEY (set_id, series_uid)
+);
+CREATE TABLE IF NOT EXISTS compare_findings (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    set_id        INTEGER,
+    earlier_series_uid TEXT,
+    plane         TEXT,
+    image_index   INTEGER,
+    content       TEXT,
+    created_at    REAL
+);
+CREATE TABLE IF NOT EXISTS reports (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    title         TEXT,
+    appointment   TEXT,
+    created_at    REAL,
+    updated_at    REAL
+);
+CREATE TABLE IF NOT EXISTS report_items (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    report_id     INTEGER,
+    set_id        INTEGER,
+    earlier_series_uids TEXT,    -- JSON list
+    plane         TEXT,
+    image_index   INTEGER,
+    mode          TEXT,          -- side | overlay | diff
+    alpha         REAL,
+    aligned       INTEGER,
+    normalized    INTEGER,
+    wc            REAL,
+    ww            REAL,
+    ai_text       TEXT,
+    note          TEXT,
+    position      INTEGER
+);
 CREATE INDEX IF NOT EXISTS ix_chat_conv ON chat_messages(conv_id);
 CREATE INDEX IF NOT EXISTS ix_series_study ON series(study_uid);
 CREATE INDEX IF NOT EXISTS ix_findings_series ON findings(series_uid);
@@ -94,6 +147,11 @@ def init():
         # A job left "running" when the app was closed will never finish.
         c.execute("UPDATE jobs SET status='error', message='Interrupted (app was closed)' "
                   "WHERE status IN ('running','queued')")
+        # ... and a comparison that was waiting for / in the compare worker then never will.
+        for t in ("compare_sets", "compare_members"):
+            c.execute(f"UPDATE {t} SET status='error', message='Interrupted (MedVault was "
+                      "closed while preparing); prepare it again' "
+                      "WHERE status IN ('queued','preparing')")
 
 
 def rows(sql, args=()):
