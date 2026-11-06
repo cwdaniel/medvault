@@ -1,0 +1,106 @@
+import io
+
+import pytest
+from fastapi.testclient import TestClient
+from pypdf import PdfReader
+
+from conftest import phantom, write_series
+from medvault import app as medapp
+from medvault.compare import prepare, report_pdf, store
+
+
+def _text(pdf):
+    return "\n".join(p.extract_text() for p in PdfReader(io.BytesIO(pdf)).pages)
+
+
+def _flat(pdf):
+    return " ".join(_text(pdf).split())
+
+
+@pytest.fixture
+def ready(mv):
+    v = phantom(shape=(40, 40, 40), spacing=(2, 2, 2))
+    for tag, date in (("R", "20260130"), ("E", "20240206")):
+        write_series(mv, study_uid=f"S{tag}", series_uid=f"U{tag}", study_date=date,
+                     study_desc="MRI BRAIN", series_desc="T1 MPRAGE 3D", volume=v,
+                     spacing=(2, 2, 2))
+    sid = store.create_set("brain", "UR", ["UE"], "same", "T1 MPRAGE 3D")
+    prepare.prepare_set(sid)
+    return sid
+
+
+def _item(rid, sid, **kw):
+    f = dict(set_id=sid, earlier_series_uids=["UE"], plane="axial", image_index=20,
+             mode="side", alpha=0.5, aligned=1, normalized=1)
+    f.update(kw)
+    return store.add_item(rid, **f)
+
+
+def test_pdf_contains_cover_and_items(ready):
+    rid = store.create_report("Follow-up <MRI> & review")
+    store.update_report(rid, appointment="Ask about the left side")
+    _item(rid, ready, ai_text="The AI sees nothing new.", note="Bring to Dr Lee")
+    pdf = report_pdf.build_pdf(rid)
+    assert pdf.startswith(b"%PDF")
+    t = _flat(pdf)
+    assert "Follow-up <MRI> & review" in t
+    assert "2026-01-30" in t and "2024-02-06" in t
+    assert "not a medical report" in t
+    assert "The AI sees nothing new." in t
+    assert "My note: Bring to Dr Lee" in t
+    assert "Ask about the left side" in t
+    assert "These scans were made on different machines" in t
+    assert "T1 MPRAGE 3D" in t and "position 21" in t
+
+
+def test_pdf_overlay_and_diff_modes(ready):
+    rid = store.create_report("Modes")
+    _item(rid, ready, mode="overlay", alpha=0.4)
+    _item(rid, ready, mode="diff")
+    t = _flat(report_pdf.build_pdf(rid))
+    assert "older brighter" in t and "newer brighter" in t
+
+
+def test_empty_report(mv):
+    rid = store.create_report("Empty")
+    assert "No comparisons have been added" in _flat(report_pdf.build_pdf(rid))
+
+
+def test_pdf_survives_missing_set(ready):
+    rid = store.create_report("Gone")
+    _item(rid, ready)
+    store.delete_set(ready)
+    assert "no longer available" in _flat(report_pdf.build_pdf(rid))
+
+
+def test_item_order_respected(ready):
+    rid = store.create_report("Order")
+    a = _item(rid, ready, note="first")
+    b = _item(rid, ready, note="second")
+    assert _text(report_pdf.build_pdf(rid)).index("first") < _text(report_pdf.build_pdf(rid)).index("second")
+    store.reorder_items(rid, [b, a])
+    t = _text(report_pdf.build_pdf(rid))
+    assert t.index("second") < t.index("first")
+
+
+def test_report_endpoints(ready):
+    c = TestClient(medapp.app)
+    rid = c.post("/api/reports", json={"title": "My/Report: x"}).json()["id"]
+    assert c.get("/api/reports").json()[0]["id"] == rid
+    assert c.put(f"/api/reports/{rid}", json={"appointment": "hi"}).status_code == 200
+    r = c.post(f"/api/reports/{rid}/items", json=dict(
+        set_id=ready, earlier_series_uids=["UE"], plane="axial", image_index=3, mode="side"))
+    iid = r.json()["id"]
+    assert c.put(f"/api/reports/{rid}/items/{iid}", json={"note": "n"}).status_code == 200
+    assert c.post(f"/api/reports/{rid}/order", json={"item_ids": [iid]}).status_code == 200
+    got = c.get(f"/api/reports/{rid}").json()
+    assert got["appointment"] == "hi" and got["items"][0]["note"] == "n"
+    p = c.get(f"/api/reports/{rid}/pdf")
+    assert p.headers["content-type"] == "application/pdf"
+    cd = p.headers["content-disposition"]
+    assert cd.startswith('attachment; filename="MedVault comparison - ') and "/" not in cd[22:]
+    assert c.get("/api/reports/999/pdf").status_code == 404
+    assert c.put(f"/api/reports/{rid}/items/{iid}", json={"bogus": 1}).status_code == 400
+    assert c.delete(f"/api/reports/{rid}/items/{iid}").status_code == 200
+    assert c.delete(f"/api/reports/{rid}").status_code == 200
+    assert c.get(f"/api/reports/{rid}").status_code == 404

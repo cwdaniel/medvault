@@ -1,11 +1,12 @@
 """FastAPI router for /api/compare/*."""
 import logging
+import time
 
 from fastapi import APIRouter, Body
 from fastapi.responses import JSONResponse, Response
 
 from .. import db, imaging, jobs, ollama_client
-from . import ai, pairing, render, store
+from . import ai, pairing, render, report_pdf, store
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api")
@@ -214,3 +215,127 @@ def ai_compare(set_id: int, body: dict = Body(...)):
     except ollama_client.OllamaError as e:
         return _err(str(e), 503)
     return JSONResponse({"text": text, "finding_id": fid}, headers=_NO_STORE)
+
+
+# ---- reports -----------------------------------------------------------------------------------
+
+def _report_or_404(rid):
+    r = store.get_report(rid)
+    return r, (None if r else _err("report not found", 404))
+
+
+@router.get("/reports")
+def list_reports():
+    return JSONResponse(store.list_reports(), headers=_NO_STORE)
+
+
+@router.post("/reports")
+def create_report(body: dict = Body(...)):
+    title = body.get("title")
+    if not isinstance(title, str) or not title.strip():
+        return _err("A report needs a title")
+    return {"id": store.create_report(title.strip())}
+
+
+@router.get("/reports/{rid}")
+def get_report(rid: int):
+    r, bad = _report_or_404(rid)
+    return bad or JSONResponse(r, headers=_NO_STORE)
+
+
+@router.put("/reports/{rid}")
+def update_report(rid: int, body: dict = Body(...)):
+    r, bad = _report_or_404(rid)
+    if bad:
+        return bad
+    fields = {k: body[k] for k in ("title", "appointment") if k in body}
+    if not all(v is None or isinstance(v, str) for v in fields.values()):
+        return _err("title and appointment must be text")
+    if "title" in fields and not (fields["title"] or "").strip():
+        return _err("A report needs a title")
+    store.update_report(rid, **fields)
+    return {"ok": True}
+
+
+@router.delete("/reports/{rid}")
+def delete_report(rid: int):
+    r, bad = _report_or_404(rid)
+    if bad:
+        return bad
+    store.delete_report(rid)
+    return {"ok": True}
+
+
+def _item_fields(body):
+    f = {k: v for k, v in body.items() if k not in ("id", "report_id", "position")}
+    bad = set(f) - store.ITEM_FIELDS
+    if bad:
+        raise ValueError(f"unknown field(s): {', '.join(sorted(bad))}")
+    e = f.get("earlier_series_uids")
+    if "earlier_series_uids" in f and not (isinstance(e, list) and all(isinstance(u, str) for u in e)):
+        raise ValueError("earlier_series_uids must be a list of series uids")
+    if f.get("mode") not in (None, "side", "overlay", "diff"):
+        raise ValueError("mode must be side, overlay or diff")
+    return f
+
+
+@router.post("/reports/{rid}/items")
+def add_item(rid: int, body: dict = Body(...)):
+    r, bad = _report_or_404(rid)
+    if bad:
+        return bad
+    try:
+        f = _item_fields(body)
+        if "set_id" not in f or "earlier_series_uids" not in f:
+            raise ValueError("set_id and earlier_series_uids are required")
+        return {"id": store.add_item(rid, **f)}
+    except ValueError as e:
+        return _err(str(e))
+
+
+def _item_row(rid, iid):
+    return db.one("SELECT id FROM report_items WHERE id=? AND report_id=?", (iid, rid))
+
+
+@router.put("/reports/{rid}/items/{iid}")
+def update_item(rid: int, iid: int, body: dict = Body(...)):
+    if not _item_row(rid, iid):
+        return _err("report item not found", 404)
+    try:
+        store.update_item(iid, **_item_fields(body))
+    except ValueError as e:
+        return _err(str(e))
+    return {"ok": True}
+
+
+@router.delete("/reports/{rid}/items/{iid}")
+def delete_item(rid: int, iid: int):
+    if not _item_row(rid, iid):
+        return _err("report item not found", 404)
+    store.delete_item(iid)
+    return {"ok": True}
+
+
+@router.post("/reports/{rid}/order")
+def order_items(rid: int, body: dict = Body(...)):
+    r, bad = _report_or_404(rid)
+    if bad:
+        return bad
+    ids = body.get("item_ids")
+    if not isinstance(ids, list) or not all(isinstance(i, int) and not isinstance(i, bool)
+                                            for i in ids):
+        return _err("item_ids must be a list of integers")
+    store.reorder_items(rid, ids)
+    return {"ok": True}
+
+
+@router.get("/reports/{rid}/pdf")
+def report_pdf_download(rid: int):
+    r, bad = _report_or_404(rid)
+    if bad:
+        return bad
+    data = report_pdf.build_pdf(rid)
+    name = (f"MedVault comparison - {report_pdf.safe_filename(r['title'])} - "
+            f"{time.strftime('%Y-%m-%d')}.pdf")
+    return Response(data, media_type="application/pdf", headers={
+        **_NO_STORE, "Content-Disposition": f'attachment; filename="{name}"'})
