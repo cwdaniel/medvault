@@ -46,7 +46,13 @@ def load_volume(series_uid: str) -> sitk.Image:
     if len(paths) == 1:
         ds = pydicom.dcmread(str(paths[0]), force=True)
         if "ImagePositionPatient" not in ds and ds.get("Modality") in ("CR", "DX", "XA", "RF", "MG"):
-            img = sitk.GetImageFromArray(_rescaled(ds).astype(np.float32))
+            arr, meta = imaging._load_file(str(paths[0]))
+            if meta["color"] or arr.ndim != 2:
+                raise GeometryError(f"Series '{name}' is not a greyscale image")
+            arr = arr.astype(np.float32)
+            if meta["invert"]:  # MONOCHROME1: make bright = dense, like MONOCHROME2
+                arr = float(arr.max() + arr.min()) - arr
+            img = sitk.GetImageFromArray(arr)
             r, c = _pixel_spacing(ds)
             img.SetSpacing((c, r))
             return img
@@ -79,13 +85,11 @@ def load_volume(series_uid: str) -> sitk.Image:
     return sitk.Cast(img, sitk.sitkFloat32)
 
 
-def _rescaled(ds):
-    a = ds.pixel_array.astype(np.float32)
-    return a * float(ds.get("RescaleSlope", 1) or 1) + float(ds.get("RescaleIntercept", 0) or 0)
-
-
 def head_mask(img: sitk.Image) -> sitk.Image:
-    smooth = sitk.SmoothingRecursiveGaussian(sitk.Cast(img, sitk.sitkFloat32), 1.0)
+    arr0 = sitk.GetArrayViewFromImage(img)
+    if arr0.size == 0 or float(arr0.max()) == float(arr0.min()):
+        raise GeometryError("no head/body region found (image is empty or constant)")
+    smooth = sitk.DiscreteGaussian(sitk.Cast(img, sitk.sitkFloat32), 1.0)  # 1 voxel sigma; safe for thin axes
     m = sitk.OtsuThreshold(smooth, 0, 1)  # inside=0, outside=1 default -> choose bright as 1
     m = sitk.Cast(m, sitk.sitkUInt8)
     cc = sitk.RelabelComponent(sitk.ConnectedComponent(m))
@@ -98,6 +102,8 @@ def head_mask(img: sitk.Image) -> sitk.Image:
     else:
         out = sitk.BinaryFillhole(m)
     out = sitk.Cast(out, sitk.sitkUInt8)
+    if not np.any(sitk.GetArrayViewFromImage(out)):
+        raise GeometryError("no head/body region found")
     out.CopyInformation(img)
     return out
 
@@ -105,7 +111,8 @@ def head_mask(img: sitk.Image) -> sitk.Image:
 def n4(img: sitk.Image, mask: sitk.Image) -> sitk.Image:
     img = sitk.Cast(img, sitk.sitkFloat32)
     f = 4 if img.GetDimension() == 3 else 2
-    factors = [f] * img.GetDimension()
+    # never shrink an axis below 4 voxels (and never beyond its size)
+    factors = [max(1, min(f, int(n) // 4)) for n in img.GetSize()]
     small = sitk.Shrink(img, factors)
     small_mask = sitk.Shrink(sitk.Cast(mask, sitk.sitkUInt8), factors)
     corr = sitk.N4BiasFieldCorrectionImageFilter()
@@ -118,8 +125,14 @@ def n4(img: sitk.Image, mask: sitk.Image) -> sitk.Image:
 def match_intensity(moving_arr, moving_mask, ref_arr, ref_mask):
     q = np.linspace(1, 99, 15)
     mv = np.asarray(moving_arr, np.float32)
-    mq = np.percentile(mv[np.asarray(moving_mask) > 0], q)
-    rq = np.percentile(np.asarray(ref_arr)[np.asarray(ref_mask) > 0], q)
+    ra = np.asarray(ref_arr)
+    mm, rm = np.asarray(moving_mask) > 0, np.asarray(ref_mask) > 0
+    if mv.shape != mm.shape or ra.shape != rm.shape:
+        raise ValueError("match_intensity: array and mask shapes differ")
+    if not mm.any() or not rm.any():
+        raise ValueError("match_intensity: empty mask, nothing to match")
+    mq = np.percentile(mv[mm], q)
+    rq = np.percentile(ra[rm], q)
     mq, uniq = np.unique(mq, return_index=True)  # np.interp needs increasing x
     rq = rq[uniq]
     return np.interp(mv, mq, rq).astype(np.float32)

@@ -96,3 +96,96 @@ def test_n4_flattens_bias():
     region = ph == 800
     cv = lambda a: a[region].std() / a[region].mean()
     assert cv(out) <= 0.5 * cv(biased)
+
+
+def _series_path(uid):
+    from medvault import db
+    from pathlib import Path
+    return sorted(Path(db.one("SELECT path FROM series WHERE series_uid=?", (uid,))["path"]).glob("*.dcm"))
+
+
+def _xray(mv, uid="X1", **kw):
+    write_series(mv, study_uid="ST1", series_uid=uid, study_date="20240101", study_desc="Chest",
+                 series_desc="PA", volume=phantom()[20][None], spacing=(1.0, 0.5, 0.7),
+                 modality="CR", **kw)
+
+
+def test_rescale_applied_matches_viewer(mv):
+    _write(mv, vol=phantom() * 3 - 50)
+    arr = sitk.GetArrayFromImage(load_volume("S1"))
+    entries = imaging.get_index("S1").entries
+    for k in (0, 17, 39):
+        path = _series_path("S1")[k]  # file k sits at z = 4k
+        vi = [i for i, (p, _) in enumerate(entries) if p == path][0]
+        assert np.allclose(arr[k], imaging.get_image("S1", vi)[0], atol=1e-3)
+
+
+def test_multiframe_rejected(mv):
+    _write(mv)
+    for f in _series_path("S1")[:1]:
+        ds = pydicom.dcmread(str(f))
+        ds.NumberOfFrames = 2
+        ds.PixelData = ds.PixelData * 2
+        ds.save_as(str(f))
+    imaging._index_cache.clear()
+    with pytest.raises(GeometryError, match="multi-frame"):
+        load_volume("S1")
+
+
+def test_duplicate_positions_raise(mv):
+    _write(mv)
+    f = _series_path("S1")[5]
+    ds = pydicom.dcmread(str(f))
+    ds.ImagePositionPatient = [0, 0, 24]  # same as slice 6
+    ds.save_as(str(f))
+    imaging._index_cache.clear()
+    with pytest.raises(GeometryError, match="T1 test"):
+        load_volume("S1")
+
+
+def test_missing_orientation_raises(mv):
+    _write(mv, extra={"ImageOrientationPatient": None})
+    with pytest.raises(GeometryError, match="T1 test"):
+        load_volume("S1")
+
+
+def test_xray_spacing_fallbacks(mv):
+    _xray(mv, "A", extra={"PixelSpacing": None, "ImagerPixelSpacing": [0.2, 0.3]})
+    assert load_volume("A").GetSpacing() == pytest.approx((0.3, 0.2))
+    _xray(mv, "B", extra={"PixelSpacing": None})
+    assert load_volume("B").GetSpacing() == pytest.approx((1.0, 1.0))
+
+
+def test_2d_head_mask_and_n4(mv):
+    _xray(mv)
+    img = load_volume("X1")
+    m = head_mask(img)
+    assert m.GetDimension() == 2 and sitk.GetArrayFromImage(m).any()
+    out = n4(img, m)
+    assert out.GetSize() == img.GetSize()
+
+
+def test_monochrome1_xray_is_not_inverted(mv):
+    _xray(mv, "M2")
+    _xray(mv, "M1", extra={"PhotometricInterpretation": "MONOCHROME1"})
+    a = sitk.GetArrayFromImage(load_volume("M2"))
+    b = sitk.GetArrayFromImage(load_volume("M1"))
+    # same stored pixels, MONOCHROME1 label -> must come out inverted (bright = dense restored)
+    assert np.corrcoef(a.ravel(), b.ravel())[0, 1] < -0.99
+
+
+def test_empty_and_constant_guards():
+    with pytest.raises(GeometryError, match="no head"):
+        head_mask(_img(np.full((8, 16, 16), 5.0)))
+    ref = phantom()
+    with pytest.raises(ValueError, match="empty mask"):
+        match_intensity(ref, np.zeros(ref.shape, bool), ref, ref > 0)
+    with pytest.raises(ValueError, match="shapes"):
+        match_intensity(ref, np.ones((2, 2), bool), ref, ref > 0)
+
+
+def test_n4_thin_volume():
+    ph = phantom(shape=(3, 48, 48))
+    img = _img(ph)
+    out = n4(img, head_mask(img))
+    assert out.GetSize() == img.GetSize()
