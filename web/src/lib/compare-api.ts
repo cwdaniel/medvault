@@ -1,0 +1,136 @@
+// Types and URL helpers for the scan-comparison API (medvault/compare/api.py, under /api).
+
+import { enc } from "@/lib/api"
+
+export type CompareKind = "adc" | "related" | "manual" | string
+export type Plane = "axial" | "coronal" | "sagittal" | "image"
+export type Mode = "side" | "overlay" | "diff"
+export type QualityState = "good" | "off" | "may_be_off" | "ok"
+
+export type Candidate = {
+  region: string
+  seq: string | null
+  kind: CompareKind
+  reference_series_uid: string
+  earlier_series_uids: string[]
+  label: string
+  existing_set_id?: number | null
+}
+
+export type MemberInfo = {
+  dims: "3d" | "2d" | "xr"
+  planes: Plane[]
+  n: Partial<Record<Plane, number>>
+  quality: number
+  ref_scanner: string
+  mov_scanner: string
+  ref_date: string
+  mov_date: string
+  seq_label: string
+}
+
+export type Member = {
+  set_id?: number
+  series_uid: string
+  status: "queued" | "preparing" | "ready" | "error"
+  message: string | null
+  auto_quality: number | null
+  user_quality: "good" | "off" | null
+  quality_state?: QualityState
+  info: MemberInfo | null
+}
+
+export type CompareSet = {
+  id: number
+  region: string
+  seq: string | null
+  kind: CompareKind
+  reference_series_uid: string
+  status: "queued" | "preparing" | "ready" | "error"
+  message: string | null
+  created_at?: number
+  members: Member[]
+}
+
+export type SliceInfo = { earlier_index: number; offset_mm: number; warn: boolean }
+export type Window = { wc: number; ww: number }
+export type AiReply = { text: string; finding_id: number }
+
+export type ReportItem = {
+  id: number
+  report_id: number
+  set_id: number
+  earlier_series_uids: string[]
+  plane: Plane
+  image_index: number
+  mode: Mode
+  alpha: number | null
+  aligned: number | boolean | null
+  normalized: number | boolean | null
+  wc: number | null
+  ww: number | null
+  ai_text: string | null
+  note: string | null
+  position: number
+}
+
+export type Report = {
+  id: number
+  title: string
+  appointment: string | null
+  created_at: number
+  updated_at: number
+  items?: ReportItem[]
+}
+
+export type NewReportItem = Omit<ReportItem, "id" | "report_id" | "position">
+
+export const setUrl = (id: number) => `/api/compare/sets/${id}`
+
+const b = (v: boolean) => (v ? "1" : "0")
+
+/** One side of a set as a PNG. For the reference side pass `earlier` (the member whose cache
+ * serves it); every parameter that changes the pixels is in the URL so a cached image is never
+ * shown for different settings. */
+export function imageUrl(setId: number, o: {
+  series: string; earlier: string; plane: Plane; i: number; aligned: boolean; normalized: boolean
+  wc?: number | null; ww?: number | null; size?: number
+}) {
+  let u = `${setUrl(setId)}/image?series=${enc(o.series)}&earlier=${enc(o.earlier)}&plane=${o.plane}&i=${o.i}`
+    + `&aligned=${b(o.aligned)}&normalized=${b(o.normalized)}`
+  if (o.wc != null && o.ww != null) u += `&wc=${o.wc.toFixed(1)}&ww=${o.ww.toFixed(1)}`
+  if (o.size) u += `&size=${o.size}`
+  return u
+}
+
+/** Signed difference map (newer − older) as a transparent RGBA PNG. */
+export const diffUrl = (setId: number, o: { earlier: string; plane: Plane; i: number }) =>
+  `${setUrl(setId)}/diff?earlier=${enc(o.earlier)}&plane=${o.plane}&i=${o.i}`
+
+export const windowUrl = (setId: number, o: { earlier: string; plane: Plane; i: number; normalized: boolean }) =>
+  `${setUrl(setId)}/window?earlier=${enc(o.earlier)}&plane=${o.plane}&i=${o.i}&normalized=${b(o.normalized)}`
+
+export const sliceUrl = (setId: number, o: { earlier: string; plane: Plane; i: number }) =>
+  `${setUrl(setId)}/slice?earlier=${enc(o.earlier)}&plane=${o.plane}&i=${o.i}`
+
+export const reportPdfUrl = (id: number) => `/api/reports/${id}/pdf`
+
+// ---- copy shared by the Compare and Report views --------------------------------------------
+
+export const DISCLAIMER =
+  "AI-assisted comparison prepared with MedVault — not a radiology report. Brightness differs between scanners; differences here are not diagnoses."
+
+export const KIND_BADGE: Record<string, string> = {
+  related: "related technique, not identical",
+  manual: "paired by you — not checked to be the same sequence",
+  adc: "Quantitative map (ADC) — not brightness-matched",
+}
+
+export const QUALITY: Record<QualityState, { text: string; tone: "ok" | "flag" }> = {
+  ok: { text: "Alignment looks good", tone: "ok" },
+  may_be_off: { text: "Alignment may be off", tone: "flag" },
+  off: { text: "You marked: alignment looks off", tone: "flag" },
+  good: { text: "You marked: alignment looks good", tone: "ok" },
+}
+
+export const PLANE_LABEL: Record<Plane, string> = { axial: "Axial", coronal: "Coronal", sagittal: "Sagittal", image: "Image" }

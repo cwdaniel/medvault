@@ -7,12 +7,13 @@
 
 import * as React from "react"
 import { useDefaultLayout } from "react-resizable-panels"
-import { PrinterIcon, SparklesIcon, Trash2Icon, PencilIcon } from "lucide-react"
+import { Columns2Icon, PrinterIcon, SparklesIcon, Trash2Icon, PencilIcon } from "lucide-react"
 import { toast } from "sonner"
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable"
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
 import { api, enc, fmtDate, post } from "@/lib/api"
+import type { Candidate } from "@/lib/compare-api"
 import { cn } from "@/lib/utils"
 import { useMV } from "./store"
 import { Viewer } from "./viewer"
@@ -26,8 +27,21 @@ function useLayout(id: string) {
 }
 
 function StudyHeader() {
-  const { study, setDialog, closeStudy, reloadStudies } = useMV()
+  const { study, series, setDialog, closeStudy, reloadStudies, openCompare } = useMV()
+  // pairs of same-type scans across dates; the button shows when one includes a series of this study
+  const [cands, setCands] = React.useState<{ study: string; list: Candidate[] } | null>(null)
+  const studyUid = study?.study_uid
+  React.useEffect(() => {
+    if (!studyUid) return
+    let alive = true
+    api<Candidate[]>("/api/compare/candidates").then((c) => alive && setCands({ study: studyUid, list: c })).catch(() => {})
+    return () => { alive = false }
+  }, [studyUid])
   if (!study) return null
+  const mine = new Set(study.series.map((s) => s.series_uid))
+  const uidsOf = (c: Candidate) => [c.reference_series_uid, ...c.earlier_series_uids]
+  const matches = cands?.study === study.study_uid ? cands.list.filter((c) => uidsOf(c).some((u) => mine.has(u))) : []
+  const match = matches.find((c) => series && uidsOf(c).includes(series.series_uid)) ?? matches[0]
   const analyze = async () => {
     try { await post("/api/analyze", { study_uid: study.study_uid }); toast.success("AI queued — results fill in as each series finishes") }
     catch (e) { toast.error((e as Error).message) }
@@ -55,6 +69,12 @@ function StudyHeader() {
         </div>
       </div>
       <div className="flex items-center gap-2">
+        {match && (
+          <Button variant="outline" onClick={() => openCompare(match.existing_set_id ?? undefined)}
+            title={`Line this study up with the same scans from other dates (${match.label})`}>
+            <Columns2Icon /> Compare with other dates
+          </Button>
+        )}
         <Button onClick={analyze} className="bg-info text-black hover:bg-info/85"><SparklesIcon /> Run AI on this study</Button>
         {study.summary && <Button variant="outline" onClick={() => window.print()}><PrinterIcon /> Print summary</Button>}
         <Button variant="ghost" size="icon" title="Remove this study from MedVault" onClick={remove}><Trash2Icon /></Button>

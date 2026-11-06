@@ -10,7 +10,9 @@ import {
   type Finding, type Job, type SegResult, type SeriesDetail, type Status, type Study, type StudySummary,
 } from "@/lib/api"
 
-export type View = { kind: "empty" } | { kind: "study" } | { kind: "chat" }
+export type View =
+  | { kind: "empty" } | { kind: "study" } | { kind: "chat" }
+  | { kind: "compare"; setId?: number } | { kind: "report"; reportId?: number }
 export type Dialogs = "profile" | "details" | "import" | null
 export type Tab = "notes" | "organs" | "ask" | "info"
 
@@ -40,6 +42,10 @@ type MV = {
   openStudy: (uid: string, keepSeries?: boolean) => Promise<void>
   openSeries: (uid: string, keepIdx?: boolean) => Promise<void>
   openChat: () => void
+  openCompare: (setId?: number) => void
+  openReport: (reportId?: number) => void
+  /** bumps whenever a comparison job changes, so the Compare view can refresh its set */
+  compareTick: number
   reloadSeries: () => Promise<void>
   reloadStudies: () => Promise<void>
   closeStudy: () => void
@@ -73,6 +79,7 @@ export function MVProvider({ children }: { children: React.ReactNode }) {
   const [focusFid, setFocusFid] = React.useState<string | null>(null)
   const [tab, setTab] = React.useState<Tab>("notes")
   const [dialog, setDialog] = React.useState<Dialogs>(null)
+  const [compareTick, setCompareTick] = React.useState(0)
 
   // refs so polling callbacks see current values without re-subscribing
   const seriesRef = React.useRef(series)
@@ -126,6 +133,8 @@ export function MVProvider({ children }: { children: React.ReactNode }) {
   }, [])
 
   const openChat = React.useCallback(() => { setView({ kind: "chat" }) }, [])
+  const openCompare = React.useCallback((setId?: number) => { setView({ kind: "compare", setId }) }, [])
+  const openReport = React.useCallback((reportId?: number) => { setView({ kind: "report", reportId }) }, [])
   const closeStudy = React.useCallback(() => { setStudy(null); setSeries(null); setView({ kind: "empty" }) }, [])
 
   // ---- polling ----------------------------------------------------------------
@@ -143,6 +152,7 @@ export function MVProvider({ children }: { children: React.ReactNode }) {
       const finished = before && js.some((j) => j.status === "done" && !before.includes(`[${j.id},"done"`))
       lastSig.current = sig
       setJobs(js)
+      if (js.some((j) => j.kind === "compare")) setCompareTick((t) => t + 1)
       reloadStudies()
       if (finished && studyRef.current) openStudy(studyRef.current.study_uid, true)
       else if (studyRef.current && js.some((j) => j.status === "running")) reloadSeries()
@@ -152,14 +162,23 @@ export function MVProvider({ children }: { children: React.ReactNode }) {
     return () => { alive = false; clearInterval(a); clearInterval(b) }
   }, [openStudy, reloadSeries, reloadStudies])
 
-  // an address ending in #chat opens the chat (on load, or when typed later)
+  // an address ending in #chat opens the chat (on load, or when typed later); #compare[/<set id>]
+  // opens the Compare view (the view itself reads an optional /<mode>/<plane>/<slice> tail) and
+  // #report[/<id>] the Reports view
   const started = React.useRef(false)
   React.useEffect(() => {
-    const fromHash = () => { if (window.location.hash === "#chat") { started.current = true; openChat() } }
+    const fromHash = () => {
+      const h = window.location.hash
+      const num = (s?: string) => (s && /^\d+$/.test(s) ? Number(s) : undefined)
+      const [head, id] = h.slice(1).split("/")
+      if (h === "#chat") { started.current = true; openChat() }
+      else if (head === "compare") { started.current = true; openCompare(num(id)) }
+      else if (head === "report") { started.current = true; openReport(num(id)) }
+    }
     window.addEventListener("hashchange", fromHash)
     queueMicrotask(fromHash)
     return () => window.removeEventListener("hashchange", fromHash)
-  }, [openChat])
+  }, [openChat, openCompare, openReport])
   // otherwise open the newest study on first load
   React.useEffect(() => {
     if (started.current || view.kind !== "empty" || !studies.length) return
@@ -170,7 +189,7 @@ export function MVProvider({ children }: { children: React.ReactNode }) {
   const value: MV = {
     status, studies, jobs, view, study, series, idx, preset, wl, overlay, marks, focusFid, tab, dialog,
     setIdx, setPreset, setWl, setOverlay, setMarks, setFocusFid, setTab, setDialog,
-    openStudy, openSeries, openChat, reloadSeries, reloadStudies, closeStudy,
+    openStudy, openSeries, openChat, openCompare, openReport, compareTick, reloadSeries, reloadStudies, closeStudy,
   }
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>
 }

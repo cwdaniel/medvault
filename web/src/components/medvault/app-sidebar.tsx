@@ -3,7 +3,7 @@
 // Left navigation, adapted from shadcn's dashboard-01 block (inset sidebar).
 
 import * as React from "react"
-import { DiscIcon, HeartPulseIcon, MessageSquareTextIcon, ScanLineIcon, LoaderIcon, CircleAlertIcon, CheckIcon } from "lucide-react"
+import { Columns2Icon, FileTextIcon, DiscIcon, HeartPulseIcon, MessageSquareTextIcon, ScanLineIcon, LoaderIcon, CircleAlertIcon, CheckIcon } from "lucide-react"
 import {
   Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupContent, SidebarGroupLabel,
   SidebarHeader, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarRail,
@@ -14,7 +14,7 @@ import { cn } from "@/lib/utils"
 import { useMV } from "./store"
 
 export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
-  const { studies, study, view, openStudy, openChat, setDialog, jobs } = useMV()
+  const { studies, study, view, openStudy, openChat, openCompare, openReport, setDialog, jobs } = useMV()
   return (
     <Sidebar collapsible="offcanvas" {...props}>
       <SidebarHeader>
@@ -35,6 +35,18 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
               <SidebarMenuItem>
                 <SidebarMenuButton isActive={view.kind === "chat"} onClick={openChat} tooltip="Ask the medical AI anything — no image needed">
                   <MessageSquareTextIcon /> <span>Ask the AI</span>
+                </SidebarMenuButton>
+              </SidebarMenuItem>
+              <SidebarMenuItem>
+                <SidebarMenuButton isActive={view.kind === "compare"} onClick={() => openCompare()}
+                  tooltip="Line up scans of the same type from different dates">
+                  <Columns2Icon /> <span>Compare over time</span>
+                </SidebarMenuButton>
+              </SidebarMenuItem>
+              <SidebarMenuItem>
+                <SidebarMenuButton isActive={view.kind === "report"} onClick={() => openReport()}
+                  tooltip="Comparison slices collected for your doctor">
+                  <FileTextIcon /> <span>Reports</span>
                 </SidebarMenuButton>
               </SidebarMenuItem>
               <SidebarMenuItem>
@@ -95,7 +107,7 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
                 {j.status === "running" || j.status === "queued" ? <LoaderIcon className="size-3 animate-spin text-info" />
                   : j.status === "error" ? <CircleAlertIcon className="size-3 text-destructive" />
                   : <CheckIcon className="size-3 text-ok" />}
-                <span className="truncate font-medium">{j.kind === "import" ? "Import" : "AI"}: {j.target}</span>
+                <span className="truncate font-medium">{j.kind === "import" ? "Import" : j.kind === "compare" ? "Compare" : "AI"}: {j.target}</span>
               </div>
               <div className={cn("mt-0.5 line-clamp-2 break-words text-muted-foreground", j.status === "error" && "text-destructive")} title={j.message}>
                 {j.message}
