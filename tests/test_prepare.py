@@ -177,7 +177,7 @@ def test_adc_units_unified_to_um2_per_s(mv):
     k = 12
     w_ref = render.pane_window(sid, "UR", "axial", k, True, True, earlier_uid="UE")
     w_old = render.pane_window(sid, "UE", "axial", k, True, True)
-    assert w_ref == w_old == (1750.0, 1500.0)
+    assert w_ref == w_old == (1000.0, 2000.0)
     import io
     from PIL import Image
     mask = np.load(d / "ref_mask.npy")[k] > 0

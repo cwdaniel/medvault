@@ -176,8 +176,8 @@ def _fake_adc(mv, scale, delta_mm2s, tag="A"):
 def test_adc_window_is_fixed(mv):
     sid, ue, _ = _fake_adc(mv, 1.0e6, 0.0)
     for normalized in (True, False):
-        assert render.shared_window(sid, ue, "axial", 3, normalized) == (1750.0, 1500.0)
-        assert render.pane_window(sid, ue, "axial", 3, True, normalized) == (1750.0, 1500.0)
+        assert render.shared_window(sid, ue, "axial", 3, normalized) == (1000.0, 2000.0)
+        assert render.pane_window(sid, ue, "axial", 3, True, normalized) == (1000.0, 2000.0)
 
 
 def test_adc_cache_from_before_unit_fix_is_refused(mv):

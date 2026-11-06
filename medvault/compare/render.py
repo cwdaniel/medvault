@@ -176,12 +176,12 @@ def side_array(set_id, series_uid, plane, index, aligned=True, normalized=True, 
 
 # ---- windows and PNGs --------------------------------------------------------------------------
 
-ADC_WINDOW = (1000.0, 2500.0)  # x10^-6 mm2/s, the unit prepare stores every ADC map in
+ADC_WINDOW = (0.0, 2000.0)  # x10^-6 mm2/s (prepare stores all ADC in this unit); standard brain range
 
 
 def shared_window(set_id, earlier_uid, plane, index, normalized) -> tuple:
     """(center, width) shared by both sides: 0.5-99.5 percentile of the reference slice inside its
-    mask. ADC: the fixed 1000..2500 x10^-6 mm2/s (1.0-2.5 x10^-3 mm2/s)."""
+    mask. ADC: the fixed 0..2000 x10^-6 mm2/s (0-2.0 x10^-3 mm2/s)."""
     s = _set(set_id)
     m = _member(s, earlier_uid)
     d, i = _resolve(set_id, m, plane, index)
