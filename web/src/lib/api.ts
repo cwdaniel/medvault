@@ -50,6 +50,12 @@ export type SegResult = {
   flags: { structure: string; ratio: number; left_ml: number; right_ml: number; slice: number | null; note: string }[]
   not_found: string[]
   overlay: boolean
+  /** "MR" for TotalSegmentator total_mr results (no 2D overlay); "CT" (or absent on older results) */
+  modality?: "CT" | "MR"
+  /** unit of mean_hu: "HU" on CT, "signal" (arbitrary MR signal units) on MR */
+  intensity_unit?: "HU" | "signal"
+  /** MR: structures found (in the 3D labels) but cut off by the scan edge, so not measured */
+  at_edge?: string[]
 }
 
 export type Finding = {
@@ -69,8 +75,12 @@ export type SeriesDetail = SeriesRow & {
   default_preset: string
   /** a volume NIfTI can be built for the 3D view (CT/MR stacks; never X-rays or cine) */
   has_3d: boolean
-  /** TotalSegmentator organ labels exist on the same grid as the CT volume */
+  /** TotalSegmentator labels exist on the same grid as the served volume (CT, or a mapped MR) */
   has_labels: boolean
+  /** an MR stack without labels that POST /api/series/{uid}/segment can map */
+  can_segment: boolean
+  /** job id of a queued/running structure-mapping job for this series, else null */
+  segment_job: number | null
 }
 
 export type Job = {

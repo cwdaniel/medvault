@@ -65,7 +65,7 @@ function Notes({ s }: { s: SeriesDetail }) {
 function Organs({ s }: { s: SeriesDetail }) {
   const { setIdx, idx, setFocusFid, status } = useMV()
   const r = segResult(s)
-  if (s.modality !== "CT") return <p className="text-sm text-muted-foreground">Organ mapping (TotalSegmentator) only works on CT scans. This series is {s.modality}.</p>
+  if (s.modality !== "CT" && !r) return <p className="text-sm text-muted-foreground">Organ mapping (TotalSegmentator) runs on CT scans{s.modality === "MR" ? " and on one MRI series per study (other MRI series: map structures from the 3D view)" : ""}. This series is {s.modality}.</p>
   if (!r) return <p className="text-sm text-muted-foreground">No organ map yet. {status?.totalseg ? "Run AI on this study." : "TotalSegmentator is not installed — see README step 4."}</p>
   if (r.error) return <Alert variant="destructive"><AlertDescription>{r.error}</AlertDescription></Alert>
   return (
@@ -81,7 +81,7 @@ function Organs({ s }: { s: SeriesDetail }) {
       )}
       <p className="text-xs text-muted-foreground">{r.structures.length} structures mapped. Click a row to jump to where it&apos;s largest{r.overlay ? "; turn on Organ overlay to see the map" : ""}.</p>
       <table className="w-full text-[12.5px]">
-        <thead><tr className="text-left text-muted-foreground"><th className="py-1 font-medium">Structure</th><th className="font-medium">Volume (mL)</th><th className="font-medium">Mean HU</th></tr></thead>
+        <thead><tr className="text-left text-muted-foreground"><th className="py-1 font-medium">Structure</th><th className="font-medium">Volume (mL)</th><th className="font-medium">{r.intensity_unit === "signal" ? "Mean signal" : "Mean HU"}</th></tr></thead>
         <tbody>
           {r.structures.map((x) => (
             <tr key={x.name} className="cursor-pointer border-t hover:bg-muted/40" onClick={() => x.slice != null && setIdx(x.slice)}>
