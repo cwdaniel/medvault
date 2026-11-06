@@ -177,9 +177,9 @@ def _heading(item, s):
     return " · ".join(parts)
 
 
-def _text_parts(item):
+def _text_parts(item, with_ai=True):
     out = []
-    if item.get("ai_text"):
+    if with_ai and item.get("ai_text"):
         out.append(_p("AI-assisted description (not a diagnosis)", SMALL))
         out.append(_p(item["ai_text"]))
     if item.get("note"):
@@ -194,11 +194,13 @@ def _item_flowables(item):
     try:
         if not s:
             raise ValueError("set missing")
-        body = _render_item(item, s)
+        visual = _render_item(item, s)
+        text = _text_parts(item)
     except Exception as e:  # missing/unready member, bad plane, damaged cache ...
         log.warning("report item %s unavailable: %s", item.get("id"), e)
-        body = [_p(UNAVAILABLE)] + _text_parts(item)
-    return [KeepTogether([head, body[0]])] + body[1:]
+        visual = [_p(UNAVAILABLE)]
+        text = _text_parts(item, with_ai=False)  # the AI text describes images not shown
+    return [KeepTogether([head] + visual)] + text
 
 
 def _render_item(item, s):
@@ -228,7 +230,9 @@ def _render_item(item, s):
             warns.append("Alignment may be off for this pair.")
         si = render.slice_info(sid, u, plane, idx)
         if si.get("warn"):
-            warns.append(f"The older slice is {abs(float(si['offset_mm'])):.1f} mm "
+            who = fmt_date(info.get("mov_date"))
+            pre = f"{who}: " if len(earlier) > 1 and who else ""
+            warns.append(f"{pre}The older slice is {abs(float(si['offset_mm'])):.1f} mm "
                          "from this position.")
     rinfo = members[first].get("info") or {}
     ref_png = render.side_png(sid, ref, plane, idx, aligned, normalized, wc, ww, MAX_PX,
@@ -257,7 +261,7 @@ def _render_item(item, s):
 
     for w in dict.fromkeys(warns):
         out.append(_p(w, WARN))
-    return out + _text_parts(item)
+    return out
 
 
 # ---- cover -------------------------------------------------------------------------------------

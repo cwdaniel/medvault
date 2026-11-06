@@ -80,7 +80,7 @@ def test_diff_zero_for_identical(pair3d):
     mask = np.load(d / "ref_mask.npy")[20] > 0
     assert mask.any() and img.shape[2] == 4
     assert (img[..., :3][mask] >= 247).all()
-    assert (img[..., 3][mask] == 255).all() and (img[..., 3][~mask] == 0).all()
+    assert (img[..., 3][mask] == 0).all() and (img[..., 3][~mask] == 0).all()
 
 
 def test_slice_info_2d(stack2d):
@@ -149,6 +149,7 @@ def test_adc_diff_scale_and_clip(mv, scale):
     assert (img[..., 0][m] == 255).all()
     assert (np.abs(img[..., 1][m].astype(int) - 156) <= 1).all()
     assert (img[..., 3][~m] == 0).all()
+    assert (np.abs(img[..., 3][m].astype(int) - 108) <= 1).all()
     # +2e-3 clips at t = +1.0 -> g = 56 ; -2e-3 -> blue side, red channel 56
     sid2, ue2, _ = _fake_adc(mv, scale, 2.0e-3, "B")
     hi = np.array(_dec(render.diff_png(sid2, ue2, "axial", 3)))[..., :3][m]

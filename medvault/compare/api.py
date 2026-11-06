@@ -334,7 +334,11 @@ def report_pdf_download(rid: int):
     r, bad = _report_or_404(rid)
     if bad:
         return bad
-    data = report_pdf.build_pdf(rid)
+    try:
+        data = report_pdf.build_pdf(rid)
+    except Exception:
+        log.exception("PDF build failed for report %s", rid)
+        return _err("Could not build the PDF", 500)
     name = (f"MedVault comparison - {report_pdf.safe_filename(r['title'])} - "
             f"{time.strftime('%Y-%m-%d')}.pdf")
     return Response(data, media_type="application/pdf", headers={

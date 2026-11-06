@@ -268,7 +268,9 @@ def diff_png(set_id, earlier_uid, plane, index) -> bytes:
         t = np.clip(diff / _adc_scale(sel) * 1e3, -1.0, 1.0)
     else:
         t = np.clip(diff / _sigma(d, m), -3, 3) / 3
-    rgba = np.dstack([_diverging(t), np.where(mask, 255, 0).astype(np.uint8)])
+    # unchanged tissue is transparent so the greyscale anatomy shows through when composited
+    alpha = np.where(mask, np.rint(255 * 0.85 * np.minimum(1.0, np.abs(t))), 0).astype(np.uint8)
+    rgba = np.dstack([_diverging(t), alpha])
     return _png(Image.fromarray(rgba, "RGBA"))
 
 

@@ -104,3 +104,13 @@ def test_report_endpoints(ready):
     assert c.delete(f"/api/reports/{rid}/items/{iid}").status_code == 200
     assert c.delete(f"/api/reports/{rid}").status_code == 200
     assert c.get(f"/api/reports/{rid}").status_code == 404
+
+
+def test_alignment_warning_and_unavailable_hides_ai(ready):
+    store.update_member(ready, "UE", user_quality="off")
+    rid = store.create_report("Warn")
+    _item(rid, ready, ai_text="SECRET AI WORDS", note="keep me")
+    assert "Alignment may be off for this pair." in _flat(report_pdf.build_pdf(rid))
+    store.delete_set(ready)
+    t = _flat(report_pdf.build_pdf(rid))
+    assert "SECRET AI WORDS" not in t and "My note: keep me" in t
