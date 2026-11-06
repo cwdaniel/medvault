@@ -38,12 +38,14 @@ def _member(s, uid=None):
     if uid is not None:
         for m in ms:
             if m["series_uid"] == uid:
+                if m["status"] != "ready":
+                    raise ValueError("series not prepared for comparison")
                 return m
         raise ValueError("series is not part of this comparison")
     for m in ms:
         if m["status"] == "ready":
             return m
-    raise ValueError("no prepared member in this comparison")
+    raise ValueError("series not prepared for comparison")
 
 
 def _member_for(s, series_uid, earlier_uid):
@@ -123,7 +125,7 @@ def _stack_ctx(d, with_match):
 
 def _ref_slice(d, m, plane, i, normalized):
     if _info(m).get("dims") == "2d":
-        return np.asarray(_load(d, "ref_n4.npy")[i], np.float32)
+        return np.asarray(_load(d, "ref_n4.npy")[i]).astype(np.float32)
     vol = _load(d, "ref_norm.npy" if normalized else "ref_raw.npy")
     return _orient(vol, plane, i).astype(np.float32)
 
@@ -193,6 +195,21 @@ def shared_window(set_id, earlier_uid, plane, index, normalized) -> tuple:
     return float((lo + hi) / 2), float(max(hi - lo, 1e-6))
 
 
+@functools.lru_cache(maxsize=16)
+def _sigma_cached(path, stamp, dims):
+    d = Path(path)
+    vol = _load(d, "ref_n4.npy" if dims == "2d" else "ref_norm.npy")
+    mask = _load(d, "ref_mask.npy") > 0
+    sel = np.asarray(vol)[mask] if mask.any() else np.asarray(vol).ravel()
+    sigma = float(np.std(sel))
+    return sigma if sigma > 1e-6 else 1.0
+
+
+def _sigma(d, m):
+    """Std of the reference over its whole head mask (volume-wide, constant while scrolling)."""
+    return _sigma_cached(str(d), (d / "ref_mask.npy").stat().st_mtime_ns, _info(m).get("dims"))
+
+
 def _gray(arr, wc, ww):
     return imaging._window(arr, _META, "auto", wc, ww)
 
@@ -250,8 +267,7 @@ def diff_png(set_id, earlier_uid, plane, index) -> bytes:
     if s["kind"] == "adc":
         t = np.clip(diff / _adc_scale(sel) * 1e3, -1.0, 1.0)
     else:
-        sigma = float(np.std(sel))
-        t = np.clip(diff / (sigma if sigma > 1e-6 else 1.0), -3, 3) / 3
+        t = np.clip(diff / _sigma(d, m), -3, 3) / 3
     rgba = np.dstack([_diverging(t), np.where(mask, 255, 0).astype(np.uint8)])
     return _png(Image.fromarray(rgba, "RGBA"))
 
