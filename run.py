@@ -6,9 +6,20 @@ import webbrowser
 
 import uvicorn
 
-from medvault import app as appmod, cdwatch, config, db, importer, jobs
+from medvault import app as appmod, cdwatch, config, db, importer, jobs, volume3d
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s: %(message)s")
+
+
+def _backfill_3d():
+    """Label maps for CT analysed before the 3D view existed (runs once, in the background)."""
+    try:
+        r = volume3d.backfill()
+        if r["built"] or r["needs_reanalysis"]:
+            logging.info("3D labels: built %d, %d CT series need re-analysis for labels",
+                         len(r["built"]), len(r["needs_reanalysis"]))
+    except Exception:
+        logging.exception("3D label backfill failed")
 
 
 def main():
@@ -17,6 +28,7 @@ def main():
         importer.backfill_demographics()
     except Exception:
         logging.exception("couldn't read age/sex from existing studies")
+    threading.Thread(target=_backfill_3d, daemon=True, name="3d-backfill").start()
     jobs.start()
     if config.WATCH_DRIVES:
         w = cdwatch.DriveWatcher(on_new_media=lambda root, label: jobs.enqueue_import(root, label))

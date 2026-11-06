@@ -7,7 +7,7 @@ from pathlib import Path
 from fastapi import Body, FastAPI, HTTPException
 from fastapi.responses import FileResponse, JSONResponse, Response
 
-from . import analysis, config, db, imaging, jobs, ollama_client
+from . import analysis, config, db, imaging, jobs, ollama_client, volume3d, volume3d_api
 from .compare import api as compare_api, store as compare_store
 
 log = logging.getLogger("medvault.app")
@@ -162,6 +162,11 @@ def series(uid: str):
     except Exception as e:
         s["info"] = {"count": 0, "error": str(e)}
     s["default_preset"] = imaging.default_preset(s)
+    try:
+        s.update(volume3d.flags(s))  # header-only; the volume itself is built on first request
+    except Exception:
+        log.exception("3D availability check failed for %s", uid)
+        s.update({"has_3d": False, "has_labels": False})
     fs = db.rows("SELECT * FROM findings WHERE series_uid=? ORDER BY kind, image_index, created_at", (uid,))
     for f in fs:
         if f["kind"] in ("vision", "question"):
@@ -266,6 +271,7 @@ def job_list(limit: int = 15):
 
 
 app.include_router(compare_api.router)  # before the static mount, which catches everything
+app.include_router(volume3d_api.router)
 
 # Static files of the built dashboard (JS/CSS under /_next, favicon...). Mounted last so the
 # API routes above always win.

@@ -303,6 +303,11 @@ def totalseg_series(series_uid, progress=None):
     result["overlay"] = bool(overlay.get("ok"))
     db.clear_findings(series_uid, ["totalseg"])
     db.add_finding(series["study_uid"], series_uid, "totalseg", result)
+    try:  # merged label map for the 3D view; never let it break the organ results above
+        from . import volume3d
+        volume3d.build_labels(series_uid)
+    except Exception:
+        log.exception("couldn't build 3D labels for %s", series_uid)
 
 
 def summarize_stats(stats, slices):
