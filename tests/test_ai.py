@@ -89,3 +89,31 @@ def test_ai_endpoint_stores_finding(mv, client, monkeypatch):
     assert r.status_code == 200 and r.json()["text"] == "Looks similar."
     assert _n_findings() == 1
     assert client.post("/api/compare/sets/999/ai", json={"earlier": "UE"}).status_code == 404
+
+
+def test_prompt_labels_each_image_with_its_own_series(mv, monkeypatch):
+    for tag, date, desc in (("R", "20260130", "SWI_TRA"), ("E", "20240206", "AX GRE")):
+        write_series(mv, study_uid=f"S{tag}", series_uid=f"U{tag}", study_date=date,
+                     study_desc="MRI BRAIN", series_desc=desc,
+                     volume=phantom(shape=(20, 40, 40), spacing=(4, 1.5, 1.5)),
+                     spacing=(4, 1.5, 1.5))
+    sid = store.create_set("brain", "UR", ["UE"], "related", "SWI_TRA")
+    prepare.prepare_set(sid)
+    got = _capture(monkeypatch)
+    ai.compare_slice(sid, "UE", "axial", 10)
+    line = next(ln for ln in got["prompt"].splitlines() if ln.startswith("Image 1:"))
+    first, second = line.split("Image 2:")
+    assert "AX GRE" in first and "SWI_TRA" not in first
+    assert "SWI_TRA" in second and "AX GRE" not in second
+    # an older cache without mov_label still names image 1 by its own series
+    info = dict(store.get_set(sid)["members"][0]["info"])
+    info.pop("mov_label")
+    store.update_member(sid, "UE", info=info)
+    ai.compare_slice(sid, "UE", "axial", 10)
+    line = next(ln for ln in got["prompt"].splitlines() if ln.startswith("Image 1:"))
+    assert "AX GRE" in line.split("Image 2:")[0]
+
+
+def test_adc_prompt_does_not_claim_brightness_matching():
+    p = ai.build_prompt("adc", {"seq_label": "dADC", "mov_label": "AX DIFFUSION_ADC"}, "")
+    assert "brightness-matched" not in p.splitlines()[0]

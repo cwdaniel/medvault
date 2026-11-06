@@ -1,7 +1,10 @@
 """ReportLab PDF of a saved comparison report (US Letter, greyscale-friendly).
 
-All user text goes through `_p`, which XML-escapes it for Paragraph markup. A comparison that is
-missing or can't be rendered prints its heading plus "This comparison is no longer available."."""
+All user text goes through `_p`, which XML-escapes it for Paragraph markup (AI text goes through
+`_ai_p`: escaped first, then **bold** becomes <b>). A comparison that is missing or can't be
+rendered prints its heading plus why: no longer available / still being prepared / couldn't be
+prepared. Every image is captioned with its own date, series description and scanner, and every
+item says what kind of pairing it is (when not identical) and how the images were processed."""
 import io
 import logging
 import re
@@ -24,9 +27,17 @@ log = logging.getLogger(__name__)
 
 FOOTER = "Prepared by the patient with MedVault (AI-assisted, not a medical report)"
 CAVEAT = ("These scans were made on different machines. MRI brightness depends on the scanner, "
-          "so images were aligned and brightness-matched before comparison. Differences in "
-          "overall brightness are expected and are not, by themselves, a change.")
+          "so unless noted otherwise images were aligned and brightness-matched before "
+          "comparison. Differences in overall brightness are expected and are not, by themselves, "
+          "a change.")
 UNAVAILABLE = "This comparison is no longer available."
+NOT_READY = "This comparison is still being prepared."
+FAILED = "This comparison couldn't be prepared."
+KIND_LINE = {
+    "related": "Related technique, not identical — compare structures, not brightness",
+    "manual": "Paired by the patient — not checked to be the same sequence",
+    "adc": "Quantitative ADC map — values shown as measured, not brightness-matched",
+}
 MARGIN = 0.6 * inch
 WIDTH = letter[0] - 2 * MARGIN
 GAP = 0.12 * inch
@@ -42,11 +53,28 @@ H1 = ParagraphStyle("h1", parent=_ss["Title"], fontSize=20, leading=24, alignmen
 H2 = ParagraphStyle("h2", parent=_ss["Heading2"], fontSize=12, spaceBefore=12, spaceAfter=4,
                     keepWithNext=1)
 WARN = ParagraphStyle("warn", parent=BODY, fontName="Helvetica-Bold")
+KIND = ParagraphStyle("kind", parent=BODY, fontName="Helvetica-Bold", spaceAfter=3)
 
 
 def _p(text, style=BODY):
     """Paragraph from untrusted text (escaped; newlines kept)."""
     return Paragraph(escape(str(text or "")).replace("\n", "<br/>"), style)
+
+
+_BOLD = re.compile(r"\*\*(?=\S)(.+?)(?<=\S)\*\*", re.S)
+
+
+def ai_markup(text):
+    """AI text as Paragraph markup: escaped first, then **x** -> <b>x</b>, newlines kept."""
+    return _BOLD.sub(r"<b>\1</b>", escape(str(text or ""))).replace("\n", "<br/>")
+
+
+def _ai_p(text, style=BODY):
+    return Paragraph(ai_markup(text), style)
+
+
+class _Unavailable(Exception):
+    """The item can't be drawn; str(e) is what the PDF says instead."""
 
 
 def fmt_date(d):
@@ -113,11 +141,12 @@ def _flow_image(png, max_w, max_h=MAX_IMG_H):
     return Image(io.BytesIO(png), width=w * k, height=h * k)
 
 
-def _composite_diff(base_png, diff_png):
-    """The diff map (RGBA, transparent outside the head) laid over the newer greyscale image."""
+def _composite_diff(base_png, diff_png, letters=None):
+    """The diff map (RGBA, transparent outside the head) laid over the newer greyscale image (drawn
+    without letters), then the orientation letters on top so the colour never hides them."""
     base = PILImage.open(io.BytesIO(base_png)).convert("RGBA")
     d = PILImage.open(io.BytesIO(diff_png)).convert("RGBA").resize(base.size)
-    out = PILImage.alpha_composite(base, d).convert("RGB")
+    out = render.draw_markers(PILImage.alpha_composite(base, d).convert("RGB"), letters)
     buf = io.BytesIO()
     out.save(buf, "PNG")
     return buf.getvalue()
@@ -181,7 +210,7 @@ def _text_parts(item, with_ai=True):
     out = []
     if with_ai and item.get("ai_text"):
         out.append(_p("AI-assisted description (not a diagnosis)", SMALL))
-        out.append(_p(item["ai_text"]))
+        out.append(_ai_p(item["ai_text"]))
     if item.get("note"):
         out.append(_p("My note: " + str(item["note"])))
     return out
@@ -190,17 +219,33 @@ def _text_parts(item, with_ai=True):
 def _item_flowables(item):
     set_id = item.get("set_id")
     s = store.get_set(set_id) if set_id is not None else None
-    head = Paragraph(escape(_heading(item, s)), H2)
+    head = [Paragraph(escape(_heading(item, s)), H2)]
+    if s and KIND_LINE.get(s.get("kind")):
+        head.append(_p(KIND_LINE[s["kind"]], KIND))
     try:
         if not s:
-            raise ValueError("set missing")
+            raise _Unavailable(UNAVAILABLE)
         visual = _render_item(item, s)
         text = _text_parts(item)
     except Exception as e:  # missing/unready member, bad plane, damaged cache ...
         log.warning("report item %s unavailable: %s", item.get("id"), e)
-        visual = [_p(UNAVAILABLE)]
+        visual = [_p(str(e) if isinstance(e, _Unavailable) else UNAVAILABLE)]
         text = _text_parts(item, with_ai=False)  # the AI text describes images not shown
-    return [KeepTogether([head] + visual)] + text
+    return [KeepTogether(head + visual)] + text
+
+
+def _processing(kind, aligned, normalized):
+    parts = ["Aligned" if aligned else "Not aligned (as acquired, centred)"]
+    if kind == "adc":
+        parts.append("ADC values shown as measured")
+    else:
+        parts.append("Brightness-matched" if normalized else "Brightness not matched (raw)")
+    return "Processing: " + " · ".join(parts)
+
+
+def _caption(date, desc, scanner, tag):
+    return f"{fmt_date(date) or 'date unknown'} · {desc or 'series unknown'} · " \
+           f"{scanner or 'scanner unknown'} ({tag})"
 
 
 def _render_item(item, s):
@@ -213,53 +258,64 @@ def _render_item(item, s):
     if not earlier:
         raise ValueError("no earlier series")
     members = {m["series_uid"]: m for m in s["members"]}
-    for u in earlier:
-        if u not in members or members[u]["status"] != "ready":
-            raise ValueError("member not ready")
+    if any(u not in members for u in earlier):
+        raise _Unavailable(UNAVAILABLE)
+    if any(members[u]["status"] in store.BUSY for u in earlier):
+        raise _Unavailable(NOT_READY)
+    if any(members[u]["status"] != "ready" or not members[u].get("info") for u in earlier):
+        raise _Unavailable(FAILED)
     ref = s["reference_series_uid"]
     first = earlier[0]
     sid = s["id"]
+    kind = s.get("kind")
+    letters = render.orientation_letters(sid, plane, first)
 
-    cells, warns = [], []
+    cells, warns, offsets = [], [], []
     for u in earlier:
         info = members[u].get("info") or {}
         png = render.side_png(sid, u, plane, idx, aligned, normalized, wc, ww, MAX_PX)
-        cells.append((png, f"{fmt_date(info.get('mov_date'))} · "
-                           f"{info.get('mov_scanner') or 'scanner unknown'} (older)"))
+        cells.append((png, _caption(info.get("mov_date"), info.get("mov_label"),
+                                    info.get("mov_scanner"), "older")))
         if store.quality_state(members[u]) in ("off", "may_be_off"):
             note = store.quality_note(members[u])
             warns.append("Alignment may be off for this pair." + (f" {note}" if note else ""))
-        si = render.slice_info(sid, u, plane, idx)
-        if si.get("warn"):
+        if info.get("dims") == "2d":  # 3D/X-ray: the same position by construction
+            si = render.slice_info(sid, u, plane, idx)
             who = fmt_date(info.get("mov_date"))
             pre = f"{who}: " if len(earlier) > 1 and who else ""
-            warns.append(f"{pre}The older slice is {abs(float(si['offset_mm'])):.1f} mm "
-                         "from this position.")
+            offsets.append((f"{pre}Older slice is {abs(float(si['offset_mm'])):.1f} mm from "
+                            "this position.", bool(si.get("warn"))))
     rinfo = members[first].get("info") or {}
     ref_png = render.side_png(sid, ref, plane, idx, aligned, normalized, wc, ww, MAX_PX,
                               earlier_uid=first)
-    cells.append((ref_png, f"{fmt_date(rinfo.get('ref_date'))} · "
-                           f"{rinfo.get('ref_scanner') or 'scanner unknown'} (newer)"))
-    out = _grid(cells)
+    cells.append((ref_png, _caption(rinfo.get("ref_date"), rinfo.get("seq_label"),
+                                    rinfo.get("ref_scanner"), "newer")))
+    out = [_p(_processing(kind, aligned, normalized), SMALL), Spacer(1, 3)]
+    out += _grid(cells)
 
     mode = item.get("mode") or "side"
     if mode == "overlay":
         a = float(item["alpha"] if item.get("alpha") is not None else 0.5)
-        out += _grid([(render.overlay_png(sid, u, plane, idx, a, wc, ww),
+        out += _grid([(render.overlay_png(sid, u, plane, idx, a, wc, ww, aligned, normalized,
+                                          MAX_PX),
                        f"Overlay: older ({fmt_date((members[u].get('info') or {}).get('mov_date'))})"
                        f" blended over newer, {round(a * 100)}% older") for u in earlier])
     elif mode == "diff":
         extra = []
+        how = ("aligned images, ADC values as measured" if kind == "adc"
+               else "aligned, brightness-matched images")
         for u in earlier:
-            base = ref_png if u == first else render.side_png(
-                sid, ref, plane, idx, aligned, normalized, wc, ww, MAX_PX, earlier_uid=u)
+            base = render.side_png(sid, ref, plane, idx, aligned, normalized, wc, ww, MAX_PX,
+                                   earlier_uid=u, markers=False)
             d = fmt_date((members[u].get("info") or {}).get("mov_date"))
-            extra.append((_composite_diff(base, render.diff_png(sid, u, plane, idx)),
-                          f"Difference: newer minus older ({d})"))
+            extra.append((_composite_diff(base, render.diff_png(sid, u, plane, idx), letters),
+                          f"Difference: newer minus older ({d}), always computed on the {how}"))
         out += _grid(extra)
-        out.append(_legend(s.get("kind") == "adc", WIDTH))
+        out.append(_legend(kind == "adc", WIDTH))
         out.append(Spacer(1, 4))
 
+    for text, warn in offsets:
+        out.append(_p(text, WARN if warn else SMALL))
     for w in dict.fromkeys(warns):
         out.append(_p(w, WARN))
     return out

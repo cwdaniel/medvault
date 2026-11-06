@@ -11,12 +11,14 @@ def _differ(a, b):
 
 def build_prompt(kind, info, context):
     older, newer = info.get("mov_scanner") or "unknown scanner", info.get("ref_scanner") or "unknown scanner"
-    seq = info.get("seq_label") or "unknown sequence"
+    seq_new = info.get("seq_label") or "unknown sequence"
+    seq_old = info.get("mov_label") or seq_new  # each image is named by its own series
+    matched = "aligned" if kind == "adc" else "aligned and brightness-matched"
     lines = [
         "You are comparing two MRI/X-ray images of the same patient taken on different dates, "
-        "already aligned and brightness-matched.",
-        f"Image 1: {info.get('mov_date') or 'unknown date'}, {seq}, {older}.   "
-        f"Image 2: {info.get('ref_date') or 'unknown date'}, {seq}, {newer}.",
+        f"already {matched}.",
+        f"Image 1: {info.get('mov_date') or 'unknown date'}, {seq_old}, {older}.   "
+        f"Image 2: {info.get('ref_date') or 'unknown date'}, {seq_new}, {newer}.",
     ]
     if _differ(older, newer):
         lines.append("These scanners differ, so overall brightness or contrast differences are "
@@ -48,9 +50,11 @@ def compare_slice(set_id, earlier_uid, plane, index):
     if not member:
         raise ValueError("series is not part of this comparison")
     wc, ww = render.shared_window(set_id, earlier_uid, plane, index, True)
-    older = render.side_png(set_id, earlier_uid, plane, index, True, True, wc, ww, _MAX_SIZE)
+    # no orientation letters: the model would read them as image content
+    older = render.side_png(set_id, earlier_uid, plane, index, True, True, wc, ww, _MAX_SIZE,
+                            markers=False)
     newer = render.side_png(set_id, s["reference_series_uid"], plane, index, True, True, wc, ww,
-                            _MAX_SIZE, earlier_uid=earlier_uid)
+                            _MAX_SIZE, earlier_uid=earlier_uid, markers=False)
     prompt = build_prompt(s["kind"], member.get("info") or {}, analysis.patient_context(None))
     text = analysis.clean_repeats(ollama_client.chat(
         prompt, images=[older, newer], system=analysis.SYSTEM, max_tokens=600))

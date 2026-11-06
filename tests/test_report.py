@@ -114,3 +114,76 @@ def test_alignment_warning_and_unavailable_hides_ai(ready):
     store.delete_set(ready)
     t = _flat(report_pdf.build_pdf(rid))
     assert "SECRET AI WORDS" not in t and "My note: keep me" in t
+
+
+def _stack_set(mv, ref_desc, old_desc, kind):
+    for tag, date, desc, n, sz in (("R", "20260130", ref_desc, 24, 4), ("E", "20240206", old_desc, 19, 5)):
+        write_series(mv, study_uid=f"S{tag}", series_uid=f"U{tag}", study_date=date,
+                     study_desc="MRI BRAIN", series_desc=desc,
+                     volume=phantom(shape=(n, 48, 48), spacing=(sz, 1.5, 1.5)),
+                     spacing=(sz, 1.5, 1.5))
+    sid = store.create_set("brain", "UR", ["UE"], kind, ref_desc)
+    prepare.prepare_set(sid)
+    assert store.get_set(sid)["members"][0]["status"] == "ready"
+    return sid
+
+
+def test_related_set_captions_each_series(mv):
+    sid = _stack_set(mv, "SWI_TRA", "AX GRE", "related")
+    rid = store.create_report("Related")
+    _item(rid, sid, image_index=10)
+    t = _flat(report_pdf.build_pdf(rid))
+    assert "2024-02-06 · AX GRE · Siemens Aera 1.5T (older)" in t
+    assert "2026-01-30 · SWI_TRA · Siemens Aera 1.5T (newer)" in t
+    assert "Related technique, not identical — compare structures, not brightness" in t
+    assert "Processing: Aligned · Brightness-matched" in t
+    assert "Older slice is" in t and "mm from this position" in t  # always shown for 2D stacks
+
+
+def test_manual_set_kind_line_and_raw_processing(mv):
+    sid = _stack_set(mv, "mystery one", "mystery two", "manual")
+    rid = store.create_report("Manual")
+    _item(rid, sid, image_index=10, aligned=0, normalized=0, mode="overlay")
+    t = _flat(report_pdf.build_pdf(rid))
+    assert "mystery two" in t and "mystery one" in t
+    assert "Paired by the patient — not checked to be the same sequence" in t
+    assert "Processing: Not aligned (as acquired, centred) · Brightness not matched (raw)" in t
+    assert "unless noted otherwise" in t
+
+
+def test_pdf_overlay_uses_saved_flags(ready, monkeypatch):
+    calls = []
+    real = report_pdf.render.overlay_png
+
+    def spy(*a, **k):
+        calls.append(a)
+        return real(*a, **k)
+    monkeypatch.setattr(report_pdf.render, "overlay_png", spy)
+    rid = store.create_report("Overlay raw")
+    _item(rid, ready, mode="overlay", alpha=0.3, aligned=0, normalized=0)
+    report_pdf.build_pdf(rid)
+    assert calls and calls[0][7:9] == (False, False)  # aligned, normalized
+
+
+def test_pdf_ai_bold_rendered_and_escaped():
+    assert report_pdf.ai_markup("**Same** size <b>x</b> & **new\nline**") == \
+        "<b>Same</b> size &lt;b&gt;x&lt;/b&gt; &amp; <b>new<br/>line</b>"
+    assert report_pdf.ai_markup("a ** b ** c") == "a ** b ** c"  # not bold: spaces inside
+
+
+def test_pdf_ai_bold_in_document(ready):
+    rid = store.create_report("Bold")
+    _item(rid, ready, ai_text="**Overall:** no clear change", note="**not bold** in notes")
+    t = _flat(report_pdf.build_pdf(rid))
+    assert "Overall: no clear change" in t and "**Overall" not in t
+    assert "**not bold** in notes" in t
+
+
+def test_pdf_not_ready_and_failed_wording(ready):
+    rid = store.create_report("States")
+    _item(rid, ready, ai_text="HIDDEN")
+    store.update_member(ready, "UE", status="preparing")
+    assert "This comparison is still being prepared." in _flat(report_pdf.build_pdf(rid))
+    store.update_member(ready, "UE", status="error", message="boom")
+    t = _flat(report_pdf.build_pdf(rid))
+    assert "This comparison couldn't be prepared." in t and "HIDDEN" not in t
