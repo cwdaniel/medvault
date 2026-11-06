@@ -155,13 +155,32 @@ def test_quality_flag_overrides(pair):
 
 
 def test_quality_state_unit():
-    assert store.quality_state({"user_quality": "good", "auto_quality": 0.1}) == "good"
-    assert store.quality_state({"user_quality": None, "auto_quality": 0.4}) == "may_be_off"
-    assert store.quality_state({"user_quality": None, "auto_quality": 0.9}) == "ok"
+    ok = {"quality_metric": "edge_ncc", "coverage": 0.9}
+    q = store.quality_state
+    assert q({"user_quality": "good", "auto_quality": 0.1, "info": ok}) == "good"
+    assert q({"user_quality": None, "auto_quality": 0.4, "info": ok}) == "may_be_off"
+    assert q({"user_quality": None, "auto_quality": 0.9, "info": ok}) == "ok"
+    assert q({"user_quality": None, "auto_quality": None}) == "ok"  # not prepared yet
     t = store.QUALITY_THRESHOLD
-    assert store.quality_state({"user_quality": None, "auto_quality": t - 0.01}) == "may_be_off"
-    assert store.quality_state({"user_quality": None, "auto_quality": t}) == "ok"
-    assert store.quality_state({"user_quality": None, "auto_quality": None}) == "ok"
+    assert q({"user_quality": None, "auto_quality": t - 0.01, "info": ok}) == "may_be_off"
+    assert q({"user_quality": None, "auto_quality": t, "info": ok}) == "ok"
+
+
+def test_quality_state_coverage_floor_and_old_metric():
+    q = store.quality_state
+    thin = {"quality_metric": "edge_ncc", "coverage": store.COVERAGE_FLOOR - 0.01}
+    assert q({"user_quality": None, "auto_quality": 0.95, "info": thin}) == "may_be_off"
+    assert q({"user_quality": "good", "auto_quality": 0.95, "info": thin}) == "good"
+    edge = {"quality_metric": "edge_ncc", "coverage": store.COVERAGE_FLOOR}
+    assert q({"user_quality": None, "auto_quality": 0.95, "info": edge}) == "ok"
+    # prepared by an older MedVault (intensity NCC, no marker): never claim it looks fine
+    old = {"user_quality": None, "auto_quality": 0.95, "info": {"quality": 0.95}}
+    assert q(old) == "may_be_off"
+    assert "prepare" in store.quality_note(old)
+    assert store.quality_note({"user_quality": None, "auto_quality": 0.95,
+                               "info": {"quality_metric": "edge_ncc", "coverage": 0.9}}) is None
+    assert q({"user_quality": "off", "auto_quality": 0.95, "info": {}}) == "off"
+
 
 
 def test_not_ready_member_is_409(pair, monkeypatch):

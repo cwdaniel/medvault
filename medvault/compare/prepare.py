@@ -14,7 +14,7 @@ import SimpleITK as sitk
 from .. import config, db, imaging
 from ..importer import _safe
 from . import pairing, store
-from .register import canonical_grid, coverage, edge_ncc, map_slices, register, resample
+from .register import canonical_grid, coverage, edge_quality, map_slices, register, resample
 from .volume import (MATCH_QUANTILES, GeometryError, head_mask, load_volume, match_intensity,
                      n4, to_um2_per_s)
 
@@ -80,6 +80,7 @@ class _Ref:
         self.adc_units = None
         if quantitative:  # ADC: unify the stored units to x10^-6 mm2/s before anything is cached
             img, self.adc_units = to_um2_per_s(img, self.mask)
+            log.info("ADC units of the reference: x%s mm2/s", self.adc_units)
         self.img = img
         self.corrected = img if quantitative else n4(img, self.mask)
 
@@ -111,8 +112,8 @@ def _prep_gridded(d, ref, mov, ref_mask, mov_mask, tx, quantitative, xray, ref_n
     for k, a in out.items():
         _save(d, k + ".npy", a)
     _save(d, "ref_mask.npy", rm.astype(np.uint8))
-    quality = edge_ncc(ref_norm, out["mov_aligned_norm"], rm, grid.GetSpacing(),
-                       valid=coverage(mov, grid, tx))
+    quality = edge_quality(ref_norm, out["mov_aligned_norm"], rm, grid.GetSpacing(),
+                           valid=coverage(mov, grid, tx))  # (score, coverage)
     if xray:
         (d / "ref_geom.json").write_text(json.dumps(_geom_json(ref)))
         (d / "mov_geom.json").write_text(json.dumps(_geom_json(mov)))
@@ -147,8 +148,8 @@ def _prep_stack(d, ref, mov, ref_mask, mov_mask, tx, quantitative, plane, ref_n)
     # quality only (never displayed): linear full resample of the normalised earlier volume
     shown_img = sitk.GetImageFromArray(shown)
     shown_img.CopyInformation(mov)
-    quality = edge_ncc(ref_arr, _arr(resample(shown_img, ref, tx)), rm, ref.GetSpacing(),
-                       inplane=True, valid=coverage(mov, ref, tx))
+    quality = edge_quality(ref_arr, _arr(resample(shown_img, ref, tx)), rm, ref.GetSpacing(),
+                           inplane=True, valid=coverage(mov, ref, tx))  # (score, coverage)
     return quality, "2d", [plane], {plane: ref.GetSize()[2]}
 
 
@@ -176,6 +177,7 @@ def prepare_member(set_id, series_uid, progress=None, _ref=None):
     mov_units = None
     if quantitative:
         mov, mov_units = to_um2_per_s(mov, mov_mask)
+        log.info("ADC units of %s (%s): x%s mm2/s", mdesc, mdate, mov_units)
     tx = register(ref, mov, ref_mask, mov_mask)
 
     d = cache_dir(set_id, series_uid)
@@ -188,7 +190,9 @@ def prepare_member(set_id, series_uid, progress=None, _ref=None):
     else:
         quality, dims, planes, n = _prep_stack(d, ref, mov, ref_mask, mov_mask, tx, quantitative,
                                                rinfo.plane or "axial", _ref.corrected)
+    quality, cov = quality
     info = {"dims": dims, "planes": planes, "n": n, "quality": float(quality),
+            "quality_metric": store.QUALITY_METRIC, "coverage": float(cov),
             "ref_scanner": pairing.scanner_label(rhead), "mov_scanner": pairing.scanner_label(mhead),
             "ref_date": rdate, "mov_date": mdate, "seq_label": rdesc}
     if quantitative:  # unit each series was stored in; the cache is x10^-6 mm2/s for both

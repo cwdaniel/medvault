@@ -5,7 +5,8 @@ import pytest
 import SimpleITK as sitk
 
 from conftest import phantom, write_series
-from medvault.compare.register import (canonical_grid, coverage, edge_ncc, inplane_slice,
+from medvault.compare.register import (canonical_grid, coverage, edge_ncc, edge_quality,
+                                       inplane_slice,
                                        map_slices, ncc, register, resample)
 from medvault.compare.store import QUALITY_THRESHOLD
 from medvault.compare.volume import head_mask, load_volume
@@ -130,6 +131,39 @@ def test_edge_ncc_ignores_outside_coverage():
     valid[:24] = False
     assert edge_ncc(a, part, m, ref.GetSpacing(), valid=valid) > 0.99
     assert edge_ncc(a, part, m, ref.GetSpacing()) < edge_ncc(a, part, m, ref.GetSpacing(), valid=valid)
+
+
+def test_edge_quality_reports_coverage():
+    ref = _phantom15(0)
+    a = sitk.GetArrayFromImage(ref)
+    m = sitk.GetArrayFromImage(head_mask(ref)) > 0
+    valid = np.zeros(a.shape, bool)
+    valid[44:] = True  # older data only over the top of the head
+    q, cov = edge_quality(a, a, m, ref.GetSpacing(), valid=valid)
+    assert q > 0.99 and 0.0 < cov < 0.5
+    q, cov = edge_quality(a, a, m, ref.GetSpacing())
+    assert cov == 1.0
+
+
+def test_sliver_of_coverage_reads_may_be_off():
+    # ~70% of the head has no older coverage and the older copy is slightly misaligned (1.5 mm):
+    # the sliver it does cover can score well, but the pair must still read "may be off"
+    from medvault.compare import store
+    ref = _phantom15(0)
+    a = sitk.GetArrayFromImage(ref)
+    m = sitk.GetArrayFromImage(head_mask(ref)) > 0
+    old = sitk.GetArrayFromImage(_shifted(ref, 1.5))
+    valid = np.zeros(a.shape, bool)
+    zs = np.where(m.any(axis=(1, 2)))[0]
+    valid[zs[0] + int(0.7 * (zs[-1] - zs[0])):] = True  # only the top ~30% of the head
+    old[~valid] = 0
+    q, cov = edge_quality(a, old, m, ref.GetSpacing(), valid=valid)
+    print(f"sliver: edge ncc {q:.3f}, coverage {cov:.3f}")
+    assert q > store.QUALITY_THRESHOLD and cov < store.COVERAGE_FLOOR
+    member = {"user_quality": None, "auto_quality": q,
+              "info": {"quality_metric": "edge_ncc", "coverage": cov}}
+    assert store.quality_state(member) == "may_be_off"
+    assert store.quality_state({**member, "user_quality": "good"}) == "good"
 
 
 def test_edge_ncc_inplane_and_shapes():

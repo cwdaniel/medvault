@@ -227,7 +227,8 @@ def _render_item(item, s):
         cells.append((png, f"{fmt_date(info.get('mov_date'))} · "
                            f"{info.get('mov_scanner') or 'scanner unknown'} (older)"))
         if store.quality_state(members[u]) in ("off", "may_be_off"):
-            warns.append("Alignment may be off for this pair.")
+            note = store.quality_note(members[u])
+            warns.append("Alignment may be off for this pair." + (f" {note}" if note else ""))
         si = render.slice_info(sid, u, plane, idx)
         if si.get("warn"):
             who = fmt_date(info.get("mov_date"))

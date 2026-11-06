@@ -123,6 +123,14 @@ def test_adc_units_detected_per_series(scale, label, factor):
     assert volume.adc_units(ph * scale, m) == (label, factor)
 
 
+def test_adc_units_ignore_zero_voxels_in_mask():
+    # a mask that is mostly zero-valued voxels (e.g. masked-out background inside the head mask)
+    # must not drag the 99th percentile down into the wrong unit
+    arr = np.zeros((10, 20, 20), np.float32)
+    arr[0, 0, :2] = 1000.0  # 0.05% of the mask is tissue, the rest is 0
+    assert volume.adc_units(arr, np.ones(arr.shape, bool)) == ("1e-6", 1.0)
+
+
 def test_n4_flattens_bias():
     ph = phantom()
     ramp = np.linspace(0.6, 1.4, ph.shape[2], dtype=np.float32)[None, None, :]

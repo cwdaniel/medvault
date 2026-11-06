@@ -33,8 +33,10 @@ def test_prepare_3d_pair_ready(mv):
     assert s["status"] == "ready"
     assert m["info"]["planes"] == ["axial", "coronal", "sagittal"]
     assert m["info"]["dims"] == "3d"
-    print("3d quality", m["info"]["quality"])
+    print("3d quality", m["info"]["quality"], "coverage", m["info"]["coverage"])
     assert m["info"]["quality"] > 0.9
+    assert m["info"]["quality_metric"] == "edge_ncc" and m["info"]["coverage"] > 0.9
+    assert store.quality_state(m) == "ok"
     d = prepare.cache_dir(sid, "UE")
     shapes = set()
     for n in ("ref_raw", "ref_norm", "mov_aligned_raw", "mov_aligned_norm",
@@ -188,3 +190,4 @@ def test_adc_units_unified_to_um2_per_s(mv):
     # identical tissue -> the difference map is (almost) fully transparent
     diff = np.array(Image.open(io.BytesIO(render.diff_png(sid, "UE", "axial", k))))
     assert (diff[..., 3][mask] == 0).mean() > 0.95
+

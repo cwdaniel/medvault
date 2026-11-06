@@ -101,35 +101,56 @@ def coverage(mov: sitk.Image, grid: sitk.Image, transform=None) -> np.ndarray:
                                                 0, sitk.sitkUInt8)) > 0
 
 
-def edge_ncc(ref, mov, mask, spacing, inplane=False, sigma=EDGE_SIGMA_MM, erode_mm=EDGE_ERODE_MM,
-             valid=None):
-    """Alignment quality: NCC of the gradient-magnitude images (Gaussian sigma in mm) inside the
-    reference mask eroded by erode_mm. Edges line up whatever the scanner's brightness/contrast,
-    so this reads good alignment as good across vendors where intensity NCC does not.
-    Arrays are [z, y, x] or [y, x]; spacing is sitk order (x, y[, z]). inplane=True (2D stacks):
-    gradients and erosion per slice, never through the thick, gapped slice direction.
-    valid (optional, e.g. coverage()) restricts the mask to where the earlier image has data, so
+def _eroded(mask, spacing, inplane, mm):
+    if inplane and mask.ndim == 3:
+        sp = tuple(spacing)[:2]
+        return np.stack([_erode_mm(k, sp, mm) if k.any() else k for k in mask])
+    return _erode_mm(mask, spacing, mm) if mask.any() else mask
+
+
+def edge_quality(ref, mov, mask, spacing, inplane=False, sigma=EDGE_SIGMA_MM,
+                 erode_mm=EDGE_ERODE_MM, valid=None):
+    """(score, coverage). score: NCC of the gradient-magnitude images (Gaussian sigma in mm)
+    inside the reference mask eroded by erode_mm. Edges line up whatever the scanner's
+    brightness/contrast, so this reads good alignment as good across vendors where intensity NCC
+    does not. Arrays are [z, y, x] or [y, x]; spacing is sitk order (x, y[, z]). inplane=True
+    (2D stacks): gradients and erosion per slice, never through the thick, gapped slice direction.
+    valid (optional, e.g. coverage()) restricts the score to where the earlier image has data, so
     the edge of its field of view isn't scored as a misaligned edge (it is eroded like the mask).
+    coverage = |eroded reference mask & valid| / |eroded reference mask| (1.0 without valid):
+    how much of the head the score actually judged. A high score on a sliver means little, so
+    store.quality_state treats low coverage as "may be off".
     Each image is first clipped to its own 0.5-99.5 percentile inside the mask, so a few extreme
     pixels (e.g. X-ray side markers placed differently on each date) can't dominate."""
     ref, mov, mask = np.asarray(ref, np.float32), np.asarray(mov, np.float32), np.asarray(mask) > 0
-    if valid is not None:  # judge only where the earlier scan has data (see coverage())
-        mask = mask & (np.asarray(valid) > 0)
-    if ref.shape != mov.shape or ref.shape != mask.shape:
+    v = None if valid is None else np.asarray(valid) > 0
+    if ref.shape != mov.shape or ref.shape != mask.shape or (v is not None and v.shape != mask.shape):
         raise ValueError("edge_ncc: array and mask shapes differ")
+    ref_eroded = _eroded(mask, spacing, inplane, erode_mm)
+    base = ref_eroded if ref_eroded.any() else mask
+    if v is None:
+        cov = 1.0 if base.any() else 0.0
+    else:
+        cov = float((base & v).sum() / base.sum()) if base.any() else 0.0
+        mask = mask & v  # judge only where the earlier scan has data
     if mask.any():  # robust to a few extreme pixels (burnt-in markers, flow artefacts)
         ref, mov = _clip_to_mask(ref, mask), _clip_to_mask(mov, mask)
     if inplane and ref.ndim == 3:
         sp = tuple(spacing)[:2]
         ga = np.stack([_grad_mag(r, sp, sigma) for r in ref])
         gb = np.stack([_grad_mag(m, sp, sigma) for m in mov])
-        em = np.stack([_erode_mm(k, sp, erode_mm) if k.any() else k for k in mask])
     else:
         ga, gb = _grad_mag(ref, spacing, sigma), _grad_mag(mov, spacing, sigma)
-        em = _erode_mm(mask, spacing, erode_mm) if mask.any() else mask
+    em = ref_eroded if v is None else _eroded(mask, spacing, inplane, erode_mm)
     if em.sum() < 0.05 * mask.sum():  # tiny region: erosion would leave too little to judge
         em = mask
-    return ncc(ga, gb, em)
+    return ncc(ga, gb, em), cov
+
+
+def edge_ncc(ref, mov, mask, spacing, inplane=False, sigma=EDGE_SIGMA_MM, erode_mm=EDGE_ERODE_MM,
+             valid=None):
+    """The score of edge_quality (see there)."""
+    return edge_quality(ref, mov, mask, spacing, inplane, sigma, erode_mm, valid)[0]
 
 
 def _geom(img):

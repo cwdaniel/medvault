@@ -136,6 +136,7 @@ def get_set(set_id: int):
         return _err("comparison set not found", 404)
     for m in s["members"]:
         m["quality_state"] = store.quality_state(m)
+        m["quality_note"] = store.quality_note(m)
     return s
 
 

@@ -192,13 +192,36 @@ def reorder_items(report_id, item_ids):
 # real pairs: registered T1 3D 0.594, FLAIR 0.601, dADC 0.598, chest PA 0.614; the same pairs with
 # an extra 6 mm shift or 5 deg rotation scored 0.12-0.49. Midpoint of the 0.49..0.59 gap.
 QUALITY_THRESHOLD = 0.54
+QUALITY_METRIC = "edge_ncc"  # info["quality_metric"] written by prepare; anything else is stale
+# Below this fraction of the (eroded) reference head covered by the older scan, a high score only
+# describes a sliver, so the pair reads "may be off" whatever the score.
+COVERAGE_FLOOR = 0.5
+
+
+def quality_note(member):
+    """Why the automatic quality can't be trusted (None when it can, or the user flagged it)."""
+    if member.get("user_quality") or member.get("auto_quality") is None:
+        return None
+    info = member.get("info") or {}
+    if info.get("quality_metric") != QUALITY_METRIC:
+        return ("Prepared by an older version of MedVault; prepare this comparison again to "
+                "check the alignment.")
+    if float(info.get("coverage") or 0.0) < COVERAGE_FLOOR:
+        return ("The older scan covers less than half of the newer one, so the alignment "
+                "cannot be confirmed.")
+    return None
 
 
 def quality_state(member):
-    """'good'/'off' when the user flagged it, else 'may_be_off' below QUALITY_THRESHOLD, else
-    'ok'."""
+    """'good'/'off' when the user flagged it; else 'may_be_off' when the member was prepared with
+    an older metric, when the older scan covers less than COVERAGE_FLOOR of the reference head,
+    or when the score is below QUALITY_THRESHOLD; else 'ok' (also before preparation)."""
     uq = member.get("user_quality")
     if uq:
         return uq
     aq = member.get("auto_quality")
-    return "may_be_off" if aq is not None and aq < QUALITY_THRESHOLD else "ok"
+    if aq is None:
+        return "ok"
+    if quality_note(member):
+        return "may_be_off"
+    return "may_be_off" if aq < QUALITY_THRESHOLD else "ok"
