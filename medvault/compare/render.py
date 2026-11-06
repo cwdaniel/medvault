@@ -228,15 +228,50 @@ def _window_for(set_id, earlier_uid, plane, index, normalized, wc, ww):
     return shared_window(set_id, earlier_uid, plane, index, normalized)
 
 
-def side_png(set_id, series_uid, plane, index, aligned, normalized, wc=None, ww=None,
-             max_size=None, *, earlier_uid=None) -> bytes:
-    """Greyscale PNG of one side. Without wc/ww both sides use shared_window (the reference
-    slice's window), so they are directly comparable."""
+def _own_window(arr, mask):
+    """0.5-99.5 percentile window of a pane's own slice over the head region inside its own
+    non-zero field of view (resampling pads with 0 outside the scan); falls back to the non-zero
+    region, then the whole slice."""
+    nz = arr != 0
+    vals = arr[mask & nz]
+    if vals.size < 16:
+        vals = arr[nz] if nz.any() else arr.ravel()
+    lo, hi = np.percentile(vals, (0.5, 99.5))
+    return float((lo + hi) / 2), float(max(hi - lo, 1e-6))
+
+
+def _pane_window(s, m, series_uid, arr, plane, index, normalized, wc, ww):
+    if wc is not None and ww:
+        return wc, ww
+    if not normalized and s["kind"] != "adc" and series_uid != s["reference_series_uid"]:
+        d, i = _resolve(s["id"], m, plane, index)
+        return _own_window(arr, _mask_slice(d, m, plane, i))  # raw: the earlier scan's own range
+    # normalized (or ADC, or the reference pane): the reference slice's window, inside its mask
+    return shared_window(s["id"], m["series_uid"], plane, index, normalized)
+
+
+def pane_window(set_id, series_uid, plane, index, aligned, normalized, wc=None, ww=None, *,
+                earlier_uid=None) -> tuple:
+    """(center, width) side_png uses for this pane. normalized=1 (and ADC): both panes share
+    the reference slice's window. normalized=0 without wc/ww: each pane gets its own auto
+    window (the reference: its slice inside its mask, i.e. the same as shared_window)."""
     s = _set(set_id)
     m = _member_for(s, series_uid, earlier_uid)
     arr = side_array(set_id, series_uid, plane, index, aligned, normalized,
                      earlier_uid=m["series_uid"])
-    wc, ww = _window_for(set_id, m["series_uid"], plane, index, normalized, wc, ww)
+    return _pane_window(s, m, series_uid, arr, plane, index, normalized, wc, ww)
+
+
+def side_png(set_id, series_uid, plane, index, aligned, normalized, wc=None, ww=None,
+             max_size=None, *, earlier_uid=None) -> bytes:
+    """Greyscale PNG of one side, windowed as pane_window: with brightness matching on both
+    sides use the reference slice's window, so they are directly comparable; in raw mode each
+    pane is auto-windowed on its own values."""
+    s = _set(set_id)
+    m = _member_for(s, series_uid, earlier_uid)
+    arr = side_array(set_id, series_uid, plane, index, aligned, normalized,
+                     earlier_uid=m["series_uid"])
+    wc, ww = _pane_window(s, m, series_uid, arr, plane, index, normalized, wc, ww)
     return _png(Image.fromarray(_gray(arr, wc, ww)), max_size)
 
 

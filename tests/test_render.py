@@ -50,6 +50,31 @@ def test_side_png_shapes_match(pair3d):
             _dec(render.side_png(pair3d, "UE", p, 10, True, True)).size
 
 
+@pytest.fixture
+def pair3d_scaled(mv):
+    v = phantom(shape=(40, 40, 40), spacing=(2, 2, 2))
+    return _ready(mv, v, v * 1.7, (2, 2, 2), (2, 2, 2), "T1 MPRAGE 3D")
+
+
+def test_raw_mode_each_pane_has_own_window(pair3d_scaled):
+    sid = pair3d_scaled
+    shared = render.shared_window(sid, "UE", "axial", 20, False)
+    ref_w = render.pane_window(sid, "UR", "axial", 20, True, False, earlier_uid="UE")
+    old_w = render.pane_window(sid, "UE", "axial", 20, True, False)
+    assert ref_w == pytest.approx(shared)
+    assert old_w[1] == pytest.approx(1.7 * shared[1], rel=0.05)  # the earlier pane's own range
+    assert old_w != pytest.approx(shared, rel=0.05)
+    # so the raw earlier pane is not blown out: both panes look alike in brightness
+    a = np.array(_dec(render.side_png(sid, "UR", "axial", 20, True, False, earlier_uid="UE")), float)
+    b = np.array(_dec(render.side_png(sid, "UE", "axial", 20, True, False)), float)
+    assert abs(a.mean() - b.mean()) < 5
+    # normalized=1 is unchanged: both panes use the shared (reference) window
+    norm = render.shared_window(sid, "UE", "axial", 20, True)
+    assert render.pane_window(sid, "UE", "axial", 20, True, True) == pytest.approx(norm)
+    # an explicit window always wins
+    assert render.pane_window(sid, "UE", "axial", 20, True, False, 100.0, 50.0) == (100.0, 50.0)
+
+
 def test_bad_plane_raises(stack2d):
     with pytest.raises(ValueError):
         render.side_array(stack2d, "UE", "sagittal", 5)
