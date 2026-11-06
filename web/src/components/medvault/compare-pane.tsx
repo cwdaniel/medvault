@@ -40,10 +40,21 @@ export function ComparePane({ labels, layers, corner, footer, className }: {
   footer?: React.ReactNode
   className?: string
 }) {
-  // remember which source failed (409 while preparing, 400 for a bad plane) to say so instead of
-  // showing a broken image; keyed by src so a new slice clears it without an effect
-  const [failed, setFailed] = React.useState<string | null>(null)
-  const broken = layers.some((l) => l.src === failed)
+  // remember which source failed and why (409 = still preparing, otherwise the server's message) to
+  // say so instead of showing a broken image; keyed by src so a new slice clears it without an effect
+  const [failed, setFailed] = React.useState<{ src: string; msg: string } | null>(null)
+  const broken = failed && layers.some((l) => l.src === failed.src) ? failed.msg : null
+  const onError = (src: string) => {
+    fetch(src)
+      .then(async (r) => {
+        if (r.ok) return "This image didn't load. Scroll to try again."
+        if (r.status === 409) return "Still preparing… this image appears when the alignment has finished."
+        const j = await r.json().catch(() => ({}))
+        return `This image isn't available: ${j.error || r.statusText}`
+      })
+      .catch(() => "This image isn't available (MedVault isn't answering).")
+      .then((msg) => setFailed({ src, msg }))
+  }
   return (
     <div className={cn("flex h-full min-h-0 min-w-0 flex-col", className)}>
       <PaneHeader labels={labels} />
@@ -53,11 +64,11 @@ export function ComparePane({ labels, layers, corner, footer, className }: {
           <img key={k} src={l.src} alt="" draggable={false}
             className="pointer-events-none absolute inset-0 h-full w-full object-contain"
             style={l.opacity != null ? { opacity: l.opacity } : undefined}
-            onError={() => setFailed(l.src)} />
+            onError={() => onError(l.src)} />
         ))}
         {broken && (
           <div className="absolute inset-0 flex items-center justify-center p-4 text-center text-sm text-muted-foreground">
-            This image isn&apos;t available.
+            {broken}
           </div>
         )}
         {corner && (

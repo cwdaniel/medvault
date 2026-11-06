@@ -58,6 +58,9 @@ function hashTail(setId: number) {
   }
 }
 
+/** candidate labels end in " - related technique, not identical"; the badge already says it */
+const stripRelated = (label: string) => label.replace(/\s*-\s*related technique, not identical$/i, "")
+
 const fmtNum = (v: number) => (Math.abs(v) >= 10 ? String(Math.round(v)) : v.toPrecision(3))
 
 function KindBadges({ kind }: { kind: string }) {
@@ -98,7 +101,7 @@ function SetList({ cands, sets, meta, current, jobFor, onPrepare, onDelete }: {
   const ids = new Set(sets.map((s) => s.id))
   const fresh = (cands || []).filter((c) => !c.existing_set_id || !ids.has(c.existing_set_id))
   const dates = (uids: string[]) => uids.map((u) => meta[u]?.date).filter(Boolean).sort().join(" → ")
-  const labelFor = (s: CompareSet) => (cands || []).find((c) => c.existing_set_id === s.id)?.label
+  const labelFor = (s: CompareSet) => stripRelated((cands || []).find((c) => c.existing_set_id === s.id)?.label || "")
   return (
     <div className="h-full overflow-auto p-3">
       <div className="mb-2 px-1 text-xs font-medium tracking-wide text-muted-foreground uppercase">Comparisons</div>
@@ -141,7 +144,7 @@ function SetList({ cands, sets, meta, current, jobFor, onPrepare, onDelete }: {
           const key = `${c.reference_series_uid}|${c.earlier_series_uids.join(",")}`
           return (
             <div key={key} className="rounded-lg border bg-card/50 p-2 text-sm">
-              <div className="font-medium">{c.label}</div>
+              <div className="font-medium">{stripRelated(c.label)}</div>
               <div className="text-xs text-muted-foreground">{c.seq} · {dates([...c.earlier_series_uids, c.reference_series_uid]) || c.region}</div>
               <div className="mt-1.5 flex flex-wrap items-center gap-1">
                 <KindBadges kind={c.kind} />
@@ -196,14 +199,15 @@ function AddToReport({ build, disabled }: { build: () => NewReportItem; disabled
           <div className="grid gap-1.5">
             {reports === null && <div className="flex items-center gap-1.5 text-muted-foreground"><LoaderIcon className="size-3.5 animate-spin" /> Loading reports…</div>}
             {reports?.map((r) => (
-              <button key={r.id} onClick={() => setPick(r.id)}
+              <button key={r.id} onClick={() => setPick(r.id)} aria-pressed={pick === r.id}
                 className={cn("rounded-lg border px-3 py-2 text-left hover:bg-muted", pick === r.id && "border-info bg-info/10")}>
                 <div className="font-medium">{r.title}</div>
                 {r.appointment && <div className="text-xs text-muted-foreground">Appointment {r.appointment}</div>}
               </button>
             ))}
             {reports !== null && (
-              <div className={cn("grid gap-1.5 rounded-lg border px-3 py-2", pick === "new" && "border-info bg-info/10")}
+              <div role="button" tabIndex={-1} aria-pressed={pick === "new"}
+                className={cn("grid gap-1.5 rounded-lg border px-3 py-2", pick === "new" && "border-info bg-info/10")}
                 onClick={() => setPick("new")}>
                 <Label htmlFor="mv-new-report" className="font-medium">New report</Label>
                 <Input id="mv-new-report" value={title} onChange={(e) => setTitle(e.target.value)} onFocus={() => setPick("new")} />
@@ -282,12 +286,17 @@ function Workspace({ set, meta, reload }: { set: CompareSet; meta: Meta; reload:
   const i = Math.max(0, Math.min(idxSel ?? Math.floor(n / 2), n - 1))
   const [aligned, setAligned] = React.useState(true)
   const [normSel, setNormalized] = React.useState(true)
-  const normalized = adc || normSel // ADC maps are never brightness-matched; the switch is off-limits
+  // The server's `normalized` flag = one window shared by every pane (the brightness-matched arrays). ADC maps are never
+  // brightness-matched, but the backend keeps them raw in those files, so ADC always uses the
+  // shared window while the switch reads "off".
+  const matched = !adc && normSel
+  const sharedWindow = adc || normSel
   const [fade, setFade] = React.useState(0.5)
   const [flicker, setFlicker] = React.useState(false)
   const [phase, setPhase] = React.useState(true) // flicker: true = older showing
   const [wlOverride, setWlOverride] = React.useState<Window | null>(null)
   const [autoWin, setAutoWin] = React.useState<{ key: string; w: Window } | null>(null)
+  const [winErr, setWinErr] = React.useState<{ key: string; msg: string } | null>(null)
   const [slices, setSlices] = React.useState<{ key: string; byUid: Record<string, SliceInfo> } | null>(null)
   const [ai, setAi] = React.useState<{ key: string; text: string; label: string } | null>(null)
   const [aiBusy, setAiBusy] = React.useState(false)
@@ -312,7 +321,8 @@ function Workspace({ set, meta, reload }: { set: CompareSet; meta: Meta; reload:
   React.useEffect(() => {
     const h = (e: KeyboardEvent) => {
       const a = document.activeElement as HTMLElement | null
-      if (a && (a.tagName === "INPUT" || a.tagName === "TEXTAREA" || a.isContentEditable || a.closest("[role=dialog]"))) return
+      if (a && (a.tagName === "INPUT" || a.tagName === "TEXTAREA" || a.isContentEditable
+        || a.closest("[role=dialog],[role=slider],[role=separator],[data-slot=toggle-group-item],[data-slot=resizable-handle]"))) return
       if (e.key === "ArrowDown" || e.key === "ArrowRight") { e.preventDefault(); go(iRef.current + 1) }
       else if (e.key === "ArrowUp" || e.key === "ArrowLeft") { e.preventDefault(); go(iRef.current - 1) }
     }
@@ -329,13 +339,15 @@ function Workspace({ set, meta, reload }: { set: CompareSet; meta: Meta; reload:
 
   // ---- shared window (readout + base for right-drag) and slice positions ------------------------
   React.useEffect(() => {
-    if (!normalized) return
+    if (!sharedWindow) return
     let alive = true
-    api<Window>(windowUrl(set.id, { earlier, plane, i, normalized }))
-      .then((w) => alive && setAutoWin({ key: `${sliceKey}|${normalized}`, w })).catch(() => {})
+    api<Window>(windowUrl(set.id, { earlier, plane, i, normalized: sharedWindow }))
+      .then((w) => alive && setAutoWin({ key: `${sliceKey}|${sharedWindow}`, w }))
+      .catch((e) => alive && setWinErr({ key: `${sliceKey}|${sharedWindow}`, msg: (e as Error).message }))
     return () => { alive = false }
-  }, [set.id, earlier, plane, i, normalized, sliceKey])
-  const win = normalized ? wlOverride ?? (autoWin?.key === `${sliceKey}|${normalized}` ? autoWin.w : null) : null
+  }, [set.id, earlier, plane, i, sharedWindow, sliceKey])
+  const win = sharedWindow ? wlOverride ?? (autoWin?.key === `${sliceKey}|${sharedWindow}` ? autoWin.w : null) : null
+  const winError = sharedWindow && !win && winErr?.key === `${sliceKey}|${sharedWindow}` ? winErr.msg : null
 
   React.useEffect(() => {
     let alive = true
@@ -351,15 +363,16 @@ function Workspace({ set, meta, reload }: { set: CompareSet; meta: Meta; reload:
   }
 
   // ---- image URLs ----------------------------------------------------------------------------------
-  // With no manual adjustment the server applies the shared window of this slice (the same values
-  // /window returns) to every pane; once adjusted, the chosen W/L goes into every URL.
-  const wl = normalized ? wlOverride : null
+  // Two dates, no manual adjustment: the server applies this slice's shared window (the same values
+  // /window returns) to both panes. Three dates: each older pane is served from its own cache, so the
+  // fetched window goes into every URL to guarantee one window. Once adjusted, the chosen W/L does.
+  const wl = sharedWindow ? wlOverride ?? (ready.length > 1 ? win : null) : null
   const refUrl = React.useCallback((j: number) => imageUrl(set.id, {
-    series: set.reference_series_uid, earlier, plane, i: j, aligned, normalized, wc: wl?.wc, ww: wl?.ww,
-  }), [set.id, set.reference_series_uid, earlier, plane, aligned, normalized, wl])
+    series: set.reference_series_uid, earlier, plane, i: j, aligned, normalized: sharedWindow, wc: wl?.wc, ww: wl?.ww,
+  }), [set.id, set.reference_series_uid, earlier, plane, aligned, sharedWindow, wl])
   const oldUrl = React.useCallback((uid: string, j: number) => imageUrl(set.id, {
-    series: uid, earlier: uid, plane, i: j, aligned, normalized, wc: wl?.wc, ww: wl?.ww,
-  }), [set.id, plane, aligned, normalized, wl])
+    series: uid, earlier: uid, plane, i: j, aligned, normalized: sharedWindow, wc: wl?.wc, ww: wl?.ww,
+  }), [set.id, plane, aligned, sharedWindow, wl])
   const dUrl = React.useCallback((j: number) => diffUrl(set.id, { earlier, plane, i: j }), [set.id, earlier, plane])
 
   React.useEffect(() => {
@@ -375,23 +388,30 @@ function Workspace({ set, meta, reload }: { set: CompareSet; meta: Meta; reload:
   // ---- right-drag = brightness/contrast for every pane (only when brightness-matched) -------------
   const drag = React.useRef<{ x: number; y: number; wc: number; ww: number } | null>(null)
   const wlTimer = React.useRef<ReturnType<typeof setTimeout>>(undefined)
+  const pressed = React.useRef(0) // id of the right-press in progress (0 = none)
   const onPointerDown = async (e: React.PointerEvent) => {
-    if (e.button !== 2 || !normalized) return
+    if (e.button !== 2 || !sharedWindow) return
     const x = e.clientX, y = e.clientY
+    const press = pressed.current = performance.now() || 1
     let base = win
-    if (!base) { try { base = await api<Window>(windowUrl(set.id, { earlier, plane, i, normalized })) } catch { return } }
+    if (!base) {
+      try { base = await api<Window>(windowUrl(set.id, { earlier, plane, i, normalized: sharedWindow })) }
+      catch (err) { setWinErr({ key: `${sliceKey}|${sharedWindow}`, msg: (err as Error).message }); return }
+    }
+    if (pressed.current !== press) return // released (or pressed again) while the window was loading
     drag.current = { x, y, wc: base.wc, ww: base.ww }
   }
   React.useEffect(() => {
     const move = (e: PointerEvent) => {
       const d = drag.current
       if (!d) return
+      if (!(e.buttons & 2)) { drag.current = null; return } // released somewhere we didn't hear about
       const k = d.ww / 300
       const next = { ww: Math.max(d.ww / 100, d.ww + (e.clientX - d.x) * k), wc: d.wc + (e.clientY - d.y) * k }
       clearTimeout(wlTimer.current)
       wlTimer.current = setTimeout(() => setWlOverride(next), 60)
     }
-    const up = () => { drag.current = null }
+    const up = () => { drag.current = null; pressed.current = 0 }
     window.addEventListener("pointermove", move)
     window.addEventListener("pointerup", up)
     return () => { window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up) }
@@ -429,13 +449,13 @@ function Workspace({ set, meta, reload }: { set: CompareSet; meta: Meta; reload:
       footer={warnFoot(earlier)} corner={corner} />
   } else {
     stage = <ComparePane
-      labels={[newerLabel({ note: "underneath" }), olderLabel(member, { note: "difference against this date" })]}
+      labels={[olderLabel(member, { note: "difference against this date" }), newerLabel({ note: "underneath, difference on top" })]}
       layers={[{ src: refUrl(i) }, { src: dUrl(i) }]}
       footer={warnFoot(earlier)} corner={corner} />
   }
 
   // ---- right panel actions -----------------------------------------------------------------------
-  const qs = member.quality_state ?? "ok"
+  const qs = member.quality_state ?? "may_be_off" // unknown: never claim it looks good
   const q = QUALITY[qs]
   const flag = async (f: "good" | "off") => {
     try {
@@ -455,7 +475,7 @@ function Workspace({ set, meta, reload }: { set: CompareSet; meta: Meta; reload:
   const buildItem = (): NewReportItem => ({
     set_id: set.id,
     earlier_series_uids: mode === "side" ? ready.map((m) => m.series_uid) : [earlier],
-    plane, image_index: i, mode, alpha: fade, aligned: aligned ? 1 : 0, normalized: normalized ? 1 : 0,
+    plane, image_index: i, mode, alpha: fade, aligned: aligned ? 1 : 0, normalized: sharedWindow ? 1 : 0,
     wc: win?.wc ?? null, ww: win?.ww ?? null, ai_text: aiHere ? ai.text : null, note: note.trim() || null,
   })
   const switchMode = (m: Mode) => { setMode(m); if (m !== "overlay") setFlicker(false) }
@@ -480,8 +500,8 @@ function Workspace({ set, meta, reload }: { set: CompareSet; meta: Meta; reload:
               <Switch checked={aligned} onCheckedChange={setAligned} /> Aligned
             </label>
             <label className={cn("flex items-center gap-1.5", adc && "opacity-60")}
-              title={adc ? "ADC maps are measured values, so they're shown as they are" : "Even out brightness differences between scanners"}>
-              <Switch checked={normalized} disabled={adc} onCheckedChange={(c) => { setNormalized(c); resetWl() }} /> Brightness-matched
+              title={adc ? "ADC values are measured, so they're never brightness-matched" : "Even out brightness differences between scanners"}>
+              <Switch checked={matched} disabled={adc} onCheckedChange={(c) => { setNormalized(c); resetWl() }} /> Brightness-matched
             </label>
             {ready.length > 1 && (
               <>
@@ -493,7 +513,7 @@ function Workspace({ set, meta, reload }: { set: CompareSet; meta: Meta; reload:
               </>
             )}
             {mode !== "diff" && (
-              <Button size="xs" variant={flicker ? "secondary" : "ghost"} title="Swap between the dates every 0.4 s"
+              <Button size="xs" variant={flicker ? "secondary" : "ghost"} title="Swap between the dates every 0.4 s" aria-pressed={flicker}
                 onClick={() => { if (mode !== "overlay") setMode("overlay"); setFlicker(!flicker); setPhase(true) }}>
                 <ZapIcon /> Flicker
               </Button>
@@ -506,8 +526,9 @@ function Workspace({ set, meta, reload }: { set: CompareSet; meta: Meta; reload:
               </div>
             )}
             <span className="ml-auto flex items-center gap-1 text-muted-foreground tabular-nums" title="Right-drag on an image to adjust brightness/contrast for every pane">
-              {normalized
-                ? win ? `W ${fmtNum(win.ww)} / L ${fmtNum(win.wc)}${wlOverride ? "" : " (auto, shared)"}` : "W/L …"
+              {sharedWindow
+                ? win ? `W ${fmtNum(win.ww)} / L ${fmtNum(win.wc)}${wlOverride ? "" : " (auto, shared)"}`
+                  : winError ? <span className="text-flag" title={winError}>Shared brightness unavailable: {winError}</span> : "W/L …"
                 : "Auto brightness for each scan"}
               {wlOverride && <Button size="icon-xs" variant="ghost" title="Back to automatic" onClick={resetWl}><RotateCcwIcon /></Button>}
             </span>
@@ -525,9 +546,9 @@ function Workspace({ set, meta, reload }: { set: CompareSet; meta: Meta; reload:
                 onValueChange={(v) => go(Array.isArray(v) ? v[0] : (v as number))} />
               <span className="min-w-16 text-right text-xs text-muted-foreground tabular-nums">{i + 1} / {n}</span>
             </div>
-            {mode === "diff" && <DiffLegend adc={adc} raw={!aligned || !normalized} />}
+            {mode === "diff" && <DiffLegend adc={adc} raw={!aligned || (!adc && !normSel)} />}
             <div className="text-[11px] text-muted-foreground">
-              Scroll, arrow keys or the slider move every pane together · Right-drag = brightness/contrast{normalized ? " for all panes" : " (turn on Brightness-matched)"}
+              Scroll, arrow keys or the slider move every pane together · Right-drag = brightness/contrast{sharedWindow ? " for all panes" : " (turn on Brightness-matched)"}
             </div>
           </div>
           <div className="border-t px-3 py-2 text-[11.5px] text-muted-foreground">{DISCLAIMER}</div>
@@ -558,8 +579,8 @@ function Workspace({ set, meta, reload }: { set: CompareSet; meta: Meta; reload:
               {member.auto_quality != null && <span className="ml-auto shrink-0 text-[11px] whitespace-nowrap opacity-75 tabular-nums" title="How well the shapes match after alignment (0–1)">score {member.auto_quality.toFixed(2)}</span>}
             </div>
             <div className="flex gap-1.5">
-              <Button size="sm" variant={member.user_quality === "good" ? "secondary" : "outline"} className="flex-1" onClick={() => flag("good")}><ThumbsUpIcon /> Looks good</Button>
-              <Button size="sm" variant={member.user_quality === "off" ? "secondary" : "outline"} className="flex-1" onClick={() => flag("off")}><ThumbsDownIcon /> Looks off</Button>
+              <Button size="sm" variant={member.user_quality === "good" ? "secondary" : "outline"} className="flex-1" aria-pressed={member.user_quality === "good"} onClick={() => flag("good")}><ThumbsUpIcon /> Looks good</Button>
+              <Button size="sm" variant={member.user_quality === "off" ? "secondary" : "outline"} className="flex-1" aria-pressed={member.user_quality === "off"} onClick={() => flag("off")}><ThumbsDownIcon /> Looks off</Button>
             </div>
             {warnText(earlier) && <div className="text-xs text-flag">{warnText(earlier)}</div>}
           </section>
