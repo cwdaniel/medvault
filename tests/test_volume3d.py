@@ -10,6 +10,7 @@ import json
 import os
 import shutil
 import sys
+import threading
 from pathlib import Path
 
 import numpy as np
@@ -211,14 +212,105 @@ def test_ct_without_ct_nifti_regenerates_same_grid(analysed_ct):
     assert _geom(sitk.ReadImage(str(rd / "ct.nii.gz"))) == before
 
 
-def test_misaligned_mask_is_refused(analysed_ct):
+def _shift_origin(path, dz):
+    img = sitk.ReadImage(str(path))
+    img.SetOrigin(tuple(np.array(img.GetOrigin()) + [0, 0, dz]))
+    sitk.WriteImage(img, str(path), True)
+
+
+def test_misaligned_mask_is_refused_and_not_retried(analysed_ct, client, monkeypatch):
     uid = analysed_ct
-    m = _rd(uid) / "seg" / "liver.nii.gz"
-    img = sitk.ReadImage(str(m))
-    img.SetOrigin(tuple(np.array(img.GetOrigin()) + [0, 0, 10]))
-    sitk.WriteImage(img, str(m), True)
-    with pytest.raises(ValueError, match="not on the CT grid"):
+    rd = _rd(uid)
+    m = rd / "seg" / "liver.nii.gz"
+    _shift_origin(m, 10)
+    with pytest.raises(volume3d.LabelsRefused, match="not on the CT grid"):
         volume3d.build_labels(uid)
+    assert not (rd / "labels.nii.gz").exists() and not (rd / "labels.json").exists()
+    assert (rd / "labels.failed.json").exists()
+
+    calls = []
+    real = volume3d._build_labels_locked
+    monkeypatch.setattr(volume3d, "_build_labels_locked", lambda u: (calls.append(u), real(u))[1])
+    assert client.get(f"/api/series/{uid}").json()["has_labels"] is False
+    for p in ("labels.nii.gz", "labels.json"):
+        r = client.get(f"/api/series/{uid}/{p}")
+        assert r.status_code == 404 and "not on the CT grid" in r.json()["error"]
+    assert volume3d.backfill()["built"] == []
+    assert calls == []  # the stored refusal answered; no rebuild attempted
+
+    _shift_origin(m, -10)  # masks change (e.g. re-analysis) -> marker no longer matches
+    assert client.get(f"/api/series/{uid}").json()["has_labels"] is True
+    assert client.get(f"/api/series/{uid}/labels.json").json()["4"] == "liver"
+    assert calls == [uid] and not (rd / "labels.failed.json").exists()
+
+
+def test_stale_labels_not_served_after_ct_rewrite(analysed_ct, client):
+    uid = analysed_ct
+    rd = _rd(uid)
+    old = (rd / "labels.nii.gz").read_bytes()
+    _shift_origin(rd / "ct.nii.gz", 5)  # ct.nii.gz on a different grid; masks/labels unchanged
+    r = client.get(f"/api/series/{uid}/labels.nii.gz")
+    assert r.status_code == 404 and "not on the CT grid" in r.json()["error"]
+    assert not (rd / "labels.nii.gz").exists() or (rd / "labels.nii.gz").read_bytes() != old
+
+
+def test_reanalysis_drops_old_labels_first(analysed_ct, mv, monkeypatch):
+    uid = analysed_ct
+    bad = mv / ("fail.cmd" if os.name == "nt" else "fail.sh")
+    bad.write_text("@exit /b 3\r\n" if os.name == "nt" else "#!/bin/sh\nexit 3\n")
+    if os.name != "nt":
+        bad.chmod(0o755)
+    monkeypatch.setattr(config, "TOTALSEG_CMD", str(bad))
+    with pytest.raises(RuntimeError, match="TotalSegmentator failed"):
+        analysis.totalseg_series(uid)
+    rd = _rd(uid)
+    assert not (rd / "labels.nii.gz").exists() and not (rd / "labels.json").exists()
+    assert not (rd / "seg").exists()  # as before: a failed run leaves no masks
+    assert (rd / "ct.nii.gz").exists() and not list(rd.glob("*partial*"))
+
+
+def test_concurrent_label_requests_build_once(analysed_ct, monkeypatch):
+    uid = analysed_ct
+    (_rd(uid) / "labels.nii.gz").unlink()
+    (_rd(uid) / "labels.json").unlink()
+    calls = []
+    real = volume3d._build_labels_locked
+    monkeypatch.setattr(volume3d, "_build_labels_locked", lambda u: (calls.append(u), real(u))[1])
+    out = []
+    ts = [threading.Thread(target=lambda: out.append(volume3d.ensure_labels(uid)[1]))
+          for _ in range(4)]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join()
+    assert len(calls) == 1 and len(out) == 4 and all(o["4"] == "liver" for o in out)
+
+
+def test_nibabel_ras_readback(analysed_ct):
+    """NIfTI world space is RAS+ (+x = patient Right, +y = Anterior, +z = Superior). Read the
+    files the way NiiVue does (affine only) and check the organs are on the right sides."""
+    nib = pytest.importorskip("nibabel")
+    from nibabel.affines import apply_affine
+    uid = analysed_ct
+    lab = nib.load(str(_rd(uid) / "labels.nii.gz"))
+    vol = nib.load(str(volume3d.volume_path(uid)))
+    assert np.allclose(lab.affine, vol.affine, atol=1e-4)
+    data = np.asarray(lab.dataobj)
+    num = {v: int(k) for k, v in json.loads((_rd(uid) / "labels.json").read_text()).items()}
+
+    def ras(name):
+        return apply_affine(lab.affine, np.argwhere(data == num[name]).mean(0))
+
+    centre = apply_affine(vol.affine, (np.array(vol.shape[:3]) - 1) / 2)
+    liver, spleen = ras("liver"), ras("spleen")
+    assert liver[0] > spleen[0]                       # liver further to the patient's Right
+    assert liver[0] > centre[0] and spleen[0] < centre[0]
+    assert liver[2] > centre[2] and spleen[2] > centre[2]   # both superior
+    assert spleen[1] < centre[1]                      # spleen posterior (RAS +y = anterior)
+    assert ras("kidney_right")[0] > ras("kidney_left")[0]
+    assert ras("kidney_right")[2] < centre[2]
+    # and RAS is LPS with x, y negated
+    assert liver == pytest.approx(_expected_centroid("liver") * [-1, -1, 1], abs=0.5)
 
 
 def test_label_failure_does_not_break_totalseg(mv, fake_totalseg, monkeypatch):
@@ -299,10 +391,21 @@ def test_volume_cache(mv):
     p = volume3d.ensure_volume(uid)
     t = p.stat().st_mtime_ns
     assert volume3d.ensure_volume(uid) == p and p.stat().st_mtime_ns == t
-    for f in Path(db.one("SELECT path FROM series WHERE series_uid=?", (uid,))["path"]).glob("*.dcm"):
+    files = sorted(Path(db.one("SELECT path FROM series WHERE series_uid=?", (uid,))["path"])
+                   .glob("*.dcm"))
+    for f in files:
         os.utime(f, (p.stat().st_mtime + 10,) * 2)  # series changed after the volume was built
     volume3d.ensure_volume(uid)
     assert p.stat().st_mtime_ns != t
+    t = p.stat().st_mtime_ns
+    old = os.stat(files[-2]).st_mtime
+    files[-1].unlink()  # one slice fewer, newest mtime unchanged -> still rebuilt
+    os.utime(files[-2], (old, old))
+    imaging._index_cache.clear()
+    volume3d.ensure_volume(uid)
+    assert p.stat().st_mtime_ns != t
+    assert sitk.ReadImage(str(p)).GetSize()[2] == 23
+    assert not list(p.parent.glob("*partial*"))
 
 
 def test_cast():

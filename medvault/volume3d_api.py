@@ -42,6 +42,8 @@ def volume(uid: str):
 def _labels(uid):
     try:
         return volume3d.ensure_labels(uid), None
+    except volume3d.LabelsRefused as e:
+        return None, _err(f"Organ labels unavailable: {e}")
     except Exception as e:
         log.exception("3D labels failed for %s", uid)
         return None, _err(f"The organ labels could not be built: {e}")
