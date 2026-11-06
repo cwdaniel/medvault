@@ -1,0 +1,376 @@
+"""3D viewer data: volume / label NIfTIs, their geometry, and the routes that serve them.
+
+The synthetic CT places each "organ" at a known PHYSICAL (LPS) position with its own HU value;
+the fake TotalSegmentator finds organs by HU only. So a label can only land on patient-right /
+superior if the DICOM -> NIfTI -> mask -> label-map chain keeps the geometry right.
+LPS: +x = patient LEFT, +y = posterior, +z = superior.
+"""
+import gzip
+import json
+import os
+import shutil
+import sys
+from pathlib import Path
+
+import numpy as np
+import pydicom
+import pytest
+import SimpleITK as sitk
+from fastapi.testclient import TestClient
+
+from conftest import phantom, write_series
+from medvault import analysis, config, db, imaging, volume3d
+from medvault import app as medapp
+from medvault.compare.volume import load_volume
+from medvault.importer import _safe
+
+FAKE = Path(__file__).with_name("fake_totalseg.py")
+
+# grid: 24 slices x 40 rows x 48 cols, spacing (z 5, y 2, x 2) mm, centred on CENTRE (LPS).
+# DIRECTION (default): files written SUPERIOR -> INFERIOR (slice normal -z), InstanceNumbers
+# reversed afterwards. FLIPPED: rows run toward patient RIGHT and columns toward ANTERIOR, so
+# the NIfTI direction is not the identity.
+NZ, NY, NX = 24, 40, 48
+SZ, SY, SX = 5.0, 2.0, 2.0
+CENTRE = np.array([-1.0, -1.0, 2.5])
+XC, YC, ZC = CENTRE
+DIRECTION = np.array([[1, 0, 0], [0, 1, 0], [0, 0, -1]], float)  # columns: row, col, normal
+FLIPPED = np.array([[-1, 0, 0], [0, -1, 0], [0, 0, 1]], float)
+ORGAN_HU = {"liver": 60, "spleen": 45, "kidney_right": 150, "kidney_left": 170}
+
+
+def _origin(d):
+    half = np.array([(NX - 1) * SX, (NY - 1) * SY, (NZ - 1) * SZ]) / 2
+    return CENTRE - d @ half
+
+
+def _physical_grid(d=DIRECTION):
+    k, j, i = np.meshgrid(np.arange(NZ), np.arange(NY), np.arange(NX), indexing="ij")
+    p = (_origin(d)[:, None, None, None] + d[:, 0, None, None, None] * (SX * i)
+         + d[:, 1, None, None, None] * (SY * j) + d[:, 2, None, None, None] * (SZ * k))
+    return p[0], p[1], p[2]  # LPS x, y, z per voxel (file k, row j, column i)
+
+
+def _organ_masks(d=DIRECTION):
+    x, y, z = _physical_grid(d)
+    return {
+        "liver": (x > XC - 30) & (x < XC - 8) & (z > ZC + 5),             # right, superior
+        "spleen": (x > XC + 10) & (x < XC + 28) & (z > ZC + 5) & (y > YC),  # left, sup, post
+        "kidney_right": (x > XC - 25) & (x < XC - 12) & (z < ZC - 10),     # right, inferior
+        "kidney_left": (x > XC + 12) & (x < XC + 25) & (z < ZC - 10),      # left, inferior
+    }
+
+
+def _synthetic_ct(d=DIRECTION):
+    x, y, _ = _physical_grid(d)
+    vol = np.full((NZ, NY, NX), -1000.0, np.float32)
+    vol[(np.abs(x - XC) < 44) & (np.abs(y - YC) < 34)] = 0.0  # body
+    for name, m in _organ_masks(d).items():
+        vol[m] = ORGAN_HU[name]
+    return vol
+
+
+def _expected_centroid(name, d=DIRECTION):
+    x, y, z = _physical_grid(d)
+    m = _organ_masks(d)[name]
+    return np.array([x[m].mean(), y[m].mean(), z[m].mean()])
+
+
+def _write_ct(mv, uid="CT1", d=DIRECTION):
+    write_series(mv, study_uid="STCT", series_uid=uid, study_date="20250101",
+                 study_desc="CT ABDOMEN", series_desc="Abdomen 5mm", volume=_synthetic_ct(d),
+                 spacing=(SZ, SY, SX), origin=_origin(d), direction=d, modality="CT")
+    files = sorted((config.LIBRARY_DIR / _safe("STCT") / _safe(uid)).glob("*.dcm"))
+    for k, f in enumerate(files):  # reversed instance numbers: the viewer-order quirk
+        ds = pydicom.dcmread(str(f))
+        ds.InstanceNumber = len(files) - k
+        ds.save_as(str(f))
+    imaging._index_cache.clear()
+    return uid
+
+
+@pytest.fixture
+def fake_totalseg(mv, monkeypatch):
+    if os.name == "nt":
+        cmd = mv / "fake_totalseg.cmd"
+        cmd.write_text(f'@"{sys.executable}" "{FAKE}" %*\r\n')
+    else:
+        cmd = mv / "fake_totalseg.sh"
+        cmd.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{FAKE}" "$@"\n')
+        cmd.chmod(0o755)
+    monkeypatch.setattr(config, "TOTALSEG_CMD", str(cmd))
+    assert analysis.totalseg_available()
+    return cmd
+
+
+@pytest.fixture
+def client(mv):
+    return TestClient(medapp.app)
+
+
+@pytest.fixture
+def analysed_ct(mv, fake_totalseg):
+    uid = _write_ct(mv)
+    analysis.totalseg_series(uid)
+    return uid
+
+
+def _rd(uid):
+    return config.RESULTS_DIR / _safe(uid)
+
+
+def _centroid_lps(img, arr, label):
+    kji = np.argwhere(arr == label)
+    pts = [img.TransformContinuousIndexToPhysicalPoint([float(i), float(j), float(k)])
+           for k, j, i in kji]
+    return np.mean(pts, axis=0)
+
+
+def _geom(img):
+    return img.GetSize(), img.GetOrigin(), img.GetSpacing(), img.GetDirection()
+
+
+def _read_nifti_bytes(data, tmp):
+    p = tmp / "got.nii.gz"
+    p.write_bytes(data)
+    return sitk.ReadImage(str(p))
+
+
+# ---------------------------------------------------------------------------
+# CT + TotalSegmentator labels: geometry
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("d", [DIRECTION, FLIPPED], ids=["sup-to-inf", "flipped-rows-cols"])
+def test_ct_labels_geometry(mv, fake_totalseg, d):
+    uid = _write_ct(mv, d=d)
+    analysis.totalseg_series(uid)
+    rd = _rd(uid)
+    assert volume3d.volume_path(uid) == rd / "ct.nii.gz"
+    assert volume3d.ensure_volume(uid) == rd / "ct.nii.gz"
+    mapping = json.loads((rd / "labels.json").read_text())
+    # numbered by sorted mask filename, empty gallbladder (1) skipped
+    assert mapping == {"2": "kidney_left", "3": "kidney_right", "4": "liver", "5": "spleen"}
+    num = {v: int(k) for k, v in mapping.items()}
+
+    vol = sitk.ReadImage(str(volume3d.volume_path(uid)))
+    lab = sitk.ReadImage(str(rd / "labels.nii.gz"))
+    assert lab.GetPixelID() == sitk.sitkUInt8
+    assert lab.GetSize() == vol.GetSize()
+    assert lab.GetOrigin() == pytest.approx(vol.GetOrigin(), abs=1e-6)
+    assert lab.GetSpacing() == pytest.approx(vol.GetSpacing(), abs=1e-6)
+    assert lab.GetDirection() == pytest.approx(vol.GetDirection(), abs=1e-6)
+
+    larr, varr = sitk.GetArrayFromImage(lab), sitk.GetArrayFromImage(vol)
+    for name, hu in ORGAN_HU.items():
+        # voxel-for-voxel: every labelled voxel of the volume holds that organ's HU
+        assert np.allclose(varr[larr == num[name]], hu, atol=1)
+        # physical: the label sits exactly where the organ was placed in the DICOM
+        c = _centroid_lps(lab, larr, num[name])
+        assert c == pytest.approx(_expected_centroid(name, d), abs=0.5), name
+        assert (larr == num[name]).sum() == _organ_masks(d)[name].sum()
+
+    liver, spleen = _centroid_lps(lab, larr, num["liver"]), _centroid_lps(lab, larr, num["spleen"])
+    assert liver[0] < XC and liver[2] > ZC          # patient right (low LPS x), superior
+    assert spleen[0] > XC and spleen[2] > ZC        # patient left, superior
+    assert _centroid_lps(lab, larr, num["kidney_left"])[0] > XC
+    assert _centroid_lps(lab, larr, num["kidney_right"])[0] < XC
+
+    # and the volume itself agrees with our own position-sorted reader in physical space
+    ref = load_volume(uid)
+    for name in ORGAN_HU:
+        p = _expected_centroid(name, d)
+        assert vol[vol.TransformPhysicalPointToIndex(tuple(p))] == pytest.approx(
+            ref[ref.TransformPhysicalPointToIndex(tuple(p))], abs=1)
+
+
+def test_ct_2d_overlay_and_stats_unchanged(analysed_ct):
+    uid = analysed_ct
+    assert (_rd(uid) / "overlay.npz").exists()
+    f = db.one("SELECT content FROM findings WHERE series_uid=? AND kind='totalseg'", (uid,))
+    res = json.loads(f["content"])
+    assert res["overlay"] is True
+    assert {s["name"] for s in res["structures"]} == set(ORGAN_HU)
+    assert res["not_found"] == ["gallbladder"]
+    # 2D viewer order is ascending z, so file k (z = 60 - 5k) is view index NZ-1-k.
+    # liver at x=-20 (col 14), y=0 (row 20), z=25 (file 7); spleen at x=18 (col 33), y=10 (row 25)
+    assert analysis.overlay_label_at(uid, NZ - 1 - 7, 14, 20) == "liver"
+    assert analysis.overlay_label_at(uid, NZ - 1 - 7, 33, 25) == "spleen"
+    # numbers in overlay.npz match labels.json
+    names = {s.split(":", 1)[1]: s.split(":", 1)[0]
+             for s in np.load(_rd(uid) / "overlay.npz")["names"]}
+    assert names == {v: k for k, v in json.loads((_rd(uid) / "labels.json").read_text()).items()}
+
+
+def test_ct_without_ct_nifti_regenerates_same_grid(analysed_ct):
+    uid = analysed_ct
+    rd = _rd(uid)
+    before = _geom(sitk.ReadImage(str(rd / "ct.nii.gz")))
+    (rd / "ct.nii.gz").unlink()
+    assert volume3d.ensure_volume(uid) == rd / "ct.nii.gz"  # not a load_volume volume.nii.gz
+    assert not (rd / "volume.nii.gz").exists()
+    assert _geom(sitk.ReadImage(str(rd / "ct.nii.gz"))) == before
+
+
+def test_misaligned_mask_is_refused(analysed_ct):
+    uid = analysed_ct
+    m = _rd(uid) / "seg" / "liver.nii.gz"
+    img = sitk.ReadImage(str(m))
+    img.SetOrigin(tuple(np.array(img.GetOrigin()) + [0, 0, 10]))
+    sitk.WriteImage(img, str(m), True)
+    with pytest.raises(ValueError, match="not on the CT grid"):
+        volume3d.build_labels(uid)
+
+
+def test_label_failure_does_not_break_totalseg(mv, fake_totalseg, monkeypatch):
+    uid = _write_ct(mv)
+    monkeypatch.setattr(volume3d, "build_labels", lambda u: 1 / 0)
+    analysis.totalseg_series(uid)
+    f = db.one("SELECT content FROM findings WHERE series_uid=? AND kind='totalseg'", (uid,))
+    assert json.loads(f["content"])["overlay"] is True
+    assert not (_rd(uid) / "labels.nii.gz").exists()
+
+
+# ---------------------------------------------------------------------------
+# routes
+# ---------------------------------------------------------------------------
+
+def _assert_raw_gzip(r):
+    assert r.status_code == 200, r.text
+    assert "content-encoding" not in r.headers
+    assert r.headers["content-type"] == "application/octet-stream"
+    assert r.headers["cache-control"] == "no-store"
+    assert r.content[:2] == b"\x1f\x8b"
+    gzip.decompress(r.content)  # a complete gzip stream
+
+
+def test_routes_ct(analysed_ct, client, tmp_path):
+    uid = analysed_ct
+    s = client.get(f"/api/series/{uid}").json()
+    assert s["has_3d"] is True and s["has_labels"] is True
+    r = client.get(f"/api/series/{uid}/volume.nii.gz")
+    _assert_raw_gzip(r)
+    assert r.content == (_rd(uid) / "ct.nii.gz").read_bytes()
+    r = client.get(f"/api/series/{uid}/labels.nii.gz")
+    _assert_raw_gzip(r)
+    lab = _read_nifti_bytes(r.content, tmp_path)
+    assert lab.GetSize() == (NX, NY, NZ)
+    j = client.get(f"/api/series/{uid}/labels.json")
+    assert j.status_code == 200 and j.json()["4"] == "liver"
+
+
+def test_routes_build_labels_on_demand(analysed_ct, client):
+    uid = analysed_ct
+    (_rd(uid) / "labels.nii.gz").unlink()
+    (_rd(uid) / "labels.json").unlink()
+    assert client.get(f"/api/series/{uid}").json()["has_labels"] is True  # seg/ is enough
+    assert not (_rd(uid) / "labels.nii.gz").exists()  # the series endpoint built nothing
+    assert client.get(f"/api/series/{uid}/labels.json").json()["4"] == "liver"
+    _assert_raw_gzip(client.get(f"/api/series/{uid}/labels.nii.gz"))
+
+
+def _write_mr(mv, uid="MR1", nz=24):
+    write_series(mv, study_uid="STMR", series_uid=uid, study_date="20250102",
+                 study_desc="MRI BRAIN", series_desc="T1", volume=phantom(shape=(nz, 48, 48)),
+                 spacing=(4.0, 1.0, 1.0), origin=(-24, -24, -40))
+    return uid
+
+
+def test_mr_volume_on_demand(mv, client, tmp_path):
+    uid = _write_mr(mv)
+    s = client.get(f"/api/series/{uid}").json()
+    assert s["has_3d"] is True and s["has_labels"] is False
+    assert not (_rd(uid) / "volume.nii.gz").exists()
+    r = client.get(f"/api/series/{uid}/volume.nii.gz")
+    _assert_raw_gzip(r)
+    got = _read_nifti_bytes(r.content, tmp_path)
+    ref = load_volume(uid)
+    assert got.GetSize() == ref.GetSize()
+    assert got.GetOrigin() == pytest.approx(ref.GetOrigin(), abs=1e-4)
+    assert got.GetSpacing() == pytest.approx(ref.GetSpacing(), abs=1e-6)
+    assert got.GetDirection() == pytest.approx(ref.GetDirection(), abs=1e-6)
+    assert np.allclose(sitk.GetArrayFromImage(got), sitk.GetArrayFromImage(ref), atol=1e-3)
+    for p in ("labels.nii.gz", "labels.json"):
+        r = client.get(f"/api/series/{uid}/{p}")
+        assert r.status_code == 404 and "error" in r.json()
+
+
+def test_volume_cache(mv):
+    uid = _write_mr(mv)
+    p = volume3d.ensure_volume(uid)
+    t = p.stat().st_mtime_ns
+    assert volume3d.ensure_volume(uid) == p and p.stat().st_mtime_ns == t
+    for f in Path(db.one("SELECT path FROM series WHERE series_uid=?", (uid,))["path"]).glob("*.dcm"):
+        os.utime(f, (p.stat().st_mtime + 10,) * 2)  # series changed after the volume was built
+    volume3d.ensure_volume(uid)
+    assert p.stat().st_mtime_ns != t
+
+
+def test_cast():
+    a = sitk.GetImageFromArray(np.array([[[-1024.0, 0.0, 3000.0]]], np.float32))
+    assert volume3d._cast(a).GetPixelID() == sitk.sitkInt16
+    b = sitk.GetImageFromArray(np.array([[[0.5, 1.0]]], np.float32))
+    assert volume3d._cast(b).GetPixelID() == sitk.sitkFloat32
+    c = sitk.GetImageFromArray(np.array([[[0.0, 40000.0]]], np.float32))
+    assert volume3d._cast(c).GetPixelID() == sitk.sitkFloat32
+
+
+def test_xray_not_3d(mv, client):
+    write_series(mv, study_uid="STX", series_uid="X1", study_date="20240101", study_desc="Chest",
+                 series_desc="PA", volume=phantom()[20][None], spacing=(1.0, 0.5, 0.7),
+                 modality="CR")
+    s = client.get("/api/series/X1").json()
+    assert s["has_3d"] is False and s["has_labels"] is False
+    r = client.get("/api/series/X1/volume.nii.gz")
+    assert r.status_code == 404 and "CT or MR" in r.json()["error"]
+
+
+def test_multiframe_not_3d(mv, client):
+    uid = _write_mr(mv)
+    f = sorted(Path(db.one("SELECT path FROM series WHERE series_uid=?", (uid,))["path"])
+               .glob("*.dcm"))[0]
+    ds = pydicom.dcmread(str(f))
+    ds.NumberOfFrames = 2
+    ds.PixelData = ds.PixelData * 2
+    ds.save_as(str(f))
+    imaging._index_cache.clear()
+    assert client.get(f"/api/series/{uid}").json()["has_3d"] is False
+    r = client.get(f"/api/series/{uid}/volume.nii.gz")
+    assert r.status_code == 404 and "multi-frame" in r.json()["error"]
+
+
+def test_short_stack_and_mixed_orientation_not_3d(mv):
+    assert not volume3d.eligible(db.one("SELECT * FROM series WHERE series_uid=?",
+                                        (_write_mr(mv, "MRS", nz=12),)))
+    uid = _write_mr(mv, "MRO")
+    f = sorted(Path(db.one("SELECT path FROM series WHERE series_uid=?", (uid,))["path"])
+               .glob("*.dcm"))[3]
+    ds = pydicom.dcmread(str(f))
+    ds.ImageOrientationPatient = [1, 0, 0, 0, 0, -1]
+    ds.save_as(str(f))
+    imaging._index_cache.clear()
+    row = db.one("SELECT * FROM series WHERE series_uid=?", (uid,))
+    assert "orientation" in volume3d.why_not(row)
+
+
+def test_unknown_series_404(mv, client):
+    assert client.get("/api/series/nope/volume.nii.gz").status_code == 404
+    assert client.get("/api/series/nope/labels.json").status_code == 404
+
+
+# ---------------------------------------------------------------------------
+# backfill
+# ---------------------------------------------------------------------------
+
+def test_backfill(analysed_ct, capsys):
+    uid = analysed_ct
+    rd = _rd(uid)
+    (rd / "labels.nii.gz").unlink()
+    (rd / "labels.json").unlink()
+    assert volume3d.backfill() == {"built": [uid], "failed": [], "needs_reanalysis": []}
+    assert (rd / "labels.nii.gz").exists()
+    assert volume3d.backfill()["built"] == []  # nothing to do twice
+    shutil.rmtree(rd / "seg")
+    (rd / "labels.nii.gz").unlink()
+    assert volume3d.backfill() == {"built": [], "failed": [], "needs_reanalysis": [uid]}
+    assert volume3d.main(["backfill"]) == 0
+    assert "re-run TotalSegmentator" in capsys.readouterr().out

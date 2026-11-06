@@ -71,6 +71,7 @@ def write_series(mv, *, study_uid, series_uid, study_date, study_desc, series_de
         sop = generate_uid()
         meta = FileMetaDataset()
         meta.MediaStorageSOPClassUID = (pydicom.uid.MRImageStorage if modality == "MR"
+                                        else pydicom.uid.CTImageStorage if modality == "CT"
                                         else pydicom.uid.SecondaryCaptureImageStorage)
         meta.MediaStorageSOPInstanceUID = sop
         meta.TransferSyntaxUID = ExplicitVRLittleEndian
