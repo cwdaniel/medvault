@@ -1,0 +1,141 @@
+import hashlib
+import json
+import os
+
+import numpy as np
+import SimpleITK as sitk
+
+from conftest import phantom, write_series
+from medvault import config, db
+from medvault.compare import prepare, store
+from medvault.compare.volume import load_volume
+
+
+def _study(mv, tag, date, desc, vol, spacing, series_desc, **kw):
+    return write_series(mv, study_uid=f"S{tag}", series_uid=f"U{tag}", study_date=date,
+                        study_desc="MRI BRAIN", series_desc=series_desc, volume=vol,
+                        spacing=spacing, **kw)
+
+
+def _make_set(ref, earlier, seq="x"):
+    return store.create_set("brain", ref, earlier, "same", seq)
+
+
+def test_prepare_3d_pair_ready(mv):
+    v = phantom(shape=(48, 48, 48), spacing=(2, 2, 2))
+    _study(mv, "R", "20260130", "t1", v, (2, 2, 2), "T1 MPRAGE 3D")
+    _study(mv, "E", "20240206", "t1", v, (2, 2, 2), "T1 MPRAGE 3D", origin=(3, -2, 2))
+    sid = _make_set("UR", ["UE"])
+    prepare.prepare_set(sid)
+    s = store.get_set(sid)
+    m = s["members"][0]
+    assert m["status"] == "ready", m["message"]
+    assert s["status"] == "ready"
+    assert m["info"]["planes"] == ["axial", "coronal", "sagittal"]
+    assert m["info"]["dims"] == "3d"
+    print("3d quality", m["info"]["quality"])
+    assert m["info"]["quality"] > 0.9
+    d = prepare.cache_dir(sid, "UE")
+    shapes = set()
+    for n in ("ref_raw", "ref_norm", "mov_aligned_raw", "mov_aligned_norm",
+              "mov_unaligned_raw", "mov_unaligned_norm"):
+        a = np.load(d / f"{n}.npy")
+        assert a.dtype == np.float32
+        shapes.add(a.shape)
+    assert len(shapes) == 1
+    assert (d / "tx.tfm").exists() and (d / "ref_mask.npy").exists()
+    assert m["info"]["n"]["axial"] == list(shapes)[0][0]
+
+
+def test_prepare_2d_stack_writes_slice_map(mv):
+    ref = phantom(shape=(24, 64, 64), spacing=(4, 1.5, 1.5))
+    earlier = phantom(shape=(19, 64, 64), spacing=(5, 1.5, 1.5))
+    _study(mv, "R", "20260130", "t", ref, (4, 1.5, 1.5), "FLAIR_TRA")
+    _study(mv, "E", "20240206", "t", earlier, (5, 1.5, 1.5), "AX FLAIR")
+    sid = _make_set("UR", ["UE"])
+    prepare.prepare_set(sid)
+    m = store.get_set(sid)["members"][0]
+    assert m["status"] == "ready", m["message"]
+    d = prepare.cache_dir(sid, "UE")
+    sm = json.loads((d / "slice_map.json").read_text())
+    assert len(sm) == 24
+    assert m["info"]["planes"] == ["axial"] and m["info"]["n"] == {"axial": 24}
+    assert m["info"]["dims"] == "2d"
+    mq = json.loads((d / "match.json").read_text())
+    assert len(mq["moving_quantiles"]) == 15 and len(mq["reference_quantiles"]) == 15
+    for f in ("ref_n4.npy", "mov_n4.npy", "ref_geom.json", "mov_geom.json", "tx.tfm", "ref_mask.npy"):
+        assert (d / f).exists()
+    assert set(json.loads((d / "ref_geom.json").read_text())) == {"origin", "spacing", "direction", "size"}
+    print("2d quality", m["info"]["quality"])
+
+
+def test_adc_not_normalised(mv):
+    v = phantom(shape=(24, 64, 64), spacing=(4, 1.5, 1.5))
+    _study(mv, "R", "20260130", "t", v, (4, 1.5, 1.5), "ADC")
+    _study(mv, "E", "20240206", "t", v * 1.0, (4, 1.5, 1.5), "ADC")
+    sid = _make_set("UR", ["UE"])
+    prepare.prepare_set(sid)
+    m = store.get_set(sid)["members"][0]
+    assert m["status"] == "ready", m["message"]
+    d = prepare.cache_dir(sid, "UE")
+    raw = sitk.GetArrayFromImage(load_volume("UE")).astype(np.float32)
+    assert np.array_equal(np.load(d / "mov_n4.npy"), raw)
+    assert not (d / "match.json").exists()
+
+
+def test_prepare_marks_error_on_missing_geometry(mv):
+    v = phantom(shape=(24, 64, 64), spacing=(4, 1.5, 1.5))
+    _study(mv, "R", "20260130", "t", v, (4, 1.5, 1.5), "FLAIR_TRA")
+    _study(mv, "E", "20240206", "t", v, (4, 1.5, 1.5), "AX FLAIR OLD",
+           extra={"ImagePositionPatient": None})
+    sid = _make_set("UR", ["UE"])
+    prepare.prepare_set(sid)
+    s = store.get_set(sid)
+    assert s["members"][0]["status"] == "error"
+    assert "AX FLAIR OLD" in s["members"][0]["message"]
+    assert s["status"] == "error"
+
+
+def _xray(mv, tag, date, img):
+    return write_series(mv, study_uid=f"S{tag}", series_uid=f"U{tag}", study_date=date,
+                        study_desc="CHEST", series_desc="CHEST PA", volume=img[None],
+                        spacing=(1, 1, 1), modality="CR", extra={"ViewPosition": "PA"})
+
+
+def test_prepare_xray_set_three_dates(mv):
+    base = phantom(shape=(40, 128, 128), spacing=(4, 1, 1))[20]
+    im = sitk.GetImageFromArray(base.astype(np.float32))
+    c = im.TransformContinuousIndexToPhysicalPoint([63.5, 63.5])
+    t = sitk.Similarity2DTransform(1.0, np.deg2rad(3), (6.0, 6.0), c)
+    moved = sitk.GetArrayFromImage(sitk.Resample(im, im, t, sitk.sitkLinear, 0.0))
+    t2 = sitk.Similarity2DTransform(1.0, np.deg2rad(-3), (-6.0, 6.0), c)
+    moved2 = sitk.GetArrayFromImage(sitk.Resample(im, im, t2, sitk.sitkLinear, 0.0))
+    _xray(mv, "R", "20260130", base)
+    _xray(mv, "E1", "20250101", moved)
+    _xray(mv, "E2", "20240101", moved2)
+    sid = store.create_set("chest", "UR", ["UE1", "UE2"], "same", "CHEST PA")
+    prepare.prepare_set(sid)
+    s = store.get_set(sid)
+    assert s["status"] == "ready"
+    for m in s["members"]:
+        assert m["status"] == "ready", m["message"]
+        assert m["info"]["dims"] == "xr" and m["info"]["planes"] == ["image"]
+        print("xr quality", m["info"]["quality"])
+        assert m["info"]["quality"] > 0.8
+
+
+def test_source_dicoms_untouched(mv):
+    v = phantom(shape=(24, 64, 64), spacing=(4, 1.5, 1.5))
+    _study(mv, "R", "20260130", "t", v, (4, 1.5, 1.5), "FLAIR_TRA")
+    _study(mv, "E", "20240206", "t", v, (4, 1.5, 1.5), "AX FLAIR")
+
+    def snap():
+        out = {}
+        for p in config.LIBRARY_DIR.rglob("*"):
+            if p.is_file():
+                out[str(p)] = (os.stat(p).st_mtime_ns, hashlib.sha1(p.read_bytes()).hexdigest())
+        return out
+    before = snap()
+    sid = _make_set("UR", ["UE"])
+    prepare.prepare_set(sid)
+    assert before and snap() == before
