@@ -1,5 +1,5 @@
-"""3D data for the interactive viewer: one NIfTI volume per series and, for analysed CT, one
-merged TotalSegmentator label map that lines up with it voxel for voxel.
+"""3D data for the interactive viewer: one NIfTI volume per series and, for analysed CT or a
+segmented MR, one merged TotalSegmentator label map that lines up with it voxel for voxel.
 
 Files, all under results/<_safe(uid)>/:
   * ct.nii.gz      - CT only: the exact TotalSegmentator input written by analysis._to_nifti
@@ -7,7 +7,9 @@ Files, all under results/<_safe(uid)>/:
                      it is missing while masks exist (then it is regenerated with the same code).
   * volume.nii.gz  - every other eligible stack (MR, or CT never sent to TotalSegmentator),
                      written from compare.volume.load_volume (position-sorted, geometry-checked).
-  * labels.nii.gz  - one label map merged from seg/*.nii.gz; 0 = background.
+  * labels.nii.gz  - one label map merged from seg/*.nii.gz; 0 = background. CT masks come
+                     from `TotalSegmentator -i ct.nii.gz`, MR masks from
+                     `TotalSegmentator -i volume.nii.gz -ta total_mr` (analysis.totalseg_mr_series).
   * labels.json    - {"<label number>": "<structure name>"} for the non-empty masks.
   * labels.failed.json - refusal marker (mask signature + reason); no rebuild while it matches.
   * volume.json    - cache key of volume.nii.gz: [.dcm count, newest .dcm mtime_ns].
@@ -22,7 +24,10 @@ Geometry (a flipped or mirrored label map would mislead the patient):
     voxel index (GDCM's file order / direction vs ours), so for CT with labels the ct.nii.gz
     geometry is ALWAYS the one served, and a CT with masks but no ct.nii.gz gets ct.nii.gz
     regenerated via analysis._to_nifti rather than a load_volume volume.
-  * build_labels copies the geometry from ct.nii.gz and refuses (raises) if any mask's size,
+  * MR: the TotalSegmentator input IS the served volume.nii.gz, so the same argument holds
+    with volume.nii.gz as the reference grid (reference_path()).
+  * build_labels copies the geometry from the reference (ct.nii.gz for CT, volume.nii.gz for
+    MR) and refuses (raises) if any mask's size,
     origin, spacing or direction differs from it beyond float rounding - it never resamples or
     guesses.
   * Label numbers follow the sorted mask filenames exactly like analysis._build_overlay (empty
@@ -171,14 +176,22 @@ def eligible(series_row) -> bool:
     return why_not(series_row) is None
 
 
+def _is_mr(row):
+    return (row.get("modality") or "").upper() == "MR"
+
+
 def flags(series_row):
-    """has_3d / has_labels for the series endpoint. Cheap: no volume is built."""
+    """has_3d / has_labels / can_segment for the series endpoint. Cheap: no volume is built.
+    can_segment: an MR stack with no structure labels yet that TotalSegmentator (total_mr)
+    could map (POST /api/series/{uid}/segment)."""
+    import shutil
     has_3d = eligible(series_row)
     uid = series_row["series_uid"]
-    has_labels = bool(has_3d and _is_ct(series_row)
-                      and (labels_path(uid).exists() or _masks(uid))
+    has_labels = bool(has_3d and (labels_path(uid).exists() or _masks(uid))
                       and _refusal(uid) is None)
-    return {"has_3d": has_3d, "has_labels": has_labels}
+    can_segment = bool(has_3d and _is_mr(series_row) and not has_labels
+                       and shutil.which(config.TOTALSEG_CMD) is not None)
+    return {"has_3d": has_3d, "has_labels": has_labels, "can_segment": can_segment}
 
 
 # ---------------------------------------------------------------------------
@@ -329,7 +342,19 @@ def _same_grid(a, b):
 
 
 class LabelsRefused(Exception):
-    """The masks don't fit the CT grid; the label map was not (and will not be) built."""
+    """The masks don't fit the volume's grid; the label map was not (and will not be) built."""
+
+
+def reference_path(uid, row=None):
+    """The grid the labels must be on, making sure it exists: ct.nii.gz for CT (regenerated
+    with the TotalSegmentator recipe if missing), the served volume.nii.gz for MR (built or
+    refreshed by ensure_volume). Call under lock(uid)."""
+    row = row or _row(uid)
+    if _is_ct(row):
+        if not ct_path(uid).exists():
+            _regenerate_ct(uid)
+        return ct_path(uid)
+    return ensure_volume(uid)
 
 
 def _mask_signature(masks):
@@ -348,16 +373,17 @@ def _refusal(uid, masks=None):
     try:
         d = json.loads(p.read_text())
         if d.get("masks") == _mask_signature(_masks(uid) if masks is None else masks):
-            return d.get("reason") or "the organ masks don't fit the CT volume"
+            return d.get("reason") or "the structure masks don't fit the volume"
     except (OSError, ValueError):
         pass
     return None
 
 
 def build_labels(uid):
-    """Merge results/<safe>/seg/*.nii.gz into labels.nii.gz + labels.json on the ct.nii.gz grid.
-    Returns {"<n>": name} (non-empty masks only), or None when there are no masks.
-    Raises LabelsRefused (and leaves labels.failed.json) when a mask is not on the CT grid."""
+    """Merge results/<safe>/seg/*.nii.gz into labels.nii.gz + labels.json on the reference grid
+    (ct.nii.gz for CT, volume.nii.gz for MR). Returns {"<n>": name} (non-empty masks only), or
+    None when there are no masks. Raises LabelsRefused (and leaves labels.failed.json) when a
+    mask is not on that grid."""
     with lock(uid):
         return _build_labels_locked(uid)
 
@@ -367,9 +393,9 @@ def _build_labels_locked(uid):
     masks = _masks(uid)
     if not masks:
         return None
-    ref = ct_path(uid)
-    if not ref.exists():
-        _regenerate_ct(uid)
+    row = _row(uid)
+    ref = reference_path(uid, row)
+    what = "CT" if _is_ct(row) else "MR"
     g = _info(ref)
 
     def refuse(msg):
@@ -383,17 +409,17 @@ def _build_labels_locked(uid):
         raise LabelsRefused(msg)
 
     if len(g["size"]) != 3:
-        refuse("the CT volume is not 3D")
+        refuse(f"the {what} volume is not 3D")
     labels = np.zeros(g["size"][::-1], np.uint8 if len(masks) <= 255 else np.uint16)
     mapping = {}
     for lab, m in enumerate(masks, start=1):
         if not _same_grid(_info(m), g):
-            refuse(f"mask {m.name} is not on the CT grid (size/origin/spacing/direction "
+            refuse(f"mask {m.name} is not on the {what} grid (size/origin/spacing/direction "
                    "differ); refusing to build a misaligned label map")
         # a copy: a view of a temporary image would point at freed memory
         arr = sitk.GetArrayFromImage(sitk.ReadImage(str(m)))  # z, y, x like labels
         if arr.shape != labels.shape:
-            refuse(f"mask {m.name} has shape {arr.shape}, the CT has {labels.shape}")
+            refuse(f"mask {m.name} has shape {arr.shape}, the {what} has {labels.shape}")
         sel = arr > 0
         if not sel.any():
             continue
@@ -416,10 +442,11 @@ def _build_labels_locked(uid):
 
 def ensure_labels(uid):
     """(labels.nii.gz path, mapping) or None. Builds from the masks on first use and rebuilds
-    when the stored labels are not on the current ct.nii.gz grid (header check, no pixels).
-    Raises LabelsRefused while a refusal marker matches the masks."""
+    when the stored labels are not on the current reference grid - ct.nii.gz for CT, the served
+    volume.nii.gz for MR (header check, no pixels). Raises LabelsRefused while a refusal marker
+    matches the masks."""
     row = _row(uid)
-    if not row or not _is_ct(row) or not eligible(row):
+    if not row or not eligible(row):
         return None
     with lock(uid):
         masks = _masks(uid)
@@ -428,9 +455,9 @@ def ensure_labels(uid):
             raise LabelsRefused(reason)
         have = labels_path(uid).exists() and labels_json_path(uid).exists()
         if have:
-            ct = ct_path(uid)
-            if not ct.exists() or not _same_grid(_info(labels_path(uid)), _info(ct)):
-                log.warning("3D labels for %s don't match ct.nii.gz; rebuilding", uid)
+            ref = ct_path(uid) if _is_ct(row) else ensure_volume(uid)
+            if not ref.exists() or not _same_grid(_info(labels_path(uid)), _info(ref)):
+                log.warning("3D labels for %s don't match %s; rebuilding", uid, ref.name)
                 have = False
                 if not masks:  # nothing to rebuild from: never serve the stale map
                     clear_labels(uid)
@@ -441,9 +468,9 @@ def ensure_labels(uid):
 
 
 def backfill():
-    """Build labels for analysed CT series that predate the 3D view."""
+    """Build labels for analysed CT (and segmented MR) series that have masks but no labels."""
     built, failed, needs = [], [], []
-    for row in db.rows("SELECT * FROM series WHERE UPPER(modality)='CT'"):
+    for row in db.rows("SELECT * FROM series WHERE UPPER(modality) IN ('CT', 'MR')"):
         uid = row["series_uid"]
         if _masks(uid):
             if not labels_path(uid).exists() and _refusal(uid) is None:
@@ -453,7 +480,7 @@ def backfill():
                 except Exception:
                     log.exception("couldn't build 3D labels for %s", uid)
                     failed.append(uid)
-        elif db.one("SELECT 1 x FROM findings WHERE series_uid=? AND kind='totalseg'", (uid,)):
+        elif _is_ct(row) and db.one("SELECT 1 x FROM findings WHERE series_uid=? AND kind='totalseg'", (uid,)):
             needs.append(uid)
     return {"built": built, "failed": failed, "needs_reanalysis": needs}
 

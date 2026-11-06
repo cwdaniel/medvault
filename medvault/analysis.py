@@ -5,6 +5,9 @@ For every series:
     and notes anything that looks abnormal ("FLAG: yes/no")
   * CT stacks also go through TotalSegmentator: organ/bone/vessel maps, volumes,
     left-right asymmetry checks and a coloured overlay for the viewer
+  * one MR series per study (mr_auto_pick; any other on request) goes through
+    TotalSegmentator's total_mr task: brain / spinal cord / vertebrae / organ labels for the 3D
+    view and their volumes (no 2D overlay)
 Then a text model writes one plain-language summary per study.
 """
 import json
@@ -310,6 +313,7 @@ def totalseg_series(series_uid, progress=None):
     _overlay_cache.pop(series_uid, None)
     result = summarize_stats(stats, overlay.get("slices", {}))
     result["overlay"] = bool(overlay.get("ok"))
+    result["modality"], result["intensity_unit"] = "CT", "HU"
     db.clear_findings(series_uid, ["totalseg"])
     db.add_finding(series["study_uid"], series_uid, "totalseg", result)
     try:  # merged label map for the 3D view; never let it break the organ results above
@@ -319,7 +323,141 @@ def totalseg_series(series_uid, progress=None):
         log.exception("couldn't build 3D labels for %s", series_uid)
 
 
-def summarize_stats(stats, slices):
+# ---------------------------------------------------------------------------
+# TotalSegmentator on MR (total_mr): labels for the 3D view
+# ---------------------------------------------------------------------------
+
+# classify() kinds never picked automatically: diffusion / maps / susceptibility, and None
+# (scouts, localizers, derived reformats, unknown)
+_MR_AUTO_SKIP = {None, "adc", "dwi", "swi"}
+
+
+def _mr_candidate(row, study):
+    """Sort key for mr_auto_pick (smaller = better), or None if the series is not a candidate."""
+    from .compare.pairing import classify
+    if (row.get("modality") or "").upper() != "MR" or not volume3d.eligible(row):
+        return None
+    try:
+        idx = imaging.get_index(row["series_uid"])
+        head = idx.first
+    except Exception:
+        return None
+    info = classify(row, study, head)
+    if info.kind in _MR_AUTO_SKIP:
+        return None
+    n = len(idx.entries)
+
+    def num(v, default):
+        try:
+            return float(v)
+        except (TypeError, ValueError):
+            return default
+
+    thick = num(getattr(head, "SliceThickness", None), 99.0)
+    try:
+        px = [float(v) for v in head.PixelSpacing]
+    except Exception:
+        px = [1.0, 1.0]
+    voxel = px[0] * px[1] * num(getattr(head, "SpacingBetweenSlices", None), thick)
+    num_ = row.get("series_number")
+    # 1) a 3D T1, 2) before contrast, 3) thinnest slices / most slices / smallest voxels
+    if info.kind == "t1_3d":
+        return (0, info.contrast, thick, -n, voxel, num_ if num_ is not None else 10**9)
+    return (1, info.contrast, -n, voxel, thick, num_ if num_ is not None else 10**9)
+
+
+def mr_auto_pick(study_uid):
+    """The one MR series of a study segmented automatically: the best 3D-capable anatomical
+    stack - a 3D T1 (thinnest, then most slices) if there is one, else the eligible MR series
+    with the most slices and smallest voxels; pre-contrast preferred. Diffusion, ADC, SWI,
+    scouts and derived reformats are never picked. None when no series qualifies."""
+    study = db.one("SELECT * FROM studies WHERE study_uid=?", (study_uid,)) or {}
+    best = None
+    for row in db.rows("SELECT * FROM series WHERE study_uid=? AND hidden=0 AND UPPER(modality)='MR'",
+                       (study_uid,)):
+        key = _mr_candidate(row, study)
+        if key is not None and (best is None or key < best[0]):
+            best = (key, row["series_uid"])
+    return best[1] if best else None
+
+
+def can_segment_mr(row):
+    """None if totalseg_mr_series can run on this series, else a plain-language reason."""
+    if not row:
+        return "series not found"
+    if (row.get("modality") or "").upper() != "MR":
+        return f"structure mapping on demand is for MR series (this series is {row.get('modality') or 'unknown'})"
+    reason = volume3d.why_not(row)
+    if reason:
+        return reason
+    if not totalseg_available():
+        return "TotalSegmentator is not installed (see README step 4)"
+    return None
+
+
+def totalseg_mr_series(series_uid, progress=None):
+    """TotalSegmentator `-ta total_mr` on the exact volume.nii.gz the 3D view serves, so the
+    masks (seg/) and the merged labels.nii.gz share its grid by construction. Writes a "totalseg"
+    finding (modality MR, intensity_unit "signal", overlay false). Returns True if it ran."""
+    series = db.one("SELECT * FROM series WHERE series_uid=?", (series_uid,))
+    if not series or (series["modality"] or "").upper() != "MR" or not volume3d.eligible(series):
+        return False
+    if not totalseg_available():
+        db.clear_findings(series_uid, ["totalseg"])
+        db.add_finding(series["study_uid"], series_uid, "totalseg",
+                       {"error": "TotalSegmentator is not installed (see README step 4).",
+                        "modality": "MR"})
+        return False
+    rd = _results_dir(series_uid)
+    seg_dir, seg_tmp = rd / "seg", rd / "seg.partial"
+    if progress:
+        progress(0.05, f"Preparing {series['description']} for structure mapping")
+    with volume3d.lock(series_uid):
+        volume3d.clear_labels(series_uid)
+        vol = volume3d.ensure_volume(series_uid)
+        for d in (seg_dir, seg_tmp):
+            if d.exists():
+                shutil.rmtree(d)
+    cmd = [config.TOTALSEG_CMD, "-i", str(vol), "-o", str(seg_tmp), "-ta", "total_mr", "--statistics"]
+    if config.TOTALSEG_FAST:
+        cmd.append("--fast")
+    if progress:
+        progress(0.15, f"TotalSegmentator mapping structures in {series['description']} "
+                       "(first run downloads the MR models)")
+    proc = subprocess.run(cmd, capture_output=True, text=True,
+                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    if proc.returncode != 0:
+        raise RuntimeError("TotalSegmentator (MR) failed: " + (proc.stderr or proc.stdout)[-800:])
+    with volume3d.lock(series_uid):
+        seg_tmp.rename(seg_dir)
+    if progress:
+        progress(0.85, "Building the 3D structure map")
+    stats_path = seg_dir / "statistics.json"
+    stats = json.loads(stats_path.read_text()) if stats_path.exists() else {}
+    result = summarize_stats(stats, {}, expected=())
+    result.update({"overlay": False, "modality": "MR", "intensity_unit": "signal"})
+    mapping = None
+    try:
+        with volume3d.lock(series_uid):
+            mapping = volume3d.build_labels(series_uid)
+    except Exception:
+        log.exception("couldn't build 3D labels for %s", series_uid)
+    if mapping:
+        # found, but cut off by the edge of the scan: TotalSegmentator reports volume 0 for
+        # those (a partial volume would mislead), so they are in 3D but not in "structures"
+        result["at_edge"] = sorted(n for n in mapping.values() if stats and
+                                   not float((stats.get(n) or {}).get("volume", 0) or 0))
+    else:
+        result["at_edge"] = []
+    db.clear_findings(series_uid, ["totalseg"])
+    db.add_finding(series["study_uid"], series_uid, "totalseg", result)
+    return True
+
+
+_CT_EXPECTED = ("kidney_left", "kidney_right", "spleen", "liver", "gallbladder")
+
+
+def summarize_stats(stats, slices, expected=_CT_EXPECTED):
     structures = []
     for name, s in stats.items():
         vol_ml = float(s.get("volume", 0) or 0) / 1000.0
@@ -351,8 +489,7 @@ def summarize_stats(stats, slices):
                 "note": f"{base.replace('_', ' ')}: {bigger} side is {ratio:.1f}× the other "
                         f"({a} vs {b} mL). Can be real, or just cut off at the scan edge."})
     present = {s["name"] for s in structures}
-    missing = [m for m in ("kidney_left", "kidney_right", "spleen", "liver", "gallbladder")
-               if m not in present and stats]
+    missing = [m for m in expected if m not in present and stats]
     return {"structures": structures, "flags": flags, "not_found": missing}
 
 
