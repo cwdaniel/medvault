@@ -164,7 +164,7 @@ export function MVProvider({ children }: { children: React.ReactNode }) {
 
   // an address ending in #chat opens the chat (on load, or when typed later); #compare[/<set id>]
   // opens the Compare view (the view itself reads an optional /<mode>/<plane>/<slice> tail) and
-  // #report[/<id>] the Reports view
+  // #report[s][/<id>] the Reports view
   const started = React.useRef(false)
   React.useEffect(() => {
     const fromHash = () => {
@@ -173,7 +173,7 @@ export function MVProvider({ children }: { children: React.ReactNode }) {
       const [head, id] = h.slice(1).split("/")
       if (h === "#chat") { started.current = true; openChat() }
       else if (head === "compare") { started.current = true; openCompare(num(id)) }
-      else if (head === "report") { started.current = true; openReport(num(id)) }
+      else if (head === "report" || head === "reports") { started.current = true; openReport(num(id)) }
     }
     window.addEventListener("hashchange", fromHash)
     queueMicrotask(fromHash)

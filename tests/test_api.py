@@ -198,3 +198,12 @@ def test_deleting_study_removes_its_sets(pair, mv):
     assert pair.get(f"/api/compare/sets/{sid}").status_code == 404
     assert not d.exists()
     assert pair.delete(f"/api/compare/sets/{sid}").status_code == 404
+
+
+def test_prepare_again_requeues_set(pair, monkeypatch):
+    sid = _create(pair)
+    calls = []
+    monkeypatch.setattr(jobs, "enqueue_compare", lambda s: (calls.append(s), 7)[1])
+    r = pair.post(f"/api/compare/sets/{sid}/prepare")
+    assert r.status_code == 200 and r.json() == {"job": 7} and calls == [sid]
+    assert pair.post("/api/compare/sets/9999/prepare").status_code == 404

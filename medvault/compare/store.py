@@ -132,7 +132,8 @@ def get_report(report_id):
 
 
 def list_reports():
-    return db.rows("SELECT * FROM reports ORDER BY updated_at DESC, id DESC")
+    return db.rows("SELECT r.*, (SELECT COUNT(*) FROM report_items i WHERE i.report_id=r.id) "
+                   "AS n_items FROM reports r ORDER BY r.updated_at DESC, r.id DESC")
 
 
 def _touch(report_id):

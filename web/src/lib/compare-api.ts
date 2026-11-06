@@ -37,6 +37,7 @@ export type Member = {
   auto_quality: number | null
   user_quality: "good" | "off" | null
   quality_state?: QualityState
+  quality_note?: string | null
   info: MemberInfo | null
 }
 
@@ -81,6 +82,7 @@ export type Report = {
   created_at: number
   updated_at: number
   items?: ReportItem[]
+  n_items?: number
 }
 
 export type NewReportItem = Omit<ReportItem, "id" | "report_id" | "position">
@@ -134,3 +136,6 @@ export const QUALITY: Record<QualityState, { text: string; tone: "ok" | "flag" }
 }
 
 export const PLANE_LABEL: Record<Plane, string> = { axial: "Axial", coronal: "Coronal", sagittal: "Sagittal", image: "Image" }
+
+/** the server's quality_note asks for a fresh preparation (older MedVault metric) */
+export const needsPrepareAgain = (m?: Member | null) => /prepare this comparison again/i.test(m?.quality_note || "")

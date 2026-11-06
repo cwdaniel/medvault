@@ -27,7 +27,7 @@ import { Textarea } from "@/components/ui/textarea"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { api, enc, fmtDate, post, type Job, type Study } from "@/lib/api"
 import {
-  DISCLAIMER, KIND_BADGE, PLANE_LABEL, QUALITY, diffUrl, imageUrl, setUrl, sliceUrl, windowUrl,
+  DISCLAIMER, KIND_BADGE, PLANE_LABEL, QUALITY, diffUrl, imageUrl, needsPrepareAgain, setUrl, sliceUrl, windowUrl,
   type AiReply, type Candidate, type CompareSet, type Member, type Mode, type NewReportItem, type Plane,
   type Report, type SliceInfo, type Window,
 } from "@/lib/compare-api"
@@ -463,6 +463,13 @@ function Workspace({ set, meta, reload }: { set: CompareSet; meta: Meta; reload:
       reload()
     } catch (e) { toast.error((e as Error).message) }
   }
+  const prepareAgain = async () => {
+    try {
+      await post(`${setUrl(set.id)}/prepare`, {})
+      toast.success("Preparing this comparison again — it will refresh when done.")
+      reload()
+    } catch (e) { toast.error((e as Error).message) }
+  }
   const askAi = async () => {
     setAiBusy(true); setAiErr(null)
     const key = sliceKey, label = `${PLANE_LABEL[plane]} slice ${i + 1} · vs ${olderLabel(member).date}`
@@ -582,6 +589,10 @@ function Workspace({ set, meta, reload }: { set: CompareSet; meta: Meta; reload:
               <Button size="sm" variant={member.user_quality === "good" ? "secondary" : "outline"} className="flex-1" aria-pressed={member.user_quality === "good"} onClick={() => flag("good")}><ThumbsUpIcon /> Looks good</Button>
               <Button size="sm" variant={member.user_quality === "off" ? "secondary" : "outline"} className="flex-1" aria-pressed={member.user_quality === "off"} onClick={() => flag("off")}><ThumbsDownIcon /> Looks off</Button>
             </div>
+            {member.quality_note && <div className="text-xs text-flag">{member.quality_note}</div>}
+            {needsPrepareAgain(member) && (
+              <Button size="sm" variant="outline" onClick={prepareAgain}><RotateCcwIcon /> Prepare again</Button>
+            )}
             {warnText(earlier) && <div className="text-xs text-flag">{warnText(earlier)}</div>}
           </section>
 

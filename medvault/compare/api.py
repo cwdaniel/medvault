@@ -148,6 +148,14 @@ def delete_set(set_id: int):
     return {"ok": True}
 
 
+@router.post("/compare/sets/{set_id}/prepare")
+def prepare_again(set_id: int):
+    """Re-run preparation for an existing set (e.g. one made by an older MedVault)."""
+    if not store.get_set(set_id):
+        return _err("comparison set not found", 404)
+    return {"job": jobs.enqueue_compare(set_id)}
+
+
 @router.post("/compare/sets/{set_id}/members/{uid}/quality")
 def set_quality(set_id: int, uid: str, body: dict = Body(...)):
     s = store.get_set(set_id)
