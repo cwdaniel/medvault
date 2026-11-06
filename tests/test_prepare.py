@@ -139,3 +139,17 @@ def test_source_dicoms_untouched(mv):
     sid = _make_set("UR", ["UE"])
     prepare.prepare_set(sid)
     assert before and snap() == before
+
+
+def test_reference_bias_corrected_once_per_set(mv, monkeypatch):
+    v = phantom(shape=(16, 48, 48), spacing=(4, 2, 2))
+    _study(mv, "R", "20260130", "t", v, (4, 2, 2), "FLAIR_TRA")
+    for i in range(3):
+        _study(mv, f"E{i}", f"2024010{i + 1}", "t", v, (4, 2, 2), f"AX FLAIR {i}")
+    calls = []
+    real = prepare.n4
+    monkeypatch.setattr(prepare, "n4", lambda img, mask: (calls.append(1), real(img, mask))[1])
+    sid = _make_set("UR", ["UE0", "UE1", "UE2"])
+    prepare.prepare_set(sid)
+    assert all(m["status"] == "ready" for m in store.get_set(sid)["members"])
+    assert len(calls) == 1 + 3  # reference once, then one per earlier scan

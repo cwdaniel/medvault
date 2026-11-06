@@ -51,7 +51,7 @@ def _geom_json(img):
 
 
 def _arr(img):
-    return sitk.GetArrayFromImage(img).astype(np.float32)
+    return sitk.GetArrayFromImage(img).astype(np.float32, copy=False)
 
 
 def _nearest(mask, grid, tx=None):
@@ -71,6 +71,15 @@ def _save(d, name, arr):
     np.save(d / name, np.asarray(arr, np.float32))
 
 
+class _Ref:
+    """The reference volume with its head mask and bias-corrected copy, computed once per set."""
+
+    def __init__(self, img, quantitative):
+        self.img = img
+        self.mask = head_mask(img)
+        self.corrected = img if quantitative else n4(img, self.mask)
+
+
 def _bias_corrected(img, mask, quantitative):
     """n4-corrected image; quantitative maps (ADC) stay raw."""
     return img if quantitative else n4(img, mask)
@@ -78,10 +87,9 @@ def _bias_corrected(img, mask, quantitative):
 
 # ---- 3D pairs and X-rays (resampled onto the reference grid) ---------------------------------
 
-def _prep_gridded(d, ref, mov, ref_mask, mov_mask, tx, quantitative, xray):
+def _prep_gridded(d, ref, mov, ref_mask, mov_mask, tx, quantitative, xray, ref_n):
     grid = ref if xray else canonical_grid(ref)
     rm = sitk.GetArrayFromImage(_nearest(ref_mask, grid)) > 0
-    ref_n = _bias_corrected(ref, ref_mask, quantitative)
     mov_n = _bias_corrected(mov, mov_mask, quantitative)
     tx_t = _translation_only(tx, ref)
 
@@ -110,8 +118,8 @@ def _prep_gridded(d, ref, mov, ref_mask, mov_mask, tx, quantitative, xray):
 
 # ---- 2D stacks (native grids, never interpolated through-plane) ------------------------------
 
-def _prep_stack(d, ref, mov, ref_mask, mov_mask, tx, quantitative, plane):
-    ref_arr = _arr(_bias_corrected(ref, ref_mask, quantitative))
+def _prep_stack(d, ref, mov, ref_mask, mov_mask, tx, quantitative, plane, ref_n):
+    ref_arr = _arr(ref_n)
     mov_arr = _arr(_bias_corrected(mov, mov_mask, quantitative))
     rm = sitk.GetArrayFromImage(ref_mask) > 0
     mm = sitk.GetArrayFromImage(mov_mask) > 0
@@ -152,9 +160,11 @@ def prepare_member(set_id, series_uid, progress=None, _ref=None):
     rinfo = pairing.classify(rs, rstudy, rhead)
     xray = (rs.get("modality") or "").upper() in ("CR", "DX")
     quantitative = rinfo.quantitative
-    ref = _ref if _ref is not None else load_volume(ref_uid)
+    if _ref is None:
+        _ref = _Ref(load_volume(ref_uid), quantitative)
+    ref, ref_mask = _ref.img, _ref.mask
     mov = load_volume(series_uid)
-    ref_mask, mov_mask = head_mask(ref), head_mask(mov)
+    mov_mask = head_mask(mov)
     tx = register(ref, mov, ref_mask, mov_mask)
 
     d = cache_dir(set_id, series_uid)
@@ -163,10 +173,10 @@ def prepare_member(set_id, series_uid, progress=None, _ref=None):
     sitk.WriteTransform(tx, str(d / "tx.tfm"))
     if xray or rinfo.is_3d:
         quality, dims, planes, n = _prep_gridded(d, ref, mov, ref_mask, mov_mask, tx,
-                                                 quantitative, xray)
+                                                 quantitative, xray, _ref.corrected)
     else:
         quality, dims, planes, n = _prep_stack(d, ref, mov, ref_mask, mov_mask, tx, quantitative,
-                                               rinfo.plane or "axial")
+                                               rinfo.plane or "axial", _ref.corrected)
     info = {"dims": dims, "planes": planes, "n": n, "quality": float(quality),
             "ref_scanner": pairing.scanner_label(rhead), "mov_scanner": pairing.scanner_label(mhead),
             "ref_date": rdate, "mov_date": mdate, "seq_label": rdesc}
@@ -188,7 +198,9 @@ def prepare_set(set_id, progress=None) -> None:
         ref = None
         ref_err = None
         try:
-            ref = load_volume(s["reference_series_uid"])
+            rs, rstudy, rhead = _series_context(s["reference_series_uid"])[:3]
+            ref = _Ref(load_volume(s["reference_series_uid"]),
+                       pairing.classify(rs, rstudy, rhead).quantitative)
         except _EXPECTED as e:
             rdesc = _series_context(s["reference_series_uid"])[3]
             ref_err = str(e) if rdesc in str(e) else f"{rdesc}: {e}"

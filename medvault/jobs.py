@@ -105,7 +105,7 @@ def enqueue_compare(set_id):
 
 
 def _compare_worker():
-    from .compare import prepare
+    from .compare import prepare, store
     while True:
         jid, set_id = _compare_q.get()
         try:
@@ -115,7 +115,6 @@ def _compare_worker():
                 db.update_job(jid, progress=frac, message=msg)
 
             prepare.prepare_set(set_id, prog)
-            from .compare import store
             s = store.get_set(set_id) or {}
             if s.get("status") == "ready":
                 db.update_job(jid, "done", s.get("message") or "Comparison ready", 1)
