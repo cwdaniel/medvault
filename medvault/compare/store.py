@@ -62,7 +62,7 @@ def _members(set_id):
         "SELECT * FROM compare_members WHERE set_id=? ORDER BY rowid", (set_id,))]
     for m in out:
         info = m.get("info")
-        if isinstance(info, dict) and not info.get("mov_label"):
+        if isinstance(info, dict) and info.get("dims") and not info.get("mov_label"):
             # prepared before info carried the older series' own description: look it up
             row = db.one("SELECT description FROM series WHERE series_uid=?", (m["series_uid"],))
             info["mov_label"] = (row or {}).get("description") or m["series_uid"]
