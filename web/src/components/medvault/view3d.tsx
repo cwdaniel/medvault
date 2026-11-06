@@ -8,12 +8,17 @@
 // (RAS+) itself — nothing here flips or reorients anything.
 
 import * as React from "react"
-import { Niivue, NVImage, SHOW_RENDER, MULTIPLANAR_TYPE, type NiiVueLocation } from "@niivue/niivue"
-import { BoxIcon, LayoutGridIcon, LayersIcon, Loader2Icon, RotateCcwIcon } from "lucide-react"
+import { Niivue, NVImage, NVMesh, SHOW_RENDER, MULTIPLANAR_TYPE, type NiiVueLocation } from "@niivue/niivue"
+import { BoxIcon, LayoutGridIcon, LayersIcon, Loader2Icon, RotateCcwIcon, ScissorsIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Separator } from "@/components/ui/separator"
 import { Slider } from "@/components/ui/slider"
 import { seriesUrl, type SeriesDetail } from "@/lib/api"
+import { ExploreBar } from "./explore-bar"
+import {
+  AXES, AXIS_INDEX, EXPLORE_DEFAULT, NO_CLIP, cameraDir, clipPlanesFor, crossForDepth, dominantAxis, facingOctant,
+  isRemoved, linkedDepth, planeMesh, type Explore, type Vec3,
+} from "./explore3d"
 
 export type Layout = "render" | "multi"
 type Probe = { name: string | null; mm: [number, number, number]; inLabels: boolean }
@@ -48,6 +53,42 @@ function rasText(mm: [number, number, number]) {
   return `${ax(mm[0], "R", "L")} · ${ax(mm[1], "A", "P")} · ${ax(mm[2], "S", "I")} mm`
 }
 
+/** box size in mm per RAS axis (NiiVue's reoriented grid) */
+function extentMM(v: NVImage): Vec3 {
+  const d = v.dimsRAS ?? [3, 1, 1, 1], p = v.pixDimsRAS ?? [1, 1, 1, 1]
+  return [d[1] * p[1], d[2] * p[2], d[3] * p[3]]
+}
+
+const crossOf = (nv: Niivue): Vec3 => [nv.scene.crosshairPos[0], nv.scene.crosshairPos[1], nv.scene.crosshairPos[2]]
+const clipActive = (planes: number[][]) => planes.some((d) => d[0] < 1.8)
+
+/** Write clip planes into NiiVue's scene without drawing (same conversion as setClipPlanes). */
+function writeClipPlanes(nv: Niivue, planes: number[][]) {
+  nv.scene.clipPlaneDepthAziElevs = planes.map((d) => [...d])
+  nv.scene.clipPlanes = planes.map((d) => {
+    const n = nv.sph2cartDeg(d[1], d[2])
+    return [n[0], n[1], n[2], -d[0]]
+  })
+}
+
+/** Create / update / hide the slice-plane mesh; returns the mesh (created lazily, then reused). */
+function syncPlaneMesh(nv: Niivue, mesh: NVMesh | null, g: ReturnType<typeof planeMesh>, opacity: number): NVMesh | null {
+  if (g && !mesh) {
+    mesh = new NVMesh(g.pts, g.tris, "slice planes", g.rgba, opacity, true, nv.gl)
+    nv.addMesh(mesh)
+  } else if (g && mesh) {
+    mesh.pts = g.pts
+    mesh.tris = g.tris
+    mesh.rgba255 = g.rgba
+    mesh.updateMesh(nv.gl)
+  }
+  if (mesh) {
+    mesh.visible = !!g
+    mesh.opacity = opacity
+  }
+  return mesh
+}
+
 async function fetchOk(url: string, signal: AbortSignal): Promise<Response> {
   const r = await fetch(url, { signal })
   if (!r.ok) {
@@ -79,6 +120,13 @@ export function View3D({ series, initialLayout = "render" }: { series: SeriesDet
   const [wlTick, setWlTick] = React.useState(0) // re-apply a preset after NiiVue right-drag changed it
   const [hover, setHover] = React.useState<Probe | null>(null)
   const [picked, setPicked] = React.useState<Probe | null>(null)
+  // Explore: cutaway + slice planes (geometry in explore3d.ts)
+  const [exploreOpen, setExploreOpen] = React.useState(false)
+  const [explore, setExplore] = React.useState<Explore>(EXPLORE_DEFAULT)
+  const [cross, setCross] = React.useState<Vec3>([0.5, 0.5, 0.5]) // crosshair, frac (= the 2D slices)
+  const exploreRef = React.useRef<Explore>(EXPLORE_DEFAULT)
+  const appliedRef = React.useRef<{ planes: number[][]; cutaway: boolean }>({ planes: NO_CLIP, cutaway: false })
+  const meshRef = React.useRef<NVMesh | null>(null)
 
   // ---- create NiiVue on a fresh canvas, load volume (+ labels); dispose on unmount ----------
   React.useEffect(() => {
@@ -105,6 +153,14 @@ export function View3D({ series, initialLayout = "render" }: { series: SeriesDet
       isColorbar: false,
       dragAndDropEnabled: false,
       viewModeHotKey: "", // we own the layout; don't let "V" cycle it behind our back
+      // NiiVue's clip-plane keys ("C" cycles preset planes, "P" the active plane) would change the
+      // cut behind React; the Explore row owns it
+      clipPlaneHotKey: "",
+      cycleClipPlaneHotKey: "",
+      isClipAllVolumes: true, // the organ labels are cut exactly like the scan
+      clipPlaneColor: [0, 0, 0, 0], // no tint: the cut face shows the real scan intensities
+      meshThicknessOn2D: 0, // the slice-plane mesh is for the 3D render only, never the 2D tiles
+      meshXRay: 0.35, // ...and shows faintly where it runs inside the head
       loadingText: "",
       logLevel: "warn",
     })
@@ -124,11 +180,48 @@ export function View3D({ series, initialLayout = "render" }: { series: SeriesDet
       const val = Math.round(lab.getValue(v[0], v[1], v[2]))
       return { ...p, inLabels: true, name: val > 0 ? (namesRef.current[val] ?? `label ${val}`) : null }
     }
+    // a click on the 3D render (see onUp) depth-picks a point. With a cut, NiiVue 0.69's picking
+    // shader still finds label voxels inside the removed part (its overlay pass ignores the clip
+    // planes), so walk the pick away from the camera until it's on the visible cut face. With a
+    // linked cut, a render click names the structure but doesn't move the cut: the cut axis (all
+    // three for a corner) keeps its slice.
+    let renderPick = false
+    let prevCross: Vec3 = [0.5, 0.5, 0.5]
     nv.onLocationChange = (loc: unknown) => {
       if (!alive) return
       const l = loc as NiiVueLocation
-      setPicked(probe(l.mm))
+      let mm: ArrayLike<number> = l.mm
+      if (renderPick && nv.volumes.length) {
+        renderPick = false
+        const { planes, cutaway } = appliedRef.current
+        const e = exploreRef.current
+        const f = crossOf(nv)
+        if (clipActive(planes) && isRemoved(f, planes, cutaway)) {
+          const ext = extentMM(nv.volumes[0])
+          const c = cameraDir(nv.scene.renderAzimuth, nv.scene.renderElevation)
+          const step: Vec3 = [-c[0] / ext[0], -c[1] / ext[1], -c[2] / ext[2]]
+          const s = 0.0025 / Math.max(Math.hypot(step[0], step[1], step[2]), 1e-9)
+          for (let k = 0; k < 800 && isRemoved(f, planes, cutaway); k++) for (let i = 0; i < 3; i++) f[i] += step[i] * s
+          for (let i = 0; i < 3; i++) f[i] = Math.min(1, Math.max(0, f[i]))
+          mm = nv.frac2mm(f)
+        }
+        const next: Vec3 = [...f]
+        if (e.cut && e.linked) {
+          const locked = e.corner ? [0, 1, 2] : [AXIS_INDEX[dominantAxis(e)]]
+          for (const i of locked) next[i] = prevCross[i]
+        }
+        if (next.some((v, i) => v !== nv.scene.crosshairPos[i])) {
+          for (let i = 0; i < 3; i++) nv.scene.crosshairPos[i] = next[i]
+          requestAnimationFrame(() => { if (alive) nv.drawScene() })
+        }
+      }
+      setPicked(probe(mm))
+      prevCross = crossOf(nv)
+      setCross(prevCross)
     }
+    // anything NiiVue itself does to the clip planes (right-drag in the render rotates the active
+    // plane, scroll over the render would move its depth) is undone: the Explore row owns the cut
+    nv.onClipPlaneChange = () => writeClipPlanes(nv, appliedRef.current.planes)
 
     // hover: NiiVue only reports clicks, so look the label up ourselves on the 2D slice tiles
     let raf = 0
@@ -154,7 +247,9 @@ export function View3D({ series, initialLayout = "render" }: { series: SeriesDet
       const r = canvas.getBoundingClientRect(), dpr = nv.uiData.dpr || 1
       if (nv.inRenderTile((e.clientX - r.left) * dpr, (e.clientY - r.top) * dpr) < 0) return
       nv.uiData.mouseDepthPicker = true
+      renderPick = true
       nv.drawScene()
+      renderPick = false
       nv.drawScene()
     }
     canvas.addEventListener("pointermove", onMove)
@@ -164,6 +259,21 @@ export function View3D({ series, initialLayout = "render" }: { series: SeriesDet
     // the page itself must never scroll under the 3D view (NiiVue handles zoom/slice on the canvas)
     const stopWheel = (e: WheelEvent) => e.preventDefault()
     host.addEventListener("wheel", stopWheel, { passive: false })
+    // With a cut active NiiVue turns scroll-over-the-render into "move the clip plane" (sliceScroll3D).
+    // Keep scroll = zoom everywhere (Depth is the cut control): zoom exactly like NiiVue does
+    // (x1.1 / x0.9, clamped 0.5..2) and stop the event before NiiVue's canvas listener sees it.
+    const zoomWheel = (e: WheelEvent) => {
+      if (!clipActive(appliedRef.current.planes) || !nv.volumes.length) return
+      const r = canvas.getBoundingClientRect(), dpr = nv.uiData.dpr || 1
+      if (nv.inRenderTile((e.clientX - r.left) * dpr, (e.clientY - r.top) * dpr) < 0) return
+      e.preventDefault()
+      e.stopPropagation()
+      const z = nv.scene.volScaleMultiplier
+      // same direction as NiiVue (measured in 0.69: wheel up, deltaY < 0, zooms out)
+      nv.scene.volScaleMultiplier = e.deltaY < 0 ? Math.max(0.5, z * 0.9) : Math.min(2, z * 1.1)
+      nv.drawScene()
+    }
+    host.addEventListener("wheel", zoomWheel, { capture: true, passive: false })
 
     ;(async () => {
       try {
@@ -224,8 +334,10 @@ export function View3D({ series, initialLayout = "render" }: { series: SeriesDet
           setLegend(ids.map((id, k) => ({ id, name: names[id], rgb: cols[k] })))
           setHasLabelVol(true)
         }
+        nv.setClipPlaneColor([0, 0, 0, 0])
         nv.setRenderAzimuthElevation(...FRONT)
         nv.setSliceType(nv.sliceTypeRender)
+        setCross(crossOf(nv))
         setPhase("ready")
       } catch (e) {
         if (alive && !abort.signal.aborted) { setError((e as Error).message); setPhase("error") }
@@ -241,7 +353,9 @@ export function View3D({ series, initialLayout = "render" }: { series: SeriesDet
       canvas.removeEventListener("pointerdown", onDown)
       canvas.removeEventListener("pointerup", onUp)
       host.removeEventListener("wheel", stopWheel)
+      host.removeEventListener("wheel", zoomWheel, { capture: true })
       nvRef.current = null
+      meshRef.current = null // freed with the GL context below
       try { nv.cleanup() } catch { /* not attached yet */ }
       try {
         nv.volumes = []
@@ -272,6 +386,24 @@ export function View3D({ series, initialLayout = "render" }: { series: SeriesDet
     nv.setOpacity(1, showLabels ? labelOpacity : 0)
   }, [showLabels, labelOpacity, hasLabelVol, phase])
 
+  React.useEffect(() => { exploreRef.current = explore }, [explore])
+
+  // cut + slice planes -> NiiVue, whenever the controls or the crosshair (= the 2D slices) change
+  React.useEffect(() => {
+    const nv = nvRef.current
+    if (phase !== "ready" || !nv || !nv.volumes.length) return
+    const applied = clipPlanesFor(explore, cross, extentMM(nv.volumes[0]))
+    appliedRef.current = applied
+    nv.opts.isClipPlanesCutaway = applied.cutaway
+    nv.uiData.activeClipPlaneIndex = 0
+    // slice planes: one mesh, rebuilt in place (frame only on the plane(s) a linked cut lies on)
+    const axes = AXES.filter((a) => explore.planes[a])
+    const frameOnly = !explore.cut || !explore.linked ? [] : explore.corner ? AXES : [dominantAxis(explore)]
+    const g = planeMesh(axes, cross, (f) => nv.frac2mm(f, 0, true), frameOnly)
+    meshRef.current = syncPlaneMesh(nv, meshRef.current, g, explore.planeOpacity)
+    nv.setClipPlanes(applied.planes) // draws
+  }, [explore, cross, phase])
+
   React.useEffect(() => {
     const nv = nvRef.current, auto = autoRef.current
     if (phase !== "ready" || !nv || !auto || !nv.volumes.length) return
@@ -299,6 +431,30 @@ export function View3D({ series, initialLayout = "render" }: { series: SeriesDet
 
   const info = hover ?? picked
   const ready = phase === "ready"
+  const depth = explore.linked ? linkedDepth(explore, cross) : explore.depth
+  const onDepth = (t: number) => {
+    if (!explore.linked) { setExplore((x) => ({ ...x, cut: true, depth: t })); return }
+    if (!explore.cut) setExplore((x) => ({ ...x, cut: true }))
+    const nv = nvRef.current
+    const d = nv?.volumes[0]?.dimsRAS
+    if (!nv || !d) return
+    // linked: Depth moves the slice itself (whole voxels, so the 2D tiles land on a voxel centre)
+    const want = crossForDepth(explore, cross, t)
+    for (let i = 0; i < 3; i++) {
+      const n = d[i + 1]
+      nv.scene.crosshairPos[i] = (Math.min(n - 1, Math.max(0, Math.round(want[i] * n - 0.5))) + 0.5) / n
+    }
+    nv.createOnLocationChange()
+    nv.drawScene()
+  }
+  const onCorner = () => {
+    const nv = nvRef.current
+    const octant = nv ? facingOctant(nv.scene.renderAzimuth, nv.scene.renderElevation) : EXPLORE_DEFAULT.octant
+    setExplore((x) => ({ ...x, cut: true, linked: true, corner: true, octant }))
+  }
+  const where = `${series.body_part ?? ""} ${series.description ?? ""}`
+  // (brain MRs are often tagged CSPINE / NECK by the scanner)
+  const noun = /head|brain|skull|neuro|cran|orbit|sinus|c-?spine|neck/i.test(where) || (!isCT && !series.body_part) ? "the head" : "the scan"
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -311,6 +467,11 @@ export function View3D({ series, initialLayout = "render" }: { series: SeriesDet
           <LayoutGridIcon /> Slices + 3D
         </Button>
         <Button size="xs" variant="ghost" onClick={resetView} disabled={!ready} title="Reset rotation and zoom"><RotateCcwIcon /> Reset</Button>
+        <Button size="xs" variant={exploreOpen || explore.cut ? "secondary" : "ghost"} aria-expanded={exploreOpen}
+          onClick={() => setExploreOpen(!exploreOpen)} disabled={!ready}
+          title="Explore inside: cut into the scan and show where the slices are, while you rotate">
+          <ScissorsIcon /> Explore{explore.cut && !exploreOpen ? " (cut on)" : ""}
+        </Button>
         <Separator orientation="vertical" className="mx-1 h-4 data-vertical:self-auto" />
         {isCT ? CT_PRESETS.map((p) => (
           <Button key={p.id} size="xs" variant={preset === p.id ? "secondary" : "ghost"} aria-pressed={preset === p.id}
@@ -346,6 +507,11 @@ export function View3D({ series, initialLayout = "render" }: { series: SeriesDet
           Drag = rotate · Scroll = zoom · Click = {hasLabelVol ? "name structure" : "show position"}{layout === "multi" ? " · Right-drag = contrast" : ""}
         </span>
       </div>
+
+      {exploreOpen && (
+        <ExploreBar e={explore} set={setExplore} depth={depth} onDepth={onDepth} onCorner={onCorner}
+          disabled={!ready} noun={noun} hasLabels={hasLabelVol && showLabels} />
+      )}
 
       {/* canvas host (the canvas is created/removed by the effect above) */}
       <div className="relative min-h-0 flex-1 overflow-hidden bg-black">
