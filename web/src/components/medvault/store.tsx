@@ -90,6 +90,13 @@ export const segResult = (s: SeriesDetail | null) =>
   ((s?.findings || []).find((f) => f.kind === "totalseg")?.content as SegResult | undefined) ?? null
 export const hasOverlay = (s: SeriesDetail | null) => !!segResult(s)?.overlay
 
+/** Leaving the walkthrough for another part of the app: drop its #appointment/<id> from the
+ * address, so a reload doesn't go back into it. Done in the navigation itself, never in a view
+ * effect (that would also strip the hash on a cold load of #appointment/<id>). */
+const dropApptHash = () => {
+  if (location.hash.startsWith("#appointment/")) history.replaceState(null, "", location.pathname + location.search)
+}
+
 export function MVProvider({ children }: { children: React.ReactNode }) {
   const [status, setStatus] = React.useState<Status | null>(null)
   const [studies, setStudies] = React.useState<StudySummary[]>([])
@@ -144,6 +151,7 @@ export function MVProvider({ children }: { children: React.ReactNode }) {
   }, [])
 
   const openStudy = React.useCallback(async (uid: string, keepSeries = false, want?: string) => {
+    dropApptHash()
     try {
       const st = await api<Study>(`/api/studies/${enc(uid)}`)
       const prevSeries = keepSeries ? seriesRef.current?.series_uid : null
@@ -169,17 +177,17 @@ export function MVProvider({ children }: { children: React.ReactNode }) {
 
   // leaving for another part of the app ends "Back to the walkthrough" (browsing studies, series
   // and tags keeps it: the user may look at a few series before going back)
-  const openChat = React.useCallback(() => { setApptReturn(null); setView({ kind: "chat" }) }, [])
-  const openCompare = React.useCallback((setId?: number) => { setApptReturn(null); setView({ kind: "compare", setId }) }, [])
-  const openReport = React.useCallback((reportId?: number) => { setApptReturn(null); setView({ kind: "report", reportId }) }, [])
-  const openQuestions = React.useCallback(() => { setApptReturn(null); setView({ kind: "questions" }) }, [])
+  const openChat = React.useCallback(() => { dropApptHash(); setApptReturn(null); setView({ kind: "chat" }) }, [])
+  const openCompare = React.useCallback((setId?: number) => { dropApptHash(); setApptReturn(null); setView({ kind: "compare", setId }) }, [])
+  const openReport = React.useCallback((reportId?: number) => { dropApptHash(); setApptReturn(null); setView({ kind: "report", reportId }) }, [])
+  const openQuestions = React.useCallback(() => { dropApptHash(); setApptReturn(null); setView({ kind: "questions" }) }, [])
   const openAppointment = React.useCallback((reportId: number) => {
     setApptReturn(null)
     setView({ kind: "appointment", reportId })
     // keep the address in step (replaceState: no hashchange), so a reload stays in the walkthrough
     history.replaceState(null, "", `${location.pathname}${location.search}#appointment/${reportId}`)
   }, [])
-  const closeStudy = React.useCallback(() => { setApptReturn(null); setStudy(null); setSeries(null); setTagFocus(null); setTagDraft(null); setView({ kind: "empty" }) }, [])
+  const closeStudy = React.useCallback(() => { dropApptHash(); setApptReturn(null); setStudy(null); setSeries(null); setTagFocus(null); setTagDraft(null); setView({ kind: "empty" }) }, [])
 
   // each openTag call takes a number; an older call that finishes late stops at its next step
   const openTagSeq = React.useRef(0)
