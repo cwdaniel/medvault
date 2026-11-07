@@ -166,15 +166,23 @@ export function MVProvider({ children }: { children: React.ReactNode }) {
   const openQuestions = React.useCallback(() => { setView({ kind: "questions" }) }, [])
   const closeStudy = React.useCallback(() => { setStudy(null); setSeries(null); setTagFocus(null); setTagDraft(null); setView({ kind: "empty" }) }, [])
 
+  // each openTag call takes a number; an older call that finishes late stops at its next step
+  const openTagSeq = React.useRef(0)
   const openTag = React.useCallback(async (t: { id: number; study_uid: string; series_uid: string }) => {
+    const seq = ++openTagSeq.current
+    const stale = () => seq !== openTagSeq.current
     if (studyRef.current?.study_uid !== t.study_uid) await openStudy(t.study_uid, false, t.series_uid)
     else setView({ kind: "study" })
-    if (studyRef.current?.study_uid !== t.study_uid) return // couldn't open it (openStudy toasted)
+    if (stale() || studyRef.current?.study_uid !== t.study_uid) return // superseded, or couldn't open it (openStudy toasted)
     if (seriesRef.current?.series_uid !== t.series_uid) {
-      try { await openSeries(t.series_uid) } catch (e) { toast.error(`Couldn't open the series: ${(e as Error).message}`); return }
+      try { await openSeries(t.series_uid) } catch (e) { if (!stale()) toast.error(`Couldn't open the series: ${(e as Error).message}`); return }
+      if (stale()) return
     }
-    try { setIdx((await locateTag(t.id, t.series_uid)).image_index) }
-    catch (e) { toast.error((e as Error).message) }
+    try {
+      const at = await locateTag(t.id, t.series_uid)
+      if (stale()) return
+      setIdx(at.image_index)
+    } catch (e) { if (stale()) return; toast.error((e as Error).message) }
     setTab("tags")
     setTagFocus(t.id)
   }, [openStudy, openSeries, setIdx])

@@ -156,7 +156,7 @@
 
 /* scan tags (tag-layer.tsx); colour comes from the tag via `color` */
 .tags { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; overflow:visible }
-.tags.drawing { pointer-events:auto; cursor:crosshair }
+.tags.drawing { pointer-events:auto; cursor:crosshair; touch-action:none }
 .tags .halo, .tags .line { fill:none; vector-effect:non-scaling-stroke; stroke-linejoin:round; stroke-linecap:round }
 .tags .halo { stroke:#000; stroke-opacity:.65; stroke-width:4 }
 .tags .line { stroke:currentColor; stroke-width:2 }
@@ -165,8 +165,11 @@
 .tags polygon.line { fill:color-mix(in oklch, currentColor 10%, transparent) }
 .tags .dot { fill:currentColor; stroke:#000; stroke-width:1.5; vector-effect:non-scaling-stroke }
 .tags text { fill:currentColor; font-weight:700; paint-order:stroke; stroke:#000; stroke-linejoin:round }
-.tags g.tag { pointer-events:visiblePainted; cursor:pointer }
-.tags.drawing g.tag { pointer-events:none }
+/* only the lines, dot and label are clickable: the tinted inside of an outline lets clicks through */
+.tags g.tag { pointer-events:none; cursor:pointer }
+.tags g.tag .halo, .tags g.tag .line { pointer-events:visibleStroke }
+.tags g.tag .dot, .tags g.tag text { pointer-events:visiblePainted }
+.tags.drawing g.tag, .tags.drawing g.tag * { pointer-events:none }
 .tags g.tag.mapped { opacity:.7 }
 .tags g.tag.hot .line { stroke-width:3.5 }
 .tags g.draft { color:var(--info); pointer-events:none }
@@ -175,7 +178,9 @@
 .tags g.chip.mapped rect { stroke-dasharray:2 3 }
 .tags g.chip circle { fill:currentColor }
 .tags g.chip text { fill:#fff; font-weight:600; stroke:none }
-.tags g.chip:hover rect { fill-opacity:.95 }
+.tags g.chip:hover rect, .tags g.chip:focus-visible rect { fill-opacity:.95 }
+.tags g.chip:focus-visible rect { stroke-width:3 }
+.tags g.chip:focus { outline:none }
 
 @media print {
   .no-print { display:none !important }

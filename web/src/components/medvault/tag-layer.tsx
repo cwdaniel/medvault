@@ -20,7 +20,7 @@ import {
 
 const DRAG_PX = 4 // screen px a press must move to count as drawing an outline
 
-export function TagLayer({ uid, idx, imgRef, nat, tool, draft, focus, tick, onDraw, onOpen, onJump }: {
+export function TagLayer({ uid, idx, imgRef, nat, tool, draft, focus, tick, onDraw, onOpen, onJump, onDrawing }: {
   uid: string
   idx: number
   imgRef: React.RefObject<HTMLImageElement | null>
@@ -32,6 +32,8 @@ export function TagLayer({ uid, idx, imgRef, nat, tool, draft, focus, tick, onDr
   onDraw: (d: Draft) => void
   onOpen: (t: Tag, mapped: boolean) => void
   onJump: (t: Tag) => void
+  /** a press-drag starts (true) / ends (false): the viewer holds image changes meanwhile */
+  onDrawing: (active: boolean) => void
 }) {
   // tags + the image's pixel grid, fetched per image (and again when tags change)
   const key = `${uid}:${idx}:${tick}`
@@ -50,13 +52,17 @@ export function TagLayer({ uid, idx, imgRef, nat, tool, draft, focus, tick, onDr
   const dims = cur?.dims ?? (got?.key.startsWith(`${uid}:${idx}:`) ? got.dims : null) ?? (nat ? { cols: nat.w, rows: nat.h } : null)
 
   // ---- drawing ------------------------------------------------------------------------------
-  const drawing = React.useRef<{ id: number; sx: number; sy: number; lx: number; ly: number; moved: boolean; pts: Pt[] } | null>(null)
-  const [live, setLive] = React.useState<Pt[] | null>(null)
+  // the image index and pixel grid are captured at press time, so a drawing always belongs to the
+  // image it started on (if that image changes anyway, the drawing is dropped)
+  type Drawing = { id: number; idx: number; dims: { cols: number; rows: number }; sx: number; sy: number; lx: number; ly: number; moved: boolean; pts: Pt[] }
+  const drawing = React.useRef<Drawing | null>(null)
+  const [live, setLive] = React.useState<{ idx: number; pts: Pt[] } | null>(null)
+  const stop = () => { drawing.current = null; setLive(null); onDrawing(false) }
 
   /** client (screen) position → image pixel (x = column, y = row; centres at integers) */
-  const toPx = (cx: number, cy: number, clamp: boolean): Pt | null => {
+  const toPx = (cx: number, cy: number, clamp: boolean, grid = dims): Pt | null => {
     const img = imgRef.current
-    if (!img?.naturalWidth || !dims) return null
+    if (!img?.naturalWidth || !grid) return null
     const b = img.getBoundingClientRect()
     const sc = Math.min(b.width / img.naturalWidth, b.height / img.naturalHeight)
     const w = img.naturalWidth * sc, h = img.naturalHeight * sc
@@ -64,17 +70,18 @@ export function TagLayer({ uid, idx, imgRef, nat, tool, draft, focus, tick, onDr
     let u = (cx - ox) / w, v = (cy - oy) / h
     if (!clamp && (u < 0 || u > 1 || v < 0 || v > 1)) return null
     u = Math.min(1, Math.max(0, u)); v = Math.min(1, Math.max(0, v))
-    return [u * dims.cols - 0.5, v * dims.rows - 0.5]
+    return [u * grid.cols - 0.5, v * grid.rows - 0.5]
   }
 
   const onPointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
-    if (!tool || e.button !== 0 || !cur) return // !cur: this image's pixel grid hasn't arrived yet
+    if (!tool || e.button !== 0 || !cur || !dims || drawing.current) return // !cur: this image's grid hasn't arrived yet
     const p = toPx(e.clientX, e.clientY, false)
     if (!p) return
     e.preventDefault()
     e.currentTarget.setPointerCapture(e.pointerId)
-    drawing.current = { id: e.pointerId, sx: e.clientX, sy: e.clientY, lx: e.clientX, ly: e.clientY, moved: false, pts: [p] }
-    setLive(null)
+    drawing.current = { id: e.pointerId, idx, dims, sx: e.clientX, sy: e.clientY, lx: e.clientX, ly: e.clientY, moved: false, pts: [p] }
+    setLive({ idx, pts: [] })
+    onDrawing(true)
   }
   const onPointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
     const d = drawing.current
@@ -82,35 +89,38 @@ export function TagLayer({ uid, idx, imgRef, nat, tool, draft, focus, tick, onDr
     if (Math.hypot(e.clientX - d.lx, e.clientY - d.ly) < 1) return // one sample per screen pixel
     d.lx = e.clientX; d.ly = e.clientY
     if (!d.moved && Math.hypot(e.clientX - d.sx, e.clientY - d.sy) >= DRAG_PX) d.moved = true
-    const p = toPx(e.clientX, e.clientY, true)
+    const p = toPx(e.clientX, e.clientY, true, d.dims)
     if (p) d.pts.push(p)
-    if (d.moved) setLive([...d.pts])
+    if (d.moved) setLive({ idx: d.idx, pts: [...d.pts] })
   }
   const onPointerUp = (e: React.PointerEvent<SVGSVGElement>) => {
     const d = drawing.current
     if (!d || e.pointerId !== d.id) return
-    drawing.current = null
-    setLive(null)
-    if (!d.moved || d.pts.length < 3) { onDraw({ image_index: idx, point: d.pts[0] }); return }
+    stop()
+    // the tool was switched off, or the image changed under the drag: drop it
+    if (!tool || d.idx !== idx) return
+    if (!d.moved || d.pts.length < 3) { onDraw({ image_index: d.idx, point: d.pts[0] }); return }
     let pts = d.pts
     if (pts.length > MAX_OUTLINE_POINTS) { // very long drags: keep an even subset
       const k = Math.ceil(pts.length / MAX_OUTLINE_POINTS)
       pts = pts.filter((_, j) => j % k === 0)
     }
-    onDraw({ image_index: idx, point: centroid(pts), outline: pts })
+    onDraw({ image_index: d.idx, point: centroid(pts), outline: pts })
   }
-  // Esc while dragging cancels the outline (capture phase: runs before the viewer's own keys)
+  // Esc from the press on cancels the drawing (capture phase: runs before the viewer's own keys)
+  const pressed = !!live
   React.useEffect(() => {
-    if (!live) return
+    if (!pressed) return
     const h = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || !drawing.current) return
       e.preventDefault()
       drawing.current = null
       setLive(null)
+      onDrawing(false)
     }
     window.addEventListener("keydown", h, true)
     return () => window.removeEventListener("keydown", h, true)
-  }, [live])
+  }, [pressed, onDrawing])
 
   if (!dims) return null
   const { cols, rows } = dims
@@ -125,7 +135,7 @@ export function TagLayer({ uid, idx, imgRef, nat, tool, draft, focus, tick, onDr
       className={tool ? "tags drawing" : "tags"}
       viewBox={`-0.5 -0.5 ${cols} ${rows}`} preserveAspectRatio="xMidYMid meet"
       onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp}
-      onPointerCancel={() => { drawing.current = null; setLive(null) }}
+      onPointerCancel={() => { if (drawing.current) stop() }}
       onClick={(e) => { if (tool) e.stopPropagation() }} // no click-to-name while tagging
     >
       {tool && <rect x={-0.5} y={-0.5} width={cols} height={rows} fill="transparent" />}
@@ -167,8 +177,9 @@ export function TagLayer({ uid, idx, imgRef, nat, tool, draft, focus, tick, onDr
         const y = rows - 0.5 - (k + 1) * (h + fs * 0.35)
         return (
           <g key={`chip${mapped ? "m" : "o"}${tag.id}`} className={`chip${mapped ? " mapped" : ""}`} style={{ color: tagColor(tag) }}
-            role="button" onPointerDown={(e) => e.stopPropagation()}
-            onClick={(e) => { e.stopPropagation(); onJump(tag) }}>
+            role="button" tabIndex={0} aria-label={text} onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => { e.stopPropagation(); onJump(tag) }}
+            onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); e.stopPropagation(); onJump(tag) } }}>
             <title>{mapped ? `Jump to this tag (from ${from_date} · approximate)` : "Jump to the image with this tag"}</title>
             <rect x={x} y={y} width={w} height={h} rx={h / 2} />
             <circle cx={x + h / 2} cy={y + h / 2} r={fs * 0.28} />
@@ -182,10 +193,10 @@ export function TagLayer({ uid, idx, imgRef, nat, tool, draft, focus, tick, onDr
           <circle className="dot" cx={draft.point[0]} cy={draft.point[1]} r={r} />
         </g>
       )}
-      {live && live.length > 1 && (
+      {live && live.idx === idx && live.pts.length > 1 && (
         <g className="tag draft">
-          <polyline className="halo" points={path(live)} />
-          <polyline className="line" points={path(live)} />
+          <polyline className="halo" points={path(live.pts)} />
+          <polyline className="line" points={path(live.pts)} />
         </g>
       )}
     </svg>

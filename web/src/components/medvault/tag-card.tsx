@@ -14,7 +14,7 @@ import { Textarea } from "@/components/ui/textarea"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { fmtDate, post } from "@/lib/api"
 import {
-  MAX_TEXT, MAX_TITLE, PALETTE, STATUSES, createTag, deleteTag, getTag, tagColor, updateTag,
+  COLOR_NAME, MAX_TEXT, MAX_TITLE, PALETTE, STATUSES, createTag, deleteTag, getTag, tagColor, updateTag,
   type Draft, type Tag, type TagStatus,
 } from "@/lib/tags-api"
 import { cn } from "@/lib/utils"
@@ -44,6 +44,7 @@ export function TagCard({ tagId, draft, onClose, onCreated, onShow3d }: {
     title: "", note: "", question: "", color: null, status: "open", answer: "",
   }))
   const [saving, setSaving] = React.useState(false)
+  const savingRef = React.useRef(false) // a ref too: two Enters in one tick both see the old state
   const [err, setErr] = React.useState<string | null>(null)
   const isNew = tagId == null
 
@@ -59,8 +60,9 @@ export function TagCard({ tagId, draft, onClose, onCreated, onShow3d }: {
   const dirty = !!tag && (["title", "note", "question", "answer"] as const).some((k) => f[k] !== fromTag(tag)[k])
 
   const save = async () => {
+    if (savingRef.current) return // Enter pressed again while the first save is in flight
     if (!f.title.trim()) { setErr("Give the tag a short title"); return }
-    setSaving(true); setErr(null)
+    savingRef.current = true; setSaving(true); setErr(null)
     try {
       if (isNew && draft && series && study) {
         const t = await createTag({
@@ -76,15 +78,16 @@ export function TagCard({ tagId, draft, onClose, onCreated, onShow3d }: {
         const t = await updateTag(tag.id, { title: f.title.trim(), note: f.note, question: f.question, answer: f.answer })
         setTag(t); setF(fromTag(t)); bumpTags()
       }
-    } catch (e) { setErr((e as Error).message) } finally { setSaving(false) }
+    } catch (e) { setErr((e as Error).message) } finally { savingRef.current = false; setSaving(false) }
   }
   // status and colour of a saved tag change straight away (handy while talking to the doctor)
   const quick = async (k: "status" | "color", v: string) => {
     if (k === "color" && !tag && f.color === v) { set("color", null); return } // new tag: click again = automatic
+    const before = f[k]
     setF((o) => ({ ...o, [k]: v }))
     if (!tag) return
     try { const t = await updateTag(tag.id, { [k]: v }); setTag(t); bumpTags() }
-    catch (e) { setErr((e as Error).message) }
+    catch (e) { setF((o) => ({ ...o, [k]: before })); setErr((e as Error).message) } // back to what is saved
   }
   const remove = async () => {
     if (!tag || !confirm(`Delete the tag “${tag.title}”? Reports that include it will say it was deleted.`)) return
@@ -132,7 +135,7 @@ export function TagCard({ tagId, draft, onClose, onCreated, onShow3d }: {
           <div className="flex items-center gap-1.5" role="radiogroup" aria-label="Colour">
             <span className="mr-1 text-xs text-muted-foreground">Colour</span>
             {PALETTE.map((c) => (
-              <button key={c} role="radio" aria-checked={f.color === c} title={c} onClick={() => quick("color", c)}
+              <button key={c} role="radio" aria-checked={f.color === c} aria-label={COLOR_NAME[c] ?? c} title={COLOR_NAME[c] ?? c} onClick={() => quick("color", c)}
                 className={cn("flex size-5 items-center justify-center rounded-full ring-offset-2 ring-offset-card", f.color === c && "ring-2 ring-foreground")}
                 style={{ background: c }}>
                 {f.color === c && <CheckIcon className="size-3 text-black" />}
@@ -142,8 +145,8 @@ export function TagCard({ tagId, draft, onClose, onCreated, onShow3d }: {
           {!isNew && (
             <>
               <div className="grid gap-1">
-                <Label>Status</Label>
-                <ToggleGroup size="sm" variant="outline" spacing={0} value={[f.status]} onValueChange={(v) => v[0] && quick("status", v[0] as TagStatus)}>
+                <Label id="mv-tag-status">Status</Label>
+                <ToggleGroup aria-labelledby="mv-tag-status" size="sm" variant="outline" spacing={0} value={[f.status]} onValueChange={(v) => v[0] && quick("status", v[0] as TagStatus)}>
                   {STATUSES.map((s) => <ToggleGroupItem key={s.v} value={s.v} className="px-2.5 text-xs">{s.label}</ToggleGroupItem>)}
                 </ToggleGroup>
               </div>

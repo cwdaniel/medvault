@@ -38,7 +38,7 @@ export function TagRow({ t, sub, current, onOpen, onMove, first, last }: {
   onMove: (dir: -1 | 1) => void; first: boolean; last: boolean
 }) {
   return (
-    <div role="button" tabIndex={0} onClick={onOpen} onKeyDown={(e) => { if (e.key === "Enter") onOpen() }}
+    <div role="button" tabIndex={0} onClick={onOpen} onKeyDown={(e) => { if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); onOpen() } }}
       className={cn("group flex cursor-pointer gap-2 rounded-lg border bg-card p-2.5 transition-colors hover:border-info/60",
         current && "ring-1 ring-info/70")}>
       <span className="mt-1 size-3 shrink-0 rounded-full" style={{ background: tagColor(t) }} />

@@ -65,6 +65,12 @@ export function Viewer() {
   const uid = series?.series_uid
   const idxRef = React.useRef(idx)
   React.useEffect(() => { idxRef.current = idx }, [idx])
+  // true while a Tag-tool press-drag is in progress: wheel, arrows and playback hold the image
+  const drawingRef = React.useRef(false)
+  const onDrawing = React.useCallback((active: boolean) => {
+    drawingRef.current = active
+    if (active) setPlaying(false)
+  }, [])
 
   const imgUrl = React.useCallback((i: number) => {
     if (!uid) return ""
@@ -113,7 +119,7 @@ export function Viewer() {
   React.useEffect(() => {
     const el = stageRef.current
     if (!el) return
-    const h = (e: WheelEvent) => { e.preventDefault(); setIdx(idxRef.current + (e.deltaY > 0 ? 1 : -1)) }
+    const h = (e: WheelEvent) => { e.preventDefault(); if (!drawingRef.current) setIdx(idxRef.current + (e.deltaY > 0 ? 1 : -1)) }
     el.addEventListener("wheel", h, { passive: false })
     return () => el.removeEventListener("wheel", h)
   }, [setIdx, uid, in3d]) // in3d: the stage is a new element after leaving 3D
@@ -122,7 +128,7 @@ export function Viewer() {
   React.useEffect(() => {
     if (!playing || n < 2 || in3d) return
     const ms = series?.modality === "CT" || series?.modality === "MR" ? 80 : 120
-    const t = setInterval(() => setIdx((idxRef.current + 1) % n), ms)
+    const t = setInterval(() => { if (!drawingRef.current) setIdx((idxRef.current + 1) % n) }, ms)
     return () => clearInterval(t)
   }, [playing, n, series?.modality, setIdx, in3d])
 
@@ -144,6 +150,7 @@ export function Viewer() {
       const t = document.activeElement?.tagName
       if (!uid || t === "INPUT" || t === "TEXTAREA" || (document.activeElement as HTMLElement)?.isContentEditable) return
       if (in3d || t === "CANVAS") return // 3D view open: NiiVue handles keys on its own canvas
+      if (drawingRef.current && e.key !== "Escape") return // hold the image while drawing a tag
       if (e.key === "ArrowDown" || e.key === "ArrowRight") setIdx(idxRef.current + 1)
       else if (e.key === "ArrowUp" || e.key === "ArrowLeft") setIdx(idxRef.current - 1)
       else if (e.key === " ") { e.preventDefault(); setPlaying((p) => !p) }
@@ -302,7 +309,7 @@ export function Viewer() {
               </svg>
             )}
             <TagLayer uid={series.series_uid} idx={idx} imgRef={imgRef} nat={nat} tool={tool} draft={draft}
-              focus={tagFocus} tick={tagTick} onDraw={onDraw} onOpen={openCard} onJump={jumpTo} />
+              focus={tagFocus} tick={tagTick} onDraw={onDraw} onOpen={openCard} onJump={jumpTo} onDrawing={onDrawing} />
           </>
         )}
         <div className="pointer-events-none absolute top-2 left-3 text-xs leading-relaxed text-white/85 [text-shadow:0_1px_2px_#000]">

@@ -74,6 +74,9 @@ export type NewTag = {
 
 /** The server's default palette (medvault/tags/api.py PALETTE). */
 export const PALETTE = ["#ef4444", "#f59e0b", "#22c55e", "#06b6d4", "#3b82f6", "#a855f7", "#ec4899"]
+export const COLOR_NAME: Record<string, string> = {
+  "#ef4444": "Red", "#f59e0b": "Amber", "#22c55e": "Green", "#06b6d4": "Cyan", "#3b82f6": "Blue", "#a855f7": "Purple", "#ec4899": "Pink",
+}
 export const STATUSES: { v: TagStatus; label: string }[] = [
   { v: "open", label: "Open" }, { v: "asked", label: "Asked" }, { v: "answered", label: "Answered" },
 ]
