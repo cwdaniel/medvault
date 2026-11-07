@@ -30,7 +30,7 @@ import {
   MAX_TEXT, MAX_TITLE, STATUSES, getTag, mappedInfo, snapshotUrl, tagColor, updateTag,
   type MappedInfo, type Tag, type TagStatus,
 } from "@/lib/tags-api"
-import { KIND_NAME, measureColor, measureName, measureSnapshotUrl, type ChainEntry } from "@/lib/measure-api"
+import { KIND_NAME, measureColor, measureName, measureSnapshotUrl, noPictureText, type ChainEntry } from "@/lib/measure-api"
 import { cn } from "@/lib/utils"
 import { ChainLine } from "./measure-card"
 import { RichText } from "./rich-text"
@@ -409,7 +409,7 @@ function MeasureItemCard({ item, index, count, onMove, onRemove, onSave }: {
               <img src={src} alt={`${measureName(m)} on the ${date || ""} scan`} loading="lazy" className="absolute inset-0 size-full object-contain"
                 onError={() => setImgGone(src)} />
             ) : (
-              <div className="absolute inset-0 flex items-center justify-center p-2 text-center text-[11px] text-white/70">No picture (measured in 3D only)</div>
+              <div className="absolute inset-0 flex items-center justify-center p-2 text-center text-[11px] text-white/70">{noPictureText(m)}</div>
             )}
           </div>
           <figcaption className="mt-1 text-[11px] leading-snug">

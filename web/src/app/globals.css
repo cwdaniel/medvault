@@ -192,8 +192,7 @@
 .measures .line.dotted { stroke-dasharray:2 4 }
 .measures polygon.line { fill:color-mix(in oklch, currentColor 10%, transparent) }
 .measures .guide { stroke:currentColor; stroke-width:1.25; stroke-dasharray:3 4; opacity:.8 }
-.measures .end, .measures .cut, .measures .handle { fill:currentColor; stroke:#000; stroke-width:1.25; vector-effect:non-scaling-stroke }
-.measures .handle { fill:#fff }
+.measures .end, .measures .cut { fill:currentColor; stroke:#000; stroke-width:1.25; vector-effect:non-scaling-stroke }
 .measures .ring { fill:none; stroke:currentColor; stroke-width:2.5; vector-effect:non-scaling-stroke }
 .measures text { fill:currentColor; paint-order:stroke; stroke:#000; stroke-linejoin:round }
 .measures g.measure { pointer-events:none; cursor:pointer }
@@ -201,6 +200,9 @@
 .measures g.measure text, .measures g.measure .end, .measures g.measure .ring { pointer-events:visiblePainted }
 .measures.drawing g.measure, .measures.drawing g.measure * { pointer-events:none }
 .measures g.measure.approx { opacity:.8 }
+.measures .grip { fill:#fff; stroke:currentColor; stroke-width:2; vector-effect:non-scaling-stroke; pointer-events:all; cursor:grab; touch-action:none }
+.measures .grip:hover { fill:currentColor }
+.measures.inert g.measure, .measures.inert g.measure *, .measures.inert g.chip { pointer-events:none }
 .measures g.measure.hot .line { stroke-width:3.5 }
 .measures g.draft { color:var(--info); pointer-events:none }
 .measures g.chip { pointer-events:visiblePainted; cursor:pointer }

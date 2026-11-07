@@ -360,8 +360,8 @@ export function Viewer() {
             )}
             <TagLayer uid={series.series_uid} idx={idx} imgRef={imgRef} nat={nat} tool={tool} draft={draft}
               focus={tagFocus} tick={tagTick} onDraw={onDraw} onOpen={openCard} onJump={jumpTo} onDrawing={onDrawing} />
-            <MeasureLayer uid={series.series_uid} idx={idx} imgRef={imgRef} nat={nat} tool={mtool} focus={measureFocus}
-              tick={measureTick} onCreated={onMeasured} onOpen={openMeasure} onJump={jumpToMeasure} onDrawing={onDrawing} />
+            <MeasureLayer uid={series.series_uid} idx={idx} imgRef={imgRef} nat={nat} tool={mtool} tagTool={tool} focus={measureFocus}
+              tick={measureTick} onCreated={onMeasured} onChanged={bumpMeasures} onOpen={openMeasure} onJump={jumpToMeasure} onDrawing={onDrawing} />
           </>
         )}
         <div className="pointer-events-none absolute top-2 left-3 text-xs leading-relaxed text-white/85 [text-shadow:0_1px_2px_#000]">

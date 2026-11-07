@@ -23,6 +23,7 @@ The 2D viewer also uses GET /measurements/{id}/locate (the image to show it on),
 compare transform (tags.mapping) into a new row with source_measurement_id; such rows are
 approximate. GET /measurements/{id}/chain lists every linked row, oldest date first.
 """
+import logging
 import math
 import re
 
@@ -37,6 +38,7 @@ from ..tags.images import Bad as _Bad, entry as _entry, geoms as _geoms
 from . import compute, spacing, store, volume
 
 router = APIRouter(prefix="/api")
+log = logging.getLogger("medvault.measure.api")
 
 MAX_LABEL = 120
 _guard, _vec, _outline, _inside = validate._guard, validate._vec, validate._outline, validate._inside
@@ -45,6 +47,11 @@ MAX_OUTLINE = 200
 PX_SIMPLIFY_TOL = 0.25   # px: freehand jitter below this is dropped before the 200-point cap
 MM_SIMPLIFY_TOL = 0.1    # mm, for outlines drawn in the 3D view
 EDITABLE = ("label", "color")
+# PUT may also move the points (the patient adjusting a measurement, e.g. one mapped from
+# another date): the same keys as POST, recomputed the same way
+GEOMETRY = ("image_index", "pixel_points", "points_ras", "plane_normal_ras", "outlines",
+            "outlines_ras")
+BRIGHT_2D = "Brightness is measured inside an outline drawn on a 2D image"
 MAX_OUTLINES = 200
 NO_GEOMETRY = "This image has no 3D position, so it can't be matched to another date."
 NOT_LINKED = ("These two scans aren't linked by a ready comparison with good alignment, so the "
@@ -408,6 +415,10 @@ def _same_spot(mid, body):
         voxel, axes = _voxel(g)
         res = compute.measure(m["kind"], points_lps=pts, voxel_mm=voxel, axes=axes,
                               plane_normal=new_normal)
+        if (m["values"] or {}).get("brightness"):
+            b = _brightness_on(target, geoms, pts)
+            if b:
+                res["values"]["brightness"] = b
         fields.update(values_json=res["values"], precision_json=res["precision"],
                       note=res["note"])
     nid = store.create(**fields)
@@ -416,6 +427,22 @@ def _same_spot(mid, body):
     out = _out(store.get(nid))
     out.update(quality_state=quality, set_id=cset["id"])
     return out
+
+
+def _brightness_on(uid, geoms, pts):
+    """values.brightness of an outline (LPS) on the image it lies on, or None when it lies on
+    no single image (or that image can't give one)."""
+    hit = validate._nearest_image(geoms, pts[0])
+    if hit is None:
+        return None
+    g = geoms[hit[0]]
+    px = [geometry.lps_to_pixel(g, p) for p in pts]
+    if any(abs(q[2]) > float(g["half_tol"]) for q in px):
+        return None
+    try:
+        return _brightness(uid, hit[0], [[q[0], q[1]] for q in px], _modality(uid))
+    except (_Bad, ValueError):
+        return None
 
 
 def fmt_date(d):
@@ -560,6 +587,62 @@ def list_measurements(study_uid: str | None = None):
     return _guard(lambda: [_out(m) for m in store.list_for_study(study_uid)])
 
 
+def _measured(uid, kind, body, modality, bright):
+    """Row fields (points, image, values, precision, note) of a ruler / diameters / angle / area
+    from POST or PUT body geometry; values.brightness when bright (2D areas only)."""
+    fields = {}
+    if body.get("points_ras") is not None:
+        _from_ras(uid, kind, body, fields)
+    elif body.get("pixel_points") is not None and body.get("image_index") is not None:
+        _from_pixels(uid, kind, body, fields)
+    else:
+        raise _Bad("Pick the points on an image first")
+    if bright and (kind != "area" or "_px" not in fields):
+        raise _Bad(BRIGHT_2D)
+    res = compute.measure(kind, **fields.pop("_calc"))
+    px = fields.pop("_px", None)
+    if bright:
+        res["values"]["brightness"] = _brightness(uid, _index(body.get("image_index")), px,
+                                                  modality)
+    fields.update(values_json=res["values"], precision_json=res["precision"], note=res["note"])
+    return fields
+
+
+def _bright_flag(body):
+    bright = body.get("brightness", False)
+    if not isinstance(bright, bool):
+        raise _Bad("brightness must be true or false")
+    return bright
+
+
+def _modality(uid):
+    return (db.one("SELECT modality FROM series WHERE series_uid=?", (uid,)) or {}).get("modality")
+
+
+def _move(m, body):
+    """Fields of measurement m with its points moved to the body's geometry (validated and
+    recomputed like POST). The kind stays; brightness is measured again when it had one; the
+    row is no longer approximate (the patient placed the points)."""
+    uid, kind = m["series_uid"], m["kind"]
+    blank = {"points_lps": None, "plane_normal": None, "pixel_points": None,
+             "sop_instance_uid": None, "frame": None, "approximate": 0}
+    if kind == "volume_grow":
+        raise _Bad("A grown volume can't be moved — grow it again from a new spot")
+    if kind == "volume_outlines":
+        if body.get("outlines_ras") is not None:
+            outs, normal = _outlines_from_ras(uid, body)
+        elif body.get("outlines") is not None:
+            outs, normal = _outlines_from_pixels(uid, body)
+        else:
+            raise _Bad("Draw the outlines on the slices first")
+        values, prec = _outline_fields(outs, normal, _voxel_near(uid, outs[0][0]))
+        return {**blank, "points_lps": outs, "plane_normal": normal, "values_json": values,
+                "precision_json": prec, "note": None}
+    had = bool((m.get("values") or {}).get("brightness"))
+    bright = had and body.get("points_ras") is None  # 3D-placed points: no image to read
+    return {**blank, **_measured(uid, kind, body, _modality(uid), bright)}
+
+
 @router.post("/measurements")
 def create_measurement(body: dict = Body(...)):
     def go():
@@ -572,26 +655,12 @@ def create_measurement(body: dict = Body(...)):
         label, color = _label(body), _color(body)
         fields = {"study_uid": s["study_uid"], "series_uid": uid, "kind": kind, "label": label,
                   "color": color or PALETTE[store.count() % len(PALETTE)]}
+        bright = _bright_flag(body)
         if kind in compute.VOLUME_KINDS:
+            if bright:
+                raise _Bad(BRIGHT_2D)
             return _out(store.get(_create_volume(uid, kind, body, fields)))
-        if body.get("points_ras") is not None:
-            _from_ras(uid, kind, body, fields)
-        elif body.get("pixel_points") is not None and body.get("image_index") is not None:
-            _from_pixels(uid, kind, body, fields)
-        else:
-            raise _Bad("Pick the points on an image first")
-        bright = body.get("brightness", False)
-        if not isinstance(bright, bool):
-            raise _Bad("brightness must be true or false")
-        if bright and (kind != "area" or "_px" not in fields):
-            raise _Bad("Brightness is measured inside an outline drawn on a 2D image")
-        res = compute.measure(kind, **fields.pop("_calc"))
-        px = fields.pop("_px", None)
-        if bright:
-            res["values"]["brightness"] = _brightness(uid, _index(body.get("image_index")), px,
-                                                      s["modality"])
-        fields.update(values_json=res["values"], precision_json=res["precision"],
-                      note=res["note"])
+        fields.update(_measured(uid, kind, body, s["modality"], bright))
         return _out(store.get(store.create(**fields)))
     return _guard(go)
 
@@ -604,11 +673,11 @@ def get_measurement(mid: int):
 @router.put("/measurements/{mid}")
 def update_measurement(mid: int, body: dict = Body(...)):
     def go():
-        _get(mid)
-        bad = set(body) - set(EDITABLE)
+        m = _get(mid)
+        bad = set(body) - set(EDITABLE) - set(GEOMETRY)
         if bad:
             raise _Bad(f"can't change: {', '.join(sorted(bad))}")
-        fields = {}
+        fields = _move(m, body) if any(k in body for k in GEOMETRY) else {}
         if "label" in body:
             fields["label"] = _label(body)
         if "color" in body:
@@ -725,8 +794,9 @@ def measurement_snapshot(mid: int, size: str = "1024"):
         png = render.measurement_snapshot(m, size)
     except _Bad as e:
         return validate._err(str(e), e.status)
-    except (ValueError, OSError) as e:
+    except ValueError as e:  # lies on no single image (3D-only), or its image is gone
         return validate._err(str(e) or "image unavailable", 404)
-    except Exception:  # unreadable DICOM ...
-        return validate._err("image unavailable", 404)
+    except Exception:  # unreadable DICOM, file gone ...
+        log.warning("measurement %s snapshot failed", mid, exc_info=True)
+        return validate._err("image unavailable", 500)
     return Response(png, media_type="image/png", headers={"Cache-Control": "no-cache"})

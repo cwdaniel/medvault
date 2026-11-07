@@ -3,7 +3,7 @@
 // grid, pixel centres at integers. Errors come back as ApiError (lib/api.ts).
 
 import { api, post, seriesUrl } from "@/lib/api"
-import type { Pt, TagDisplay } from "@/lib/tags-api"
+import { PALETTE, type Pt, type TagDisplay } from "@/lib/tags-api"
 
 export type MeasureKind = "ruler" | "diameters" | "angle" | "area" | "volume_outlines" | "volume_grow"
 /** what the 2D viewer's Measure menu draws (brightness = an area that also measures brightness;
@@ -74,7 +74,7 @@ export const measureName = (m: Pick<Measurement, "kind" | "label" | "values">) =
 
 /** the server's default palette (medvault/measure/api.py PALETTE, the same as tags') */
 export const measureColor = (m: Pick<Measurement, "color" | "id">) =>
-  m.color || ["#ef4444", "#f59e0b", "#22c55e", "#06b6d4", "#3b82f6", "#a855f7", "#ec4899"][m.id % 7]
+  m.color || PALETTE[m.id % PALETTE.length]
 
 /** "12 × 8 mm ± 1 mm (approx.)" */
 export const valueLine = (m: Pick<Measurement, "text" | "precision_text" | "approximate">) =>
@@ -86,7 +86,16 @@ export const listMeasurements = (studyUid?: string) =>
   api<Measurement[]>(`/api/measurements${studyUid ? `?study_uid=${encodeURIComponent(studyUid)}` : ""}`)
 export const getMeasurement = (id: number) => api<Measurement>(url(id))
 export const createMeasurement = (m: NewMeasurement) => post<Measurement>("/api/measurements", m)
-export const updateMeasurement = (id: number, f: { label?: string | null; color?: string }) => post<Measurement>(url(id), f, "PUT")
+/** partial PUT: label / colour, and/or new points (validated and recomputed like a new one; a
+ * measurement mapped from another date is no longer approximate once its points are placed) */
+export type MeasurePatch = {
+  label?: string | null
+  color?: string
+  image_index?: number
+  pixel_points?: Pt[]
+  outlines?: { image_index: number; pixel_points: Pt[] }[]
+}
+export const updateMeasurement = (id: number, f: MeasurePatch) => post<Measurement>(url(id), f, "PUT")
 export const deleteMeasurement = (id: number) => api(url(id), { method: "DELETE" })
 /** re-measure on another date's scan: the points mapped through the comparison (approximate) */
 export const sameSpot = (id: number, targetSeriesUid: string) =>
@@ -101,3 +110,10 @@ export const imageMeasurements = (uid: string, i: number) => api<ImageMeasuremen
 /** the measurement drawn on its image; `v` busts the cache after edits */
 export const measureSnapshotUrl = (m: Pick<Measurement, "id" | "updated_at">, size = 512) =>
   `${url(m.id)}/snapshot.png?size=${size}&v=${Math.round(m.updated_at * 1000)}`
+
+/** why a measurement's picture didn't load: one made in the 3D view, or mapped from another
+ * date and not placed yet, lies on no single 2D image; anything else is a load failure */
+export const noPictureText = (m: Pick<Measurement, "sop_instance_uid" | "kind" | "approximate" | "source_measurement_id">) =>
+  m.source_measurement_id != null && m.approximate && !m.sop_instance_uid ? "No picture yet — it crosses the slices; place it on one in the viewer"
+    : !m.sop_instance_uid && m.kind !== "volume_outlines" ? "No picture (measured in 3D only)"
+    : "Couldn't load the picture — check the connection"

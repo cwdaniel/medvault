@@ -20,7 +20,7 @@ import { Textarea } from "@/components/ui/textarea"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { api, fmtDate, isNotFound, post, seriesUrl, type SeriesDetail } from "@/lib/api"
 import { QUALITY, type QualityState, type Report, type ReportItem } from "@/lib/compare-api"
-import { KIND_NAME, measureColor, measureName, measureSnapshotUrl } from "@/lib/measure-api"
+import { KIND_NAME, measureColor, measureName, measureSnapshotUrl, noPictureText } from "@/lib/measure-api"
 import { ChainLine } from "./measure-card"
 import {
   MAX_TEXT, STATUSES, getTag, mappedInfo, snapshotUrl, tagColor, updateTag,
@@ -75,7 +75,7 @@ function MeasureSlide({ item, onLeave }: { item: ReportItem; onLeave: () => void
             <div className="absolute inset-0 flex items-center justify-center gap-2 text-sm text-white/70"><LoaderIcon className="size-4 animate-spin" /> Loading image…</div>
           )}
           {imgOk === `error:${src}` && (
-            <div className="absolute inset-0 flex items-center justify-center p-6 text-center text-sm text-white/70">No picture for this measurement (it was made in 3D only).</div>
+            <div className="absolute inset-0 flex items-center justify-center p-6 text-center text-sm text-white/70">{noPictureText(m)}</div>
           )}
         </div>
         <p className="text-sm text-muted-foreground">

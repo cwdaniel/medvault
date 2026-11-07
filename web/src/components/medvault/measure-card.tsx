@@ -138,8 +138,14 @@ export function MeasureCard({ id, onClose }: { id: number; onClose: () => void }
           </div>
           {m.approximate && (
             <div className="rounded-md border border-flag/40 bg-flag/10 px-2 py-1.5 text-xs">
-              Mapped from another date through the comparison&apos;s alignment — <b>position approximate</b>. If the points sit off the spot, measure it again here and delete this one.
+              Mapped from another date through the comparison&apos;s alignment — <b>position approximate</b>. Drag the ends to match what you see on this date.
             </div>
+          )}
+          {!m.approximate && m.source_measurement_id != null && (
+            <div className="text-xs text-muted-foreground">Measured from another date, then adjusted by you on this scan.</div>
+          )}
+          {!m.approximate && ["ruler", "diameters", "angle", "area"].includes(m.kind) && (
+            <div className="text-xs text-muted-foreground">To adjust it, drag the round handles on the image.</div>
           )}
           {elsewhere && (
             <Button size="xs" variant="link" className="h-auto justify-self-start px-0 text-info" onClick={() => openMeasurement(m)}><MapPinIcon /> Open where it was measured</Button>
@@ -197,15 +203,18 @@ export function MeasureCard({ id, onClose }: { id: number; onClose: () => void }
 /** the side panel's Measurements tab: the open card, then this study's measurements */
 export function MeasurementsPanel() {
   const { study, series, measureTick, measureFocus, setMeasureFocus, openMeasurement, setMeasureTool, measureTool } = useMV()
-  const [got, setGot] = React.useState<{ study: string; list: Measurement[] } | null>(null)
+  const [got, setGot] = React.useState<{ study: string; list: Measurement[] | null; err?: string } | null>(null)
+  const [retry, setRetry] = React.useState(0)
   const studyUid = study?.study_uid
   React.useEffect(() => {
     if (!studyUid) return
     let alive = true
-    listMeasurements(studyUid).then((l) => alive && setGot({ study: studyUid, list: l })).catch(() => {})
+    listMeasurements(studyUid).then((l) => alive && setGot({ study: studyUid, list: l }))
+      .catch((e) => alive && setGot((g) => g?.study === studyUid && g.list ? g : { study: studyUid, list: null, err: (e as Error).message || "error" })) // a failed refresh keeps the list
     return () => { alive = false }
-  }, [studyUid, measureTick])
+  }, [studyUid, measureTick, retry])
   const all = got && got.study === studyUid ? got.list : null
+  const listErr = got && got.study === studyUid && !got.list ? got.err : null
   if (!study) return null
   const seriesName = new Map(study.series.map((s) => [s.series_uid, s.description || s.modality]))
   return (
@@ -217,6 +226,12 @@ export function MeasurementsPanel() {
         )}
         <span className="ml-auto text-xs text-muted-foreground">{all ? `${all.length} measurement${all.length === 1 ? "" : "s"}` : ""}</span>
       </div>
+      {listErr && (
+        <div className="flex flex-wrap items-center gap-2 text-xs text-destructive">
+          Couldn&apos;t load the measurements — check the connection.
+          <Button size="xs" variant="outline" onClick={() => setRetry((x) => x + 1)}><RotateCcwIcon /> Retry</Button>
+        </div>
+      )}
       {all && !all.length && (
         <p className="text-sm text-muted-foreground">
           No measurements on this study yet. Pick a tool from <b>Measure</b> in the viewer&apos;s toolbar (or press <b>M</b>) — a ruler, two diameters (“12 × 8 mm”), an angle, an area, the brightness inside an outline, or a volume from outlines on several slices.

@@ -21,6 +21,13 @@
 // arrows and playback are held (onDrawing), and the hold is always released: on Esc, on
 // pointercancel / lostpointercapture, when the tool changes and when this layer unmounts.
 //
+// Adjusting: with no tool on, the measurement whose card is open shows round grips on its points
+// (ruler ends, both diameters — the short axis stays at 90° in mm —, the angle's three points,
+// an area's corners). Drag one and let go: the new points are saved (PUT, recomputed by the
+// server; a measurement mapped from another date is then no longer "approximate"). Esc during the
+// drag puts it back. One that only crosses this slice offers "Place on this slice" (its points
+// projected onto this image, then adjust). Same capture and hold rules as drawing.
+//
 // Saved measurements are drawn from the server's display rule (as tags): "full" lines/outlines
 // with their value, "± precision" and the X-ray scale note; "intersection" where they cross this
 // slice; "n mm away" chips (top edge) that jump to their image.
@@ -29,7 +36,7 @@ import * as React from "react"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import {
-  KIND_NAME, createMeasurement, imageMeasurements, measureColor, valueLine,
+  KIND_NAME, createMeasurement, imageMeasurements, measureColor, updateMeasurement, valueLine,
   type ImageMeasurement, type Measurement, type MeasureTool, type NewMeasurement,
 } from "@/lib/measure-api"
 import { MAX_OUTLINE_POINTS, imageGeometry, type Geometry, type Pt } from "@/lib/tags-api"
@@ -42,6 +49,8 @@ type Dims = { cols: number; rows: number }
 type Pend = { idx: number; tool: MeasureTool; pts: Pt[] }
 /** outlines collected for a volume, one per image */
 type Vol = { outlines: { image_index: number; pixel_points: Pt[] }[] }
+/** kinds whose points can be dragged on the image */
+const ADJUSTABLE = new Set(["ruler", "diameters", "angle", "area"])
 
 const thin = (pts: Pt[]) => {
   if (pts.length <= MAX_OUTLINE_POINTS) return pts
@@ -49,15 +58,19 @@ const thin = (pts: Pt[]) => {
   return pts.filter((_, j) => j % k === 0)
 }
 
-export function MeasureLayer({ uid, idx, imgRef, nat, tool, focus, tick, onCreated, onOpen, onJump, onDrawing }: {
+export function MeasureLayer({ uid, idx, imgRef, nat, tool, tagTool, focus, tick, onCreated, onChanged, onOpen, onJump, onDrawing }: {
   uid: string
   idx: number
   imgRef: React.RefObject<HTMLImageElement | null>
   nat: { w: number; h: number } | null
   tool: MeasureTool | null
+  /** the Tag tool is on: measurements don't take clicks (the press tags what is under them) */
+  tagTool: boolean
   focus: number | null
   tick: number
   onCreated: (m: Measurement) => void
+  /** a measurement's points were moved (saved) */
+  onChanged: (m: Measurement) => void
   onOpen: (m: Measurement) => void
   onJump: (m: Measurement) => void
   /** a drawing starts (true) / ends (false): the viewer holds image changes meanwhile */
@@ -89,6 +102,11 @@ export function MeasureLayer({ uid, idx, imgRef, nat, tool, focus, tick, onCreat
   const [hover, setHover] = React.useState<{ idx: number; p: Pt } | null>(null)
   const [vol, setVol] = React.useState<Vol | null>(null)
   const [saving, setSaving] = React.useState<{ idx: number; tool: MeasureTool; pts: Pt[] } | null>(null)
+  // dragging a grip of a saved measurement (edit: the pointer, which point, the points so far)
+  type Edit = { id: number; mid: number; kind: string; idx: number; k: number; orig: Pt[]; pts: Pt[] }
+  const edit = React.useRef<Edit | null>(null)
+  const [editLive, setEditLive] = React.useState<{ mid: number; idx: number; pts: Pt[] } | null>(null)
+  const svgRef = React.useRef<SVGSVGElement>(null)
   // a tool change drops whatever was being drawn (derived-state reset during render, not an effect)
   const [prevTool, setPrevTool] = React.useState(tool)
   if (prevTool !== tool) {
@@ -105,7 +123,7 @@ export function MeasureLayer({ uid, idx, imgRef, nat, tool, focus, tick, onCreat
   // the viewer's hold on wheel / arrows / playback: while pressing, and while a drawing on this
   // image waits for its next click (not between a volume's slices: scrolling is the point there).
   // The effect's cleanup releases it on every change and on unmount.
-  const locked = !!live || (!!pend && pend.tool !== "volume")
+  const locked = !!live || !!editLive || (!!pend && pend.tool !== "volume")
   const onDrawingRef = React.useRef(onDrawing)
   React.useEffect(() => { onDrawingRef.current = onDrawing }, [onDrawing])
   React.useEffect(() => {
@@ -114,7 +132,7 @@ export function MeasureLayer({ uid, idx, imgRef, nat, tool, focus, tick, onCreat
     return () => onDrawingRef.current(false)
   }, [locked])
   // a press still captured when the layer goes away: forget it
-  React.useEffect(() => () => { press.current = null }, [])
+  React.useEffect(() => () => { press.current = null; edit.current = null }, [])
 
   /** client (screen) position → image pixel (x = column, y = row; centres at integers) */
   const toPx = (cx: number, cy: number, clamp: boolean, grid = dims): Pt | null => {
@@ -153,6 +171,59 @@ export function MeasureLayer({ uid, idx, imgRef, nat, tool, focus, tick, onCreat
     const f: Pt = [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])]
     const q = perp(a, b, f, p)
     return [q, [2 * f[0] - q[0], 2 * f[1] - q[1]]]
+  }
+
+  /** diameters: the short axis turned back to 90° (in mm) to the long one, about its middle */
+  const reperp = (q: Pt[]): Pt[] => {
+    const [a, b, c0, d0] = q
+    const c: Pt = [(c0[0] + d0[0]) / 2, (c0[1] + d0[1]) / 2]
+    const t = perp(a, b, c, c0)
+    return [a, b, t, [2 * c[0] - t[0], 2 * c[1] - t[1]]]
+  }
+  /** the points with point k moved to p (a diameters' short axis stays at right angles) */
+  const moveTo = (kind: string, q: Pt[], k: number, p: Pt): Pt[] => {
+    const n = q.map((x) => [x[0], x[1]] as Pt)
+    if (kind === "diameters" && k >= 2) { n[k] = perp(n[0], n[1], n[5 - k], p); return n }
+    n[k] = p
+    return kind === "diameters" ? reperp(n) : n
+  }
+  /** LPS → this image's pixel (row/column are orthonormal in practice) */
+  const lpsToPx = (p: number[]): Pt | null => {
+    if (!geo) return null
+    const d = [p[0] - geo.origin[0], p[1] - geo.origin[1], p[2] - geo.origin[2]]
+    const dot = (v: number[]) => d[0] * v[0] + d[1] * v[1] + d[2] * v[2]
+    return [dot(geo.row) / geo.spacing[1], dot(geo.col) / geo.spacing[0]]
+  }
+  const move = async (m: Measurement, i: number, pts: Pt[]) => {
+    try {
+      const n = await updateMeasurement(m.id, { image_index: i, pixel_points: pts })
+      onChanged(n)
+    } catch (e) { toast.error((e as Error).message || "Couldn't move the measurement") }
+  }
+  /** "Place on this slice": the points projected onto this image (kept inside it) */
+  const placeHere = (m: Measurement) => {
+    if (!dims || !m.points_lps) return
+    const lim = (v: number, n: number) => Math.min(n - 0.5, Math.max(-0.5, v))
+    let pts = (m.points_lps as number[][]).map(lpsToPx).filter((q): q is Pt => !!q).map((q) => [lim(q[0], dims.cols), lim(q[1], dims.rows)] as Pt)
+    if (m.kind === "diameters" && pts.length === 4) pts = reperp(pts)
+    if (pts.length) move(m, idx, pts)
+  }
+  const startEdit = (e: React.PointerEvent, m: Measurement, pts: Pt[], k: number) => {
+    if (tool || tagTool || e.button !== 0 || edit.current || press.current) return
+    e.stopPropagation(); e.preventDefault()
+    svgRef.current?.setPointerCapture(e.pointerId)
+    edit.current = { id: e.pointerId, mid: m.id, kind: m.kind, idx, k, orig: pts, pts }
+    setEditLive({ mid: m.id, idx, pts })
+  }
+  const endEdit = (save: boolean) => {
+    const ed = edit.current
+    edit.current = null
+    if (!ed) return
+    const moved = ed.pts.some((q, j) => q[0] !== ed.orig[j][0] || q[1] !== ed.orig[j][1])
+    if (!save || !moved || ed.idx !== idx) { setEditLive(null); return }
+    const m = items.find((it) => it.measurement.id === ed.mid)?.measurement
+    if (!m) { setEditLive(null); return }
+    move(m, ed.idx, ed.pts).finally(() => setEditLive(null))
   }
 
   // ---- saving ---------------------------------------------------------------------------------
@@ -200,6 +271,14 @@ export function MeasureLayer({ uid, idx, imgRef, nat, tool, focus, tick, onCreat
     setLive({ idx, pts: [p] })
   }
   const onPointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
+    const ed = edit.current
+    if (ed && e.pointerId === ed.id) {
+      const p = toPx(e.clientX, e.clientY, true)
+      if (!p) return
+      ed.pts = moveTo(ed.kind, ed.pts, ed.k, p)
+      setEditLive({ mid: ed.mid, idx: ed.idx, pts: ed.pts })
+      return
+    }
     const d = press.current
     if (!d || e.pointerId !== d.id) {
       // no press: the cursor shows where the next click lands (angle arms, clicked corners, the short axis)
@@ -222,6 +301,7 @@ export function MeasureLayer({ uid, idx, imgRef, nat, tool, focus, tick, onCreat
   }
   const endPress = () => { press.current = null; setLive(null) }
   const onPointerUp = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (edit.current && e.pointerId === edit.current.id) { endEdit(true); return }
     const d = press.current
     if (!d || e.pointerId !== d.id) return
     endPress()
@@ -254,6 +334,7 @@ export function MeasureLayer({ uid, idx, imgRef, nat, tool, focus, tick, onCreat
       default: // area, brightness, volume
         if (d.moved && !p) {
           if (d.pts.length >= 3) finish(tool, d.idx, thin(d.pts))
+          else toast.info("Draw the outline a little bigger")
           return
         }
         if (p) {
@@ -266,7 +347,7 @@ export function MeasureLayer({ uid, idx, imgRef, nat, tool, focus, tick, onCreat
 
   // Esc cancels (what is being drawn, then the volume being collected); Enter closes a clicked
   // outline or finishes the volume. Capture phase: runs before the viewer's own keys.
-  const active = !!live || !!pend || !!vol
+  const active = !!live || !!pend || !!vol || !!editLive
   React.useEffect(() => {
     if (!active) return
     const h = (e: KeyboardEvent) => {
@@ -274,9 +355,10 @@ export function MeasureLayer({ uid, idx, imgRef, nat, tool, focus, tick, onCreat
       if (t === "INPUT" || t === "TEXTAREA" || (document.activeElement as HTMLElement)?.isContentEditable) return
       if (e.key === "Escape") {
         e.preventDefault()
-        if (press.current || live) { press.current = null; setLive(null) }
+        if (edit.current) endEdit(false) // put the dragged point back
+        else if (press.current || live) { press.current = null; setLive(null) }
         else if (pend) setPend(null)
-        else setVol(null)
+        else if (vol && (vol.outlines.length < 2 || confirm(`Discard the outlines on ${vol.outlines.length} slices?`))) setVol(null)
       } else if (e.key === "Enter") {
         if (closePolygon()) e.preventDefault()
         else if (!pend && vol && vol.outlines.length >= 2) { e.preventDefault(); finishVolume() }
@@ -369,7 +451,6 @@ export function MeasureLayer({ uid, idx, imgRef, nat, tool, focus, tick, onCreat
         <>
           {shape("ruler", [a, b], "line")}
           <polyline className="guide" points={path(guide)} />
-          <circle className="handle" cx={mid[0]} cy={mid[1]} r={r * 1.1} />
           {short && shape("ruler", short, "line dashed")}
         </>
       )
@@ -387,18 +468,26 @@ export function MeasureLayer({ uid, idx, imgRef, nat, tool, focus, tick, onCreat
   } else if (saving && saving.idx === idx) {
     draft = shape(saving.tool === "brightness" || saving.tool === "volume" ? "area" : saving.tool, saving.pts, "line")
   }
+  // the open measurement, when it only crosses (or sits near) this slice: offer to place it here
+  const placeable = items.find((it) => it.measurement.id === focus && (it.display.mode === "intersection" || it.display.mode === "chip")
+    && ADJUSTABLE.has(it.measurement.kind) && !!it.measurement.points_lps && !!geo)
   const volHere = tool === "volume" ? vol?.outlines.find((o) => o.image_index === idx) : undefined
   const volCount = vol?.outlines.length ?? 0
 
   return (
     <>
       <svg
-        className={tool ? "measures drawing" : "measures"}
+        ref={svgRef}
+        className={tool ? "measures drawing" : tagTool ? "measures inert" : "measures"}
         viewBox={`-0.5 -0.5 ${cols} ${rows}`} preserveAspectRatio="xMidYMid meet"
         onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp}
-        onPointerCancel={() => { if (press.current) endPress() }}
+        onPointerCancel={() => { if (press.current) endPress(); if (edit.current) endEdit(false) }}
         // capture lost without a pointerup (element re-rendered away, window blur…): end the press
-        onLostPointerCapture={(e) => { if (press.current?.id === e.pointerId) endPress() }}
+        // (a grip being dragged goes back)
+        onLostPointerCapture={(e) => {
+          if (press.current?.id === e.pointerId) endPress()
+          if (edit.current?.id === e.pointerId) endEdit(false)
+        }}
         onPointerLeave={() => setHover(null)}
         onDoubleClick={(e) => { if (tool) { e.preventDefault(); closePolygon() } }}
         onClick={(e) => { if (tool) e.stopPropagation() }} // no click-to-name while measuring
@@ -410,12 +499,16 @@ export function MeasureLayer({ uid, idx, imgRef, nat, tool, focus, tick, onCreat
           const full = d.mode === "full"
           let body: React.ReactNode
           let at: Pt[] = []
+          const ed = editLive && editLive.mid === m.id && editLive.idx === idx ? editLive.pts : null
+          const pts = ed ?? d.points
+          // grips on the open measurement's points (no tool on)
+          const grips = hot && full && !tool && !tagTool && ADJUSTABLE.has(m.kind) && pts.length >= 2
           if (full && m.kind === "volume_grow" && d.point) {
             body = <circle className="ring" cx={d.point[0]} cy={d.point[1]} r={r * 2} />
             at = [d.point]
-          } else if (full && d.points.length >= 2) {
-            body = shape(m.kind === "volume_outlines" ? "area" : m.kind, d.points, cls)
-            at = d.points
+          } else if (full && pts.length >= 2) {
+            body = shape(m.kind === "volume_outlines" ? "area" : m.kind, pts, ed ? "line" : cls)
+            at = pts
           } else {
             // crossing this slice: the cut of an outline (dashed), or where its lines pass through
             body = (
@@ -434,7 +527,13 @@ export function MeasureLayer({ uid, idx, imgRef, nat, tool, focus, tick, onCreat
               onClick={(e) => { if (!tool) { e.stopPropagation(); onOpen(m) } }}>
               <title>{`${m.label || KIND_NAME[m.kind]} — ${valueLine(m)}`}</title>
               {body}
-              {at.length > 0 && label(labelLines(m, !full), at, hot)}
+              {at.length > 0 && !ed && label(labelLines(m, !full), at, hot)}
+              {grips && pts.map((q, k) => (
+                <circle key={`g${k}`} className="grip" cx={q[0]} cy={q[1]} r={m.kind === "area" ? r * 0.8 : r * 1.3}
+                  onPointerDown={(e) => startEdit(e, m, pts, k)} onClick={(e) => e.stopPropagation()}>
+                  <title>Drag to adjust</title>
+                </circle>
+              ))}
             </g>
           )
         })}
@@ -464,6 +563,13 @@ export function MeasureLayer({ uid, idx, imgRef, nat, tool, focus, tick, onCreat
         )}
         {draft && <g className="draft">{draft}</g>}
       </svg>
+      {!tool && placeable && (
+        <div className="absolute bottom-3 left-1/2 z-10 flex -translate-x-1/2 flex-wrap items-center gap-2 rounded-lg border bg-card/95 px-3 py-1.5 text-xs shadow-md"
+          onClick={(e) => e.stopPropagation()} onPointerDown={(e) => e.stopPropagation()}>
+          <span>{placeable.display.mode === "chip" ? `This measurement is ${Math.round(placeable.display.dist_mm ?? 0)} mm from this slice.` : "This measurement only crosses this slice."}</span>
+          <Button size="xs" onClick={() => placeHere(placeable.measurement)}>Place on this slice</Button>
+        </div>
+      )}
       {tool === "volume" && (
         <div className="absolute bottom-3 left-1/2 z-10 flex -translate-x-1/2 flex-wrap items-center gap-2 rounded-lg border bg-card/95 px-3 py-1.5 text-xs shadow-md"
           onClick={(e) => e.stopPropagation()} onPointerDown={(e) => e.stopPropagation()}>
