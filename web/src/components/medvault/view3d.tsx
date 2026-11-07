@@ -20,7 +20,7 @@
 
 import * as React from "react"
 import { Niivue, NVImage, NVMesh, SHOW_RENDER, MULTIPLANAR_TYPE, type NiiVueLocation } from "@niivue/niivue"
-import { BoxIcon, BrainIcon, LayoutGridIcon, LayersIcon, ListFilterIcon, Loader2Icon, MapPinIcon, RotateCcwIcon, ScissorsIcon, SparklesIcon, TagIcon } from "lucide-react"
+import { BoxIcon, BrainIcon, LayoutGridIcon, LayersIcon, ListFilterIcon, Loader2Icon, MapPinIcon, PlaneIcon, RotateCcwIcon, ScissorsIcon, SparklesIcon, TagIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Separator } from "@/components/ui/separator"
 import { Slider } from "@/components/ui/slider"
@@ -28,7 +28,7 @@ import { post, seriesUrl, type SeriesDetail } from "@/lib/api"
 import { MAX_OUTLINE_POINTS, centroid, draftKey, is2D, tags3d, type Pt, type Vec3 as V3 } from "@/lib/tags-api"
 import { ExploreBar } from "./explore-bar"
 import {
-  AXES, AXIS_INDEX, EXPLORE_DEFAULT, NO_CLIP, cameraDir, clipPlanesFor, crossForDepth, dominantAxis, facingOctant,
+  AXES, AXIS_INDEX, EXPLORE_DEFAULT, NO_CLIP, cameraDir, clipPlanesFor, crossForDepth, daeNormal, dominantAxis, facingOctant,
   isRemoved, linkedDepth, planeMesh, type Explore, type Vec3,
 } from "./explore3d"
 import { brainGroup, brainHint, brainPresets, fmtMl, volumeIndex, type BrainVolumes } from "./brain-map"
@@ -36,6 +36,7 @@ import { minOf, prettyName, sameGrid, presetsFor, writeMasked, type OnlyMode, ty
 import { ShowOnlyPanel } from "./show-only-panel"
 import { useMV } from "./store"
 import { dist, marksFrom, tagsMesh, tileNormal, type Mark3D } from "./tags3d"
+import { clipFromNiivue } from "./fly/state"
 
 export type Layout = "render" | "multi"
 /** hidden: the voxel is a structure that "Show only" leaves out (so it isn't named) */
@@ -912,6 +913,15 @@ export function View3D({ series, initialLayout = "render" }: { series: SeriesDet
     setExplore((x) => ({ ...x, cut: true, linked: true, corner: true, octant, flip: false }))
   }
   const loadedKind = loaded?.kind
+  // "Fly": the three.js fly-through view, started once from this view's Show only, map and cut
+  const openFly = () => {
+    const nv = nvRef.current
+    const a = appliedRef.current
+    const clip = nv && nv.volumes.length
+      ? clipFromNiivue(a.planes, a.cutaway, (f) => nv.frac2mm(f, 0, true) as ArrayLike<number>, (d) => daeNormal(d))
+      : []
+    mv.openFly(uid, { map: loadedKind ?? map, showOnly: only ? [...only] : null, clip })
+  }
   const onlyPresets = React.useMemo(() => (loadedKind === "brain" ? brainPresets(legend) : presetsFor(legend, isCT)), [legend, isCT, loadedKind])
   const isBrainMap = loadedKind === "brain"
   // the new map is on its way (a switch, or brain detail just finished)
@@ -1006,6 +1016,10 @@ export function View3D({ series, initialLayout = "render" }: { series: SeriesDet
         <Button size="xs" variant={showTags && marks.length ? "secondary" : "ghost"} aria-pressed={showTags} onClick={() => setShowTags(!showTags)}
           disabled={!ready || !marks.length} title={marks.length ? "Show your tags in 3D" : "No tags on this series yet"}>
           <MapPinIcon /> Tags{marks.length ? ` (${marks.length})` : ""}
+        </Button>
+        <Button size="xs" variant="ghost" onClick={openFly} disabled={!ready}
+          title="Fly through the scan like a camera: get close, look from inside, up to four views, smooth surfaces">
+          <PlaneIcon /> Fly
         </Button>
         <Separator orientation="vertical" className="mx-1 h-4 data-vertical:self-auto" />
         {isCT ? CT_PRESETS.map((p) => (

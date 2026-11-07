@@ -3,6 +3,7 @@
 // MedVault dashboard. Shell from shadcn's dashboard-01 block: inset sidebar + site header.
 
 import * as React from "react"
+import dynamic from "next/dynamic"
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar"
 import { AppSidebar } from "@/components/medvault/app-sidebar"
 import { SiteHeader } from "@/components/medvault/site-header"
@@ -15,6 +16,12 @@ import { AppointmentView } from "@/components/medvault/appointment-view"
 import { DetailsDialog, ImportDialog, ProfileDialog } from "@/components/medvault/dialogs"
 import { MVProvider, useMV } from "@/components/medvault/store"
 
+// three.js + NiiVue's NIfTI loader only load in the browser, and only once someone opens Fly
+const FlyView = dynamic(() => import("@/components/medvault/fly-view").then((m) => m.FlyView), {
+  ssr: false,
+  loading: () => <div className="flex h-full items-center justify-center text-sm text-muted-foreground">Loading the fly-through view…</div>,
+})
+
 function Main() {
   const { view } = useMV()
   if (view.kind === "study") return <StudyView />
@@ -22,6 +29,7 @@ function Main() {
   if (view.kind === "compare") return <CompareView />
   if (view.kind === "report") return <ReportView />
   if (view.kind === "questions") return <QuestionsView />
+  if (view.kind === "fly") return <FlyView key={view.seriesUid} seriesUid={view.seriesUid} />
   if (view.kind === "appointment") return <AppointmentView key={view.reportId} reportId={view.reportId} />
   return (
     <div className="m-auto max-w-md p-6 text-center leading-relaxed text-muted-foreground">

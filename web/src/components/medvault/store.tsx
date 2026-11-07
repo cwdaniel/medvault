@@ -11,11 +11,14 @@ import {
 } from "@/lib/api"
 import { locateTag, type Draft } from "@/lib/tags-api"
 import { locateMeasurement, type MeasureTool } from "@/lib/measure-api"
+import type { FlyInit } from "./fly/state"
 
 export type View =
   | { kind: "empty" } | { kind: "study" } | { kind: "chat" }
   | { kind: "compare"; setId?: number } | { kind: "report"; reportId?: number } | { kind: "questions" }
   | { kind: "appointment"; reportId: number }
+  /** the three.js fly-through view of one series (#fly/<series uid>) */
+  | { kind: "fly"; seriesUid: string }
 export type Dialogs = "profile" | "details" | "import" | null
 export type Tab = "notes" | "organs" | "ask" | "tags" | "measure" | "info"
 
@@ -51,6 +54,10 @@ type MV = {
   openQuestions: () => void
   /** full-screen walkthrough of a report's tags (#appointment/<report id>) */
   openAppointment: (reportId: number) => void
+  /** open the Fly view of a series; `init` = the NiiVue 3D view's Show only / map / cut, read once */
+  openFly: (seriesUid: string, init?: Omit<FlyInit, "seriesUid">) => void
+  /** what the last openFly handed over (FlyView reads it once, for its series) */
+  flyInit: FlyInit | null
   /** the walkthrough the user stepped out of (Open in viewer / 3D), for "Back to the walkthrough" */
   apptReturn: number | null
   setApptReturn: (id: number | null) => void
@@ -106,7 +113,7 @@ export const hasOverlay = (s: SeriesDetail | null) => !!segResult(s)?.overlay
  * address, so a reload doesn't go back into it. Done in the navigation itself, never in a view
  * effect (that would also strip the hash on a cold load of #appointment/<id>). */
 const dropApptHash = () => {
-  if (location.hash.startsWith("#appointment/")) history.replaceState(null, "", location.pathname + location.search)
+  if (location.hash.startsWith("#appointment/") || location.hash.startsWith("#fly/")) history.replaceState(null, "", location.pathname + location.search)
 }
 
 export function MVProvider({ children }: { children: React.ReactNode }) {
@@ -131,6 +138,7 @@ export function MVProvider({ children }: { children: React.ReactNode }) {
   const [tagTool, setTagToolRaw] = React.useState(false)
   const [tagTick, setTagTick] = React.useState(0)
   const [apptReturn, setApptReturn] = React.useState<number | null>(null)
+  const [flyInit, setFlyInit] = React.useState<FlyInit | null>(null)
   const bumpTags = React.useCallback(() => setTagTick((t) => t + 1), [])
   const [measureTool, setMeasureToolRaw] = React.useState<MeasureTool | null>(null)
   const [measureFocus, setMeasureFocus] = React.useState<number | null>(null)
@@ -144,7 +152,8 @@ export function MVProvider({ children }: { children: React.ReactNode }) {
   const seriesRef = React.useRef(series)
   const studyRef = React.useRef(study)
   const idxRef = React.useRef(idx)
-  React.useLayoutEffect(() => { seriesRef.current = series; studyRef.current = study; idxRef.current = idx })
+  const viewRef = React.useRef(view)
+  React.useLayoutEffect(() => { seriesRef.current = series; studyRef.current = study; idxRef.current = idx; viewRef.current = view })
 
   const setIdx = React.useCallback((i: number) => {
     const n = seriesRef.current?.info.count || 0
@@ -206,6 +215,12 @@ export function MVProvider({ children }: { children: React.ReactNode }) {
     // keep the address in step (replaceState: no hashchange), so a reload stays in the walkthrough
     history.replaceState(null, "", `${location.pathname}${location.search}#appointment/${reportId}`)
   }, [])
+  const openFly = React.useCallback((seriesUid: string, init?: Omit<FlyInit, "seriesUid">) => {
+    setFlyInit(init ? { ...init, seriesUid } : null)
+    setView({ kind: "fly", seriesUid })
+    // keep the address in step (replaceState: no hashchange), so a reload stays in Fly
+    history.replaceState(null, "", `${location.pathname}${location.search}#fly/${encodeURIComponent(seriesUid)}`)
+  }, [])
   const closeStudy = React.useCallback(() => { dropApptHash(); setApptReturn(null); setStudy(null); setSeries(null); setTagFocus(null); setTagDraft(null); setMeasureFocus(null); setView({ kind: "empty" }) }, [])
 
   // each openTag call takes a number; an older call that finishes late stops at its next step
@@ -266,7 +281,8 @@ export function MVProvider({ children }: { children: React.ReactNode }) {
       setJobs(js)
       if (js.some((j) => j.kind === "compare")) setCompareTick((t) => t + 1)
       reloadStudies()
-      if (finished && studyRef.current) openStudy(studyRef.current.study_uid, true)
+      // (not out of the Fly view: its own surface-building job finishing must not switch views)
+      if (finished && studyRef.current && viewRef.current.kind !== "fly") openStudy(studyRef.current.study_uid, true)
       else if (studyRef.current && js.some((j) => j.status === "running")) reloadSeries()
     }
     loadStatus(); loadJobs()
@@ -278,7 +294,7 @@ export function MVProvider({ children }: { children: React.ReactNode }) {
   // opens a study (and series, optionally straight in 3D); #compare[/<set id>]
   // opens the Compare view (the view itself reads an optional /<mode>/<plane>/<slice> tail),
   // #report[s][/<id>] the Reports view, #questions the Questions view and #appointment/<report id>
-  // the full-screen walkthrough of that report's tags
+  // the full-screen walkthrough of that report's tags, #fly/<series uid> the Fly view of a series
   const started = React.useRef(false)
   React.useEffect(() => {
     const fromHash = () => {
@@ -290,6 +306,7 @@ export function MVProvider({ children }: { children: React.ReactNode }) {
       else if (head === "compare") { started.current = true; openCompare(num(id)) }
       else if (head === "report" || head === "reports") { started.current = true; openReport(num(id)) }
       else if (head === "appointment" && num(id) != null) { started.current = true; openAppointment(num(id)!) }
+      else if (head === "fly" && id) { started.current = true; openFly(decodeURIComponent(id)) }
       else if (head === "study" && id) {
         // #study/<study uid>[/<series uid>[/3d[/slices]]] — the viewer reads (and then clears) the /3d tail
         started.current = true
@@ -300,7 +317,7 @@ export function MVProvider({ children }: { children: React.ReactNode }) {
     window.addEventListener("hashchange", fromHash)
     queueMicrotask(fromHash)
     return () => window.removeEventListener("hashchange", fromHash)
-  }, [openChat, openCompare, openReport, openQuestions, openAppointment, openStudy, openSeries])
+  }, [openChat, openCompare, openReport, openQuestions, openAppointment, openFly, openStudy, openSeries])
   // otherwise open the newest study on first load
   React.useEffect(() => {
     if (started.current || view.kind !== "empty" || !studies.length) return
@@ -311,7 +328,7 @@ export function MVProvider({ children }: { children: React.ReactNode }) {
   const value: MV = {
     status, studies, jobs, view, study, series, idx, preset, wl, overlay, marks, focusFid, tab, dialog,
     setIdx, setPreset, setWl, setOverlay, setMarks, setFocusFid, setTab, setDialog,
-    openStudy, openSeries, openChat, openCompare, openReport, openQuestions, openAppointment, apptReturn, setApptReturn, compareTick, reloadSeries, reloadStudies, closeStudy,
+    openStudy, openSeries, openChat, openCompare, openReport, openQuestions, openAppointment, openFly, flyInit, apptReturn, setApptReturn, compareTick, reloadSeries, reloadStudies, closeStudy,
     tagFocus, setTagFocus, tagDraft, setTagDraft, want3d, setWant3d, tagTool, setTagTool, tagTick, bumpTags, openTag,
     measureTool, setMeasureTool, measureFocus, setMeasureFocus, measureTick, bumpMeasures, openMeasurement,
   }
