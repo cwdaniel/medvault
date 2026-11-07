@@ -28,7 +28,11 @@ export type FlyState = {
 }
 
 /** what the NiiVue 3D view hands over once when its "Fly" button opens this view */
-export type FlyInit = { seriesUid: string; map?: MapKind; showOnly?: number[] | null; clip?: ClipPlane[] }
+export type FlyInit = {
+  seriesUid: string; map?: MapKind; showOnly?: number[] | null; clip?: ClipPlane[]
+  /** how Show only treats the rest there (hidden or faded, and how much) */
+  onlyMode?: "hide" | "fade"; fade?: number
+}
 
 export const FLY_DEFAULT: FlyState = {
   map: "body", showOnly: null, clip: [], crosshair_lps: [0, 0, 0], overlays: { tags: true, measurements: true },

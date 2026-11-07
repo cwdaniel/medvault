@@ -920,7 +920,7 @@ export function View3D({ series, initialLayout = "render" }: { series: SeriesDet
     const clip = nv && nv.volumes.length
       ? clipFromNiivue(a.planes, a.cutaway, (f) => nv.frac2mm(f, 0, true) as ArrayLike<number>, (d) => daeNormal(d))
       : []
-    mv.openFly(uid, { map: loadedKind ?? map, showOnly: only ? [...only] : null, clip })
+    mv.openFly(uid, { map: loadedKind ?? map, showOnly: only ? [...only] : null, clip, onlyMode, fade })
   }
   const onlyPresets = React.useMemo(() => (loadedKind === "brain" ? brainPresets(legend) : presetsFor(legend, isCT)), [legend, isCT, loadedKind])
   const isBrainMap = loadedKind === "brain"

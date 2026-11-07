@@ -20,8 +20,9 @@ export type MeshIndex = { version: number; map: MapKind; build_id: string; label
 export class MeshesUnavailable extends Error {}
 
 const sleep = (ms: number, signal: AbortSignal) => new Promise<void>((res, rej) => {
-  const t = setTimeout(res, ms)
-  signal.addEventListener("abort", () => { clearTimeout(t); rej(new DOMException("aborted", "AbortError")) }, { once: true })
+  const onAbort = () => { clearTimeout(t); rej(new DOMException("aborted", "AbortError")) }
+  const t = setTimeout(() => { signal.removeEventListener("abort", onAbort); res() }, ms)
+  signal.addEventListener("abort", onAbort, { once: true })
 })
 
 async function errorText(r: Response) {

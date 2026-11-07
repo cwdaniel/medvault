@@ -17,6 +17,8 @@ import * as THREE from "three"
 import { lpsToRas, type ClipPlane } from "./state"
 
 export const TEXTURE_BUDGET = 256 * 1024 * 1024
+/** the scan's default look: 1 = surfaces only (uniform tissue clear), 0 = solid (the old look) */
+export const SURFACE_DEFAULT = 0.9
 const BYTES = 2 // R16F
 
 /** the parts of an NVImage this reads */
@@ -32,7 +34,7 @@ export type PreparedVolume = {
   strides: [number, number, number]
   /** voxel size of the texture grid, mm */
   voxelMM: [number, number, number]
-  /** half floats, x fastest */
+  /** half floats, x fastest (emptied once uploaded, see releaseCpuCopies) */
   data: Uint16Array
   /** texture coords → RAS world mm */
   texToWorld: THREE.Matrix4
@@ -156,12 +158,17 @@ export async function prepareVolume(v: NiftiLike, maxTex: number, isCT: boolean,
   }
 }
 
-export type PreparedLabels = { data: Uint8Array | Uint16Array; maxId: number }
+/**
+ * Label ids on the texture grid, remapped to a dense index (0 = background, 1..N = the ids in
+ * `ids`, ascending), so even SynthSeg's ids up to 2035 fit R8UI; R16UI only past 255 labels.
+ */
+export type PreparedLabels = { data: Uint8Array | Uint16Array; ids: number[] }
 
 /**
- * A structure map (labels.nii.gz / synthseg-labels.nii.gz, on the scan's own grid) → label ids
- * on the texture grid (nearest: the source voxel at each block's centre). null when the map is
- * not on the scan's grid (then Show only can't mask the scan; the meshes still follow it).
+ * A structure map (labels.nii.gz / synthseg-labels.nii.gz, on the scan's own grid) → dense
+ * label indices on the texture grid (nearest: the source voxel at each block's centre). null
+ * when the map is not on the scan's grid (then Show only can't mask the scan; the meshes still
+ * follow it). Two passes over the sampled voxels (find the ids, then write), no big temporary.
  */
 export async function prepareLabels(v: NiftiLike, p: PreparedVolume): Promise<PreparedLabels | null> {
   const hdr = v.hdr, img = v.img
@@ -173,24 +180,28 @@ export async function prepareLabels(v: NiftiLike, p: PreparedVolume): Promise<Pr
     if (Math.abs(A[r][c] - B[r][c]) > (c === 3 ? 0.01 : 1e-3 * Math.max(1, Math.abs(B[r][c])))) return null
   }
   const [nx, ny, nz] = p.dims, [sx, sy, sz] = p.strides, [X, Y] = p.srcDims
-  let maxId = 0
-  const n = X * Y * p.srcDims[2]
-  for (let i = 0; i < n; i += 3) if (img[i] > maxId) maxId = img[i]
-  for (let i = 1; i < n; i += 3) if (img[i] > maxId) maxId = img[i]
-  for (let i = 2; i < n; i += 3) if (img[i] > maxId) maxId = img[i]
-  maxId = Math.max(0, Math.min(65535, Math.round(maxId)))
-  const out = maxId <= 255 ? new Uint8Array(nx * ny * nz) : new Uint16Array(nx * ny * nz)
   const ox = Math.floor((sx - 1) / 2), oy = Math.floor((sy - 1) / 2), oz = Math.floor((sz - 1) / 2)
+  const idAt = (x: number, y: number, z: number) => {
+    const zz = Math.min(p.srcDims[2] - 1, z * sz + oz), yy = Math.min(Y - 1, y * sy + oy), xx = Math.min(X - 1, x * sx + ox)
+    const q = Math.round(img[zz * X * Y + yy * X + xx])
+    return q < 0 ? 0 : q > 65535 ? 65535 : q
+  }
+  const seen = new Uint8Array(65536)
+  for (let z = 0; z < nz; z++) {
+    for (let y = 0; y < ny; y++) for (let x = 0; x < nx; x++) seen[idAt(x, y, z)] = 1
+    if ((z & 31) === 31) await tick()
+  }
+  seen[0] = 0
+  const ids: number[] = []
+  const dense = new Uint16Array(65536)
+  for (let id = 1; id < 65536; id++) if (seen[id]) { ids.push(id); dense[id] = ids.length }
+  const out = ids.length <= 255 ? new Uint8Array(nx * ny * nz) : new Uint16Array(nx * ny * nz)
   let o = 0
   for (let z = 0; z < nz; z++) {
-    const zz = Math.min(p.srcDims[2] - 1, z * sz + oz)
-    for (let y = 0; y < ny; y++) {
-      const row = zz * X * Y + Math.min(Y - 1, y * sy + oy) * X
-      for (let x = 0; x < nx; x++) out[o++] = Math.max(0, Math.round(img[row + Math.min(X - 1, x * sx + ox)]))
-    }
-    if ((z & 15) === 15) await tick()
+    for (let y = 0; y < ny; y++) for (let x = 0; x < nx; x++) out[o++] = dense[idAt(x, y, z)]
+    if ((z & 31) === 31) await tick()
   }
-  return { data: out, maxId }
+  return { data: out, ids }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -253,6 +264,8 @@ uniform float uOpacity;
 uniform float uStep;
 uniform int uPick;
 uniform float uSurfGapMM;
+uniform float uSurface;
+uniform float uNearMM;
 varying vec3 vTex;
 
 vec2 hitBox(vec3 o, vec3 d) {
@@ -281,9 +294,10 @@ void main() {
   }
   if (t1 <= t0) discard;
   float stepT = uStep / max(max(abs(d.x) * uDims.x, abs(d.y) * uDims.y), abs(d.z) * uDims.z);
-  float stepMM = stepT * length(uTexToWorld3 * d);
+  float mmPerT = length(uTexToWorld3 * d);
+  float stepMM = stepT * mmPerT;
   vec3 dirW = normalize(uTexToWorld3 * d);
-  vec3 e = 1.0 / uDims;
+  vec3 e = 2.0 / uDims;
   vec4 acc = vec4(0.0);
   // jitter the start (no wood-grain rings when close)
   float tt = t0 + stepT * fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453);
@@ -295,14 +309,27 @@ void main() {
     if (cutAway(p)) continue;
     float x = win(texture(uVol, p).r);
     float a = smoothstep(0.05, 0.6, x) * uOpacity * keep(p);
+    // fade in over the first uNearMM from the eye: tissue right at the camera doesn't wall it off
+    if (!uOrtho) a *= smoothstep(0.0, uNearMM, tt * mmPerT);
     if (a < 0.0005) continue;
-    a = 1.0 - pow(1.0 - min(a, 0.999), stepMM);
     vec3 g = vec3(
       texture(uVol, p + vec3(e.x, 0.0, 0.0)).r - texture(uVol, p - vec3(e.x, 0.0, 0.0)).r,
       texture(uVol, p + vec3(0.0, e.y, 0.0)).r - texture(uVol, p - vec3(0.0, e.y, 0.0)).r,
       texture(uVol, p + vec3(0.0, 0.0, e.z)).r - texture(uVol, p - vec3(0.0, 0.0, e.z)).r) * uDims;
     vec3 n = uNormalM * g;
     float ln = length(n);
+    // "Surface": weight by the edge strength (windowed intensity change per mm), so the inside of
+    // a uniform tissue goes clear and its boundaries stay; uSurface 0 = the solid look
+    // (the gradient taps are 2 voxels apart, which also averages away most of the scan's noise;
+    // thresholds: grey/white matter and fold contrast stays faint, strong boundaries such as
+    // CSF / tissue, bone or air, ≳ 0.3 / mm, stay solid; squared so the fade-out is steep)
+    float edge = smoothstep(0.12, 0.6, 0.25 * ln / max(uHi - uLo, 1e-6));
+    // slider: cubic, so most of its travel stays readable from inside; edges a little denser
+    // than in the solid look so boundaries read as walls
+    float solid = pow(1.0 - uSurface, 3.0);
+    a *= mix(mix(0.01, 1.6, edge * edge), 1.0, solid);
+    if (a < 0.0005) continue;
+    a = 1.0 - pow(1.0 - min(a, 0.999), stepMM);
     float shade = ln > 1e-4 ? 0.3 + 0.7 * abs(dot(n / ln, dirW)) : 0.8;
     acc.rgb += (1.0 - acc.a) * a * vec3(x * shade);
     acc.a += (1.0 - acc.a) * a;
@@ -395,7 +422,7 @@ export class VolumeRender {
         uVP: { value: new THREE.Vector4(0, 0, 1, 1) }, uClipToTex: { value: new THREE.Matrix4() },
         uCamTex: { value: new THREE.Vector3() }, uDirTex: { value: new THREE.Vector3(0, 0, 1) }, uOrtho: { value: false },
         uDims: { value: new THREE.Vector3(...p.dims) }, uTexToWorld3: { value: tw3 },
-        uNormalM: { value: tw3.clone().invert().transpose() }, uOpacity: { value: 0.15 }, uStep: { value: 0.8 }, uPick: { value: 0 }, uSurfGapMM: { value: 1.5 },
+        uNormalM: { value: tw3.clone().invert().transpose() }, uOpacity: { value: 0.15 }, uStep: { value: 0.8 }, uPick: { value: 0 }, uSurfGapMM: { value: 1.5 }, uSurface: { value: SURFACE_DEFAULT }, uNearMM: { value: 8 },
       },
       side: THREE.BackSide, transparent: true, depthTest: false, depthWrite: false,
       blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor,
@@ -430,16 +457,35 @@ export class VolumeRender {
   }
   get hasLabels() { return !!this.labels }
 
+  /**
+   * After the textures are on the GPU (renderer.initTexture), drop the JS copies: three.js keeps
+   * texture.image.data and we kept prepared.data / the label array — 85–150 MB + labels of heap
+   * for nothing (nothing re-uploads them: a lost context rebuilds the whole view).
+   */
+  /** upload both textures now, then drop the JS copies */
+  upload(renderer: THREE.WebGLRenderer) {
+    renderer.initTexture(this.texture)
+    renderer.initTexture(this.labTex)
+    this.releaseCpuCopies()
+  }
+
+  releaseCpuCopies() {
+    const drop = (t: THREE.Data3DTexture) => { (t.image as { data: unknown }).data = null }
+    drop(this.texture)
+    this.prepared.data = new Uint16Array(0)
+    if (this.labels) { drop(this.labTex); this.labels.data = new Uint8Array(0) }
+  }
+
   /** Show only on the scan: kept ids (null = all), the rest hidden or (fade) see-through */
   setVisibility(only: Iterable<number> | null, gain = 0) {
     const l = this.labels
     if (!l || !only) { this.shared.uMask.value = false; return }
-    const w = l.maxId + 1
+    const w = l.ids.length + 1
     const a = new Uint8Array(w)
     const g = Math.round(Math.max(0, Math.min(1, gain)) * 255)
-    a.fill(g)
-    a[0] = g // background (outside every structure) is treated like a structure left out
-    for (const id of only) if (id >= 0 && id < w) a[id] = 255
+    a.fill(g) // index 0, the background outside every structure, counts as left out
+    const keepIds = new Set(only)
+    l.ids.forEach((id, k) => { if (keepIds.has(id)) a[k + 1] = 255 })
     this.visTex.dispose()
     const t = new THREE.DataTexture(a, w, 1, THREE.RedFormat, THREE.UnsignedByteType)
     t.minFilter = t.magFilter = THREE.NearestFilter
@@ -463,6 +509,8 @@ export class VolumeRender {
 
   /** 0..1 (the slider); stored as opacity per mm */
   setOpacity(f: number) { this.material.uniforms.uOpacity.value = 0.6 * f * f }
+  /** 0 = solid (opacity from brightness only) .. 1 = surfaces (weighted by edge strength) */
+  setSurface(f: number) { this.material.uniforms.uSurface.value = Math.max(0, Math.min(1, f)) }
   /** ray step in voxels (0.5 = fine, 1.5 = coarse) */
   setStep(voxels: number) { this.material.uniforms.uStep.value = voxels }
 

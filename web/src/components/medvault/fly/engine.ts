@@ -28,7 +28,13 @@ import { fadeGain, type OnlyMode } from "../show-only"
 THREE.ColorManagement.enabled = false
 
 export type ViewMode = "free" | SliceMode
-export type CameraLPS = { position_lps: Vec3; target_lps: Vec3; up_lps: Vec3; fov_deg: number; ortho_height_mm?: number }
+/**
+ * A viewport camera in LPS. `mode` (filled by getCameraLPS) says which camera it is: a slice
+ * view's camera is defined by the plane point (target_lps), ortho_height_mm and the shared
+ * crosshair; setCameraLPS on a viewport in another mode applies what fits that mode (a free
+ * camera on a slice viewport only re-centres it). Restore the layout/modes first.
+ */
+export type CameraLPS = { position_lps: Vec3; target_lps: Vec3; up_lps: Vec3; fov_deg: number; ortho_height_mm?: number; mode?: ViewMode }
 export const SPEED_DEFAULT = 40 // mm/s
 export const FOV = 50
 export const RENDER_SCALE_MIN = 0.5
@@ -120,12 +126,12 @@ export class Viewport {
     cam.updateMatrixWorld()
     const up = new THREE.Vector3(0, 1, 0).transformDirection(cam.matrixWorld)
     if (this.mode === "free") {
-      return { position_lps: rasToLps(this.persp.position), target_lps: rasToLps(this.target), up_lps: rasToLps(up), fov_deg: this.persp.fov }
+      return { position_lps: rasToLps(this.persp.position), target_lps: rasToLps(this.target), up_lps: rasToLps(up), fov_deg: this.persp.fov, mode: "free" }
     }
     const c = this.sliceCentre.clone()
     const a = SLICE_AXIS[this.mode]
     c.setComponent(a, this.engine.crosshairRas.getComponent(a))
-    return { position_lps: rasToLps(this.ortho.position), target_lps: rasToLps(c), up_lps: rasToLps(up), fov_deg: 0, ortho_height_mm: this.sliceHeight }
+    return { position_lps: rasToLps(this.ortho.position), target_lps: rasToLps(c), up_lps: rasToLps(up), fov_deg: 0, ortho_height_mm: this.sliceHeight, mode: this.mode }
   }
 
   /** put the camera there (LPS); animate = fly there smoothly (≈ 0.6 s) */
@@ -221,12 +227,14 @@ export class Engine {
   private target: THREE.WebGLRenderTarget
   private head = new THREE.DirectionalLight(0xffffff, 2.2)
   private tags: THREE.Group | null = null
+  private pickRT: THREE.WebGLRenderTarget | null = null
   private dirty = true
   private raf = 0
   private last = 0
   private prevTick = 0
   private prevDrawn = false
   private samples: number[] = []
+  private samplesB2b: boolean[] = []
   private frameCbs = new Set<(ms: number, scale: number) => void>()
   private stateCbs = new Set<(s: FlyState) => void>()
   private tickers = new Set<Ticker>()
@@ -288,7 +296,8 @@ export class Engine {
         this.renderNow()
         // frame time: while frames are drawn back to back, the interval between them (the GPU
         // holds the animation frames back when it can't keep up), else this frame's CPU time
-        this.sample(this.prevTick && this.prevDrawn ? t - this.prevTick : performance.now() - t0)
+        const b2b = !!this.prevTick && this.prevDrawn
+        this.sample(b2b ? t - this.prevTick : performance.now() - t0, b2b)
         this.prevDrawn = true
       } else this.prevDrawn = false
       this.prevTick = t
@@ -301,7 +310,7 @@ export class Engine {
   setLayout(l: LayoutKind) {
     this.layout = l
     const n = viewportCount(l)
-    while (this.viewports.length > n) this.viewports.pop()
+    while (this.viewports.length > n) { const vp = this.viewports.pop()!; this.stopAnimation(vp) }
     while (this.viewports.length < n) {
       const vp = new Viewport(this, this.viewports.length)
       this.viewports.push(vp)
@@ -363,6 +372,7 @@ export class Engine {
     this.volume?.box.removeFromParent()
     this.slices?.dispose()
     const v = new VolumeRender(p)
+    v.upload(this.renderer)
     this.volume = v
     this.volScene.add(v.box)
     v.setClip(this.state.clip)
@@ -381,6 +391,7 @@ export class Engine {
     this.meshes = layer
     if (layer) {
       this.scene.add(layer.group)
+      layer.group.visible = this.showMeshes
       layer.setShowOnly(this.state.showOnly, this.onlyStyle.mode, this.onlyStyle.fade)
       layer.setClip(this.state.clip.map(clipToThree))
     }
@@ -442,13 +453,19 @@ export class Engine {
   /** the structure map's voxels for masking the scan by Show only (null = none) */
   setLabels(l: PreparedLabels | null) {
     this.volume?.setLabels(l)
+    if (this.volume && l) this.volume.upload(this.renderer)
     this.applyOnly()
     this.render()
   }
 
   setWindow(center: number, width: number) { this.volume?.setWindow(center, width); this.render() }
   setVolumeOpacity(f: number) { this.volume?.setOpacity(f); this.render() }
+  /** the scan's look: 0 = solid .. 1 = surfaces (uniform tissue see-through) */
+  setVolumeSurface(f: number) { this.volume?.setSurface(f); this.render() }
   setShowVolume(b: boolean) { this.showVolume = b; this.render() }
+  /** the structure meshes on / off (the scan alone, e.g. to fly through tissue) */
+  showMeshes = true
+  setShowMeshes(b: boolean) { this.showMeshes = b; if (this.meshes) this.meshes.group.visible = b; this.render() }
   setShowSlices(b: boolean) { this.showSlices3d = b; this.slices?.show3d(b); this.render() }
 
   /** the scan's box (or the meshes', before the scan is in) */
@@ -485,7 +502,13 @@ export class Engine {
   volumeHitAt(vp: Viewport, xCss: number, yCss: number): THREE.Vector3 | null {
     const v = this.volume
     if (!v || vp.mode !== "free" || !this.showVolume) return null
-    const rt = new THREE.WebGLRenderTarget(1, 1, { type: THREE.FloatType, depthBuffer: false })
+    // one 1×1 target, reused (Task 6's hover marker calls this often). Float needs
+    // EXT_color_buffer_float; without it, half float (≈ 0.1 mm over a 250 mm box)
+    if (!this.pickRT) {
+      const full = this.renderer.extensions.has("EXT_color_buffer_float")
+      this.pickRT = new THREE.WebGLRenderTarget(1, 1, { type: full ? THREE.FloatType : THREE.HalfFloatType, depthBuffer: false })
+    }
+    const rt = this.pickRT
     const cam = vp.persp
     try {
       cam.setViewOffset(vp.rect.w, vp.rect.h, xCss - vp.rect.x, yCss - vp.rect.y, 1, 1)
@@ -496,8 +519,16 @@ export class Engine {
       this.renderer.setClearColor(0x000000, 0)
       this.renderer.clear()
       this.renderer.render(this.volScene, cam)
-      const px = new Float32Array(4)
-      this.renderer.readRenderTargetPixels(rt, 0, 0, 1, 1, px)
+      let px: ArrayLike<number>
+      if (rt.texture.type === THREE.FloatType) {
+        const f = new Float32Array(4)
+        this.renderer.readRenderTargetPixels(rt, 0, 0, 1, 1, f)
+        px = f
+      } else {
+        const h = new Uint16Array(4)
+        this.renderer.readRenderTargetPixels(rt, 0, 0, 1, 1, h)
+        px = Array.from(h, (x) => THREE.DataUtils.fromHalfFloat(x))
+      }
       if (px[3] < 0.5) return null
       return new THREE.Vector3(px[0], px[1], px[2]).applyMatrix4(v.texToWorld)
     } finally {
@@ -506,7 +537,6 @@ export class Engine {
       v.setPick(false)
       this.renderer.setClearColor(0x000000, 1)
       this.renderer.setRenderTarget(null)
-      rt.dispose()
       this.render()
     }
   }
@@ -566,18 +596,24 @@ export class Engine {
     for (const vp of this.viewports) this.drawViewport(vp, null, buf, this.cssToBuf(vp.rect, buf))
   }
 
-  private sample(ms: number) {
+  /** `b2b`: an interval between frames drawn back to back (includes the GPU's time). A lone
+   * frame's sample is only its CPU time, which says nothing about the GPU: it may count toward
+   * stepping down (it is a lower bound) but never toward stepping up. */
+  private sample(ms: number, b2b: boolean) {
     for (const cb of this.frameCbs) cb(ms, this.renderScale)
     this.samples.push(ms)
+    this.samplesB2b.push(b2b)
     // 30 frames, or sooner when frames are very slow (5 frames > 100 ms: a weak GPU shouldn't
     // need seconds of slide show before the scale drops)
     const slow = this.samples.length >= 5 && this.samples.slice(-5).every((x) => x > 100)
     if (this.samples.length < 30 && !slow) return
     const avg = this.samples.reduce((a, b) => a + b, 0) / this.samples.length
+    const allB2b = this.samplesB2b.length >= 30 && this.samplesB2b.every(Boolean)
     this.samples = []
+    this.samplesB2b = []
     let s = this.renderScale
     if (avg > 33 && s > RENDER_SCALE_MIN) s = Math.max(RENDER_SCALE_MIN, s - 0.125)
-    else if (avg < 18 && s < 1) s = Math.min(1, s + 0.125)
+    else if (avg < 18 && s < 1 && allB2b) s = Math.min(1, s + 0.125)
     if (s !== this.renderScale) {
       this.renderScale = s
       this.applyPixelRatio()
@@ -697,6 +733,7 @@ export class Engine {
     this.volume?.dispose()
     this.slices?.dispose()
     if (this.tags) disposeGroup(this.tags)
+    this.pickRT?.dispose()
     this.target.depthTexture?.dispose()
     this.target.dispose()
     this.blitMat.dispose()

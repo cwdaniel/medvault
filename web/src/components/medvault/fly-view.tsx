@@ -25,7 +25,7 @@ import { brainGroup, brainPresets } from "./brain-map"
 import { ShowOnlyPanel } from "./show-only-panel"
 import { createEngine, SPEED_DEFAULT, type Engine, type ViewMode } from "./fly/engine"
 import { attachFlyControls, isEditableTarget } from "./fly/controls"
-import { prepareLabels, prepareVolume } from "./fly/volume-render"
+import { SURFACE_DEFAULT, prepareLabels, prepareVolume, type NiftiLike, type PreparedVolume } from "./fly/volume-render"
 import { fetchMeshes, MeshLayer } from "./fly/mesh-layer"
 import { LAYOUTS, layoutRects, rectAt, type LayoutKind } from "./fly/layout"
 import { CONTROLS_HINT, SLICE_NAME } from "./fly/overlays"
@@ -65,6 +65,30 @@ const NO_LIST: Structure[] = []
 
 type VolInfo = { log: string; auto: { min: number; max: number }; dims: number[]; src: number[]; mb: number }
 
+/**
+ * Fetch + parse a NIfTI and turn it into what the GPU needs, in one scope: the compressed bytes
+ * and NiiVue's parsed voxels become garbage as soon as `make` is done (and the voxel array is
+ * dropped from the NVImage explicitly, in case anything still holds it).
+ */
+async function loadNifti<T>(url: string, signal: AbortSignal, make: (img: NiftiLike) => Promise<T>): Promise<T> {
+  const r = await fetch(url, { signal })
+  if (!r.ok) throw new Error(await errText(r))
+  let buf: ArrayBuffer | null = await r.arrayBuffer()
+  let img: NVImage | null = await NVImage.loadFromUrl({ url: "x.nii.gz", name: "x.nii.gz", buffer: buf, colormap: "gray", opacity: 1 })
+  buf = null
+  try {
+    return await make(img)
+  } finally {
+    img.img = undefined
+    img = null
+  }
+}
+
+const heapMB = () => {
+  const m = (performance as unknown as { memory?: { usedJSHeapSize: number } }).memory
+  return m ? `${Math.round(m.usedJSHeapSize / 1048576)} MB` : "n/a"
+}
+
 async function errText(r: Response) {
   try { const j = await r.json(); return (j?.error as string) || `${r.status} ${r.statusText}` } catch { return `${r.status} ${r.statusText}` }
 }
@@ -95,11 +119,13 @@ export function FlyView({ seriesUid }: { seriesUid: string }) {
   const [hint, setHint] = React.useState(true)
   const [meshes, setMeshes] = React.useState<MeshState | null>(null)
   const [onlyOpen, setOnlyOpen] = React.useState(false)
-  const [onlyMode, setOnlyMode] = React.useState<OnlyMode>("hide")
-  const [fade, setFade] = React.useState(0.7)
+  const [onlyMode, setOnlyMode] = React.useState<OnlyMode>(init?.onlyMode ?? "hide")
+  const [fade, setFade] = React.useState(init?.fade ?? 0.7)
   const [showScan, setShowScan] = React.useState(true)
   const [opacity, setOpacity] = React.useState(0.5)
+  const [surface, setSurface] = React.useState(SURFACE_DEFAULT)
   const [slices3d, setSlices3d] = React.useState(false)
+  const [showMeshes, setShowMeshes] = React.useState(true)
   const [winId, setWinId] = React.useState<string | null>(null)
 
   // ---- the series ---------------------------------------------------------------------------
@@ -153,18 +179,15 @@ export function FlyView({ seriesUid }: { seriesUid: string }) {
     })
     ;(async () => {
       try {
-        const r = await fetch(`${seriesUrl(uid)}/volume.nii.gz`, { signal: abort.signal })
-        if (!r.ok) throw new Error(await errText(r))
-        const buf = await r.arrayBuffer()
-        if (!alive) return
-        setPhase("preparing")
         // NiiVue only parses the NIfTI here (header, affine, voxels); three.js draws it
-        const img = await NVImage.loadFromUrl({ url: "volume.nii.gz", name: "volume.nii.gz", buffer: buf, colormap: "gray", opacity: 1 })
-        if (!alive) return
-        const p = await prepareVolume(img, engine.max3dTextureSize, isCT)
+        const p: PreparedVolume = await loadNifti(`${seriesUrl(uid)}/volume.nii.gz`, abort.signal, (img) => {
+          if (alive) setPhase("preparing")
+          return prepareVolume(img, engine.max3dTextureSize, isCT)
+        })
         if (!alive) return
         console.info(p.log)
-        engine.setVolume(p)
+        engine.setVolume(p) // uploads, then drops the JS copy of the voxels
+        console.info(`[fly] JS heap after the scan is on the GPU: ${heapMB()}`)
         setVolInfo({ log: p.log, auto: p.auto, dims: p.dims, src: p.srcDims, mb: Math.round(p.bytes / 1048576) })
         setFly((f) => ({ ...f, crosshair_lps: engine.state.crosshair_lps }))
         setPhase("ready")
@@ -232,13 +255,8 @@ export function FlyView({ seriesUid }: { seriesUid: string }) {
     const key = `${uid}|${map}`
     ;(async () => {
       try {
-        const r = await fetch(`${seriesUrl(uid)}/${map === "brain" ? "synthseg-labels" : "labels"}.nii.gz`, { signal: abort.signal })
-        if (!r.ok) throw new Error(await errText(r))
-        const buf = await r.arrayBuffer()
-        if (!alive) return
-        const img = await NVImage.loadFromUrl({ url: "labels.nii.gz", name: "labels.nii.gz", buffer: buf, colormap: "gray", opacity: 1 })
-        if (!alive) return
-        const l = await prepareLabels(img, vol.prepared)
+        const l = await loadNifti(`${seriesUrl(uid)}/${map === "brain" ? "synthseg-labels" : "labels"}.nii.gz`, abort.signal,
+          (img) => prepareLabels(img, vol.prepared))
         if (!alive || engine.volume !== vol) return
         engine.setLabels(l)
         setMaskNote({ key, text: l ? "" : "The structure map doesn't line up with the scan, so Show only hides surfaces but not the scan." })
@@ -286,8 +304,10 @@ export function FlyView({ seriesUid }: { seriesUid: string }) {
     else engine.setWindow((volInfo.auto.min + volInfo.auto.max) / 2, Math.max(1e-6, volInfo.auto.max - volInfo.auto.min))
   }, [phase, win, isCT, volInfo])
   React.useEffect(() => { engineRef.current?.setVolumeOpacity(opacity) }, [opacity, phase])
+  React.useEffect(() => { engineRef.current?.setVolumeSurface(surface) }, [surface, phase])
   React.useEffect(() => { engineRef.current?.setShowVolume(showScan) }, [showScan, phase])
   React.useEffect(() => { engineRef.current?.setShowSlices(slices3d) }, [slices3d, phase])
+  React.useEffect(() => { engineRef.current?.setShowMeshes(showMeshes) }, [showMeshes, phase])
 
   // ---- viewports + controls ------------------------------------------------------------------------
   React.useEffect(() => {
@@ -362,6 +382,8 @@ export function FlyView({ seriesUid }: { seriesUid: string }) {
               <Button size="xs" variant={map === "brain" ? "secondary" : "ghost"} aria-pressed={map === "brain"} disabled={!ready}
                 onClick={() => chooseMap("brain")} title="Brain detail (SynthSeg): lobes, ventricles and deep structures"><BrainIcon /> Brain detail</Button>
             )}
+            <Button size="xs" variant={showMeshes ? "secondary" : "ghost"} aria-pressed={showMeshes} disabled={!ready}
+              onClick={() => setShowMeshes(!showMeshes)} title="The coloured structure surfaces (off: the scan alone)">Structures</Button>
             <Button size="xs" variant={onlyOpen || fly.showOnly ? "secondary" : "ghost"} aria-expanded={onlyOpen} disabled={!list.length}
               onClick={() => setOnlyOpen(!onlyOpen)} title="Show only some structures"><ListFilterIcon /> Show only{fly.showOnly ? ` (${fly.showOnly.length})` : ""}</Button>
           </div>
@@ -383,6 +405,13 @@ export function FlyView({ seriesUid }: { seriesUid: string }) {
         <label className="flex shrink-0 items-center gap-1.5 text-[11px] text-muted-foreground" title="How solid the scan looks (lower = see further in)">
           <Slider className="w-16 shrink-0 data-horizontal:w-16" min={0.05} max={1} step={0.05} value={[opacity]} disabled={!ready || !showScan} aria-label="Scan opacity"
             onValueChange={(v) => setOpacity(Array.isArray(v) ? v[0] : (v as number))} />
+        </label>
+        <label className="flex shrink-0 items-center gap-1 text-[11px] text-muted-foreground"
+          title="Surface: uniform tissue is see-through and only its boundaries show, so you can fly inside. Solid: the scan as a dense volume (the old look).">
+          Surface
+          <Slider className="w-14 shrink-0 data-horizontal:w-14" min={0} max={1} step={0.05} value={[1 - surface]} disabled={!ready || !showScan} aria-label="Scan look: surface to solid"
+            onValueChange={(v) => setSurface(1 - (Array.isArray(v) ? v[0] : (v as number)))} />
+          Solid
         </label>
         {isCT && CT_WINDOWS.map((w) => (
           <Button key={w.id} size="xs" variant={win === w.id ? "secondary" : "ghost"} aria-pressed={win === w.id} disabled={!ready}
