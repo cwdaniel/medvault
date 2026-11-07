@@ -9,19 +9,38 @@
 
 import * as React from "react"
 import { Niivue, NVImage, NVMesh, SHOW_RENDER, MULTIPLANAR_TYPE, type NiiVueLocation } from "@niivue/niivue"
-import { BoxIcon, LayoutGridIcon, LayersIcon, Loader2Icon, RotateCcwIcon, ScissorsIcon } from "lucide-react"
+import { BoxIcon, LayoutGridIcon, LayersIcon, ListFilterIcon, Loader2Icon, RotateCcwIcon, ScissorsIcon, SparklesIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Separator } from "@/components/ui/separator"
 import { Slider } from "@/components/ui/slider"
-import { seriesUrl, type SeriesDetail } from "@/lib/api"
+import { post, seriesUrl, type SeriesDetail } from "@/lib/api"
 import { ExploreBar } from "./explore-bar"
 import {
   AXES, AXIS_INDEX, EXPLORE_DEFAULT, NO_CLIP, cameraDir, clipPlanesFor, crossForDepth, dominantAxis, facingOctant,
   isRemoved, linkedDepth, planeMesh, type Explore, type Vec3,
 } from "./explore3d"
+import { maxOf, minOf, prettyName, presetsFor, writeMasked, type OnlyMode, type Structure } from "./show-only"
+import { ShowOnlyPanel } from "./show-only-panel"
+import { useMV } from "./store"
 
 export type Layout = "render" | "multi"
-type Probe = { name: string | null; mm: [number, number, number]; inLabels: boolean }
+/** hidden: the voxel is a structure that "Show only" leaves out (so it isn't named) */
+type Probe = { name: string | null; mm: [number, number, number]; inLabels: boolean; hidden?: boolean }
+
+type Voxels = Float32Array | Float64Array | Int8Array | Uint8Array | Int16Array | Uint16Array | Int32Array | Uint32Array
+/** "Show only" masking state: the label voxels (same grid as the scan), an untouched copy of the
+ * scan's voxels while a filter is on (null when off: the scan's own array is then the original),
+ * and the background value hidden voxels are set to. */
+type Mask = { labels: Voxels; max: number; orig: Voxels | null; bg: number | null; lutFiltered: boolean }
+
+/** label colour table with the structures "Show only" leaves out made transparent */
+function setLabelLut(lab: NVImage, list: Structure[], only: ReadonlySet<number> | null) {
+  lab.setColormapLabel({
+    I: [0, ...list.map((s) => s.id)], R: [0, ...list.map((s) => s.rgb[0])], G: [0, ...list.map((s) => s.rgb[1])],
+    B: [0, ...list.map((s) => s.rgb[2])], A: [0, ...list.map((s) => (!only || only.has(s.id) ? 255 : 0))],
+    labels: ["", ...list.map((s) => s.name)],
+  })
+}
 
 // CT windows (HU): width / level
 const CT_PRESETS = [
@@ -44,8 +63,6 @@ function labelColour(id: number): [number, number, number] {
 // starting view: from the front, slightly above (azimuth 180 = anterior in NiiVue, checked
 // against its orientation cube) — so patient right is on screen left, as in the 2D slices
 const FRONT: [number, number] = [180, 15]
-
-const pretty = (s: string) => s.replace(/_/g, " ")
 
 /** "R 12 · A 30 · S 40 mm" from RAS+ millimetres (+x = patient right, +y = anterior, +z = superior). */
 function rasText(mm: [number, number, number]) {
@@ -110,7 +127,7 @@ export function View3D({ series, initialLayout = "render" }: { series: SeriesDet
   const [error, setError] = React.useState("")
   const [labelNote, setLabelNote] = React.useState("")
   const [hasLabelVol, setHasLabelVol] = React.useState(false)
-  const [legend, setLegend] = React.useState<{ id: number; name: string; rgb: [number, number, number] }[]>([])
+  const [legend, setLegend] = React.useState<Structure[]>([])
   const [layout, setLayout] = React.useState<Layout>(initialLayout)
   const [showLabels, setShowLabels] = React.useState(true)
   const [labelOpacity, setLabelOpacity] = React.useState(0.8)
@@ -127,6 +144,19 @@ export function View3D({ series, initialLayout = "render" }: { series: SeriesDet
   const exploreRef = React.useRef<Explore>(EXPLORE_DEFAULT)
   const appliedRef = React.useRef<{ planes: number[][]; cutaway: boolean }>({ planes: NO_CLIP, cutaway: false })
   const meshRef = React.useRef<NVMesh | null>(null)
+  // Show only… (structure filter; masking in show-only.ts)
+  const [onlyOpen, setOnlyOpen] = React.useState(false)
+  const [only, setOnly] = React.useState<ReadonlySet<number> | null>(null) // null = everything
+  const [onlyMode, setOnlyMode] = React.useState<OnlyMode>("hide")
+  const [fade, setFade] = React.useState(0.7)
+  const [canFilter, setCanFilter] = React.useState(false)
+  const maskRef = React.useRef<Mask | null>(null)
+  const onlyRef = React.useRef<ReadonlySet<number> | null>(null)
+  // Map structures (MR without labels): POST /segment, then follow the job in the store's polling
+  const mv = useMV()
+  const [segJob, setSegJob] = React.useState<number | null>(null)
+  const [segErr, setSegErr] = React.useState("")
+  const [segBusy, setSegBusy] = React.useState(false)
 
   // ---- create NiiVue on a fresh canvas, load volume (+ labels); dispose on unmount ----------
   React.useEffect(() => {
@@ -178,6 +208,9 @@ export function View3D({ series, initialLayout = "render" }: { series: SeriesDet
       const d = lab.dimsRAS
       if (!d || v[0] < 0 || v[1] < 0 || v[2] < 0 || v[0] >= d[1] || v[1] >= d[2] || v[2] >= d[3]) return p
       const val = Math.round(lab.getValue(v[0], v[1], v[2]))
+      // a structure "Show only" leaves out is not named (it's hidden or faded on screen)
+      const sel = onlyRef.current
+      if (val > 0 && sel && !sel.has(val)) return { ...p, inLabels: true, hidden: true }
       return { ...p, inLabels: true, name: val > 0 ? (namesRef.current[val] ?? `label ${val}`) : null }
     }
     // a click on the 3D render (see onUp) depth-picks a point. With a cut, NiiVue 0.69's picking
@@ -287,6 +320,9 @@ export function View3D({ series, initialLayout = "render" }: { series: SeriesDet
         if (alive) { setError(`This browser can't show 3D (WebGL 2 unavailable): ${(e as Error).message}`); setPhase("error") }
         return
       }
+      // reloading in place (labels just arrived after "Map structures"): show the loading state
+      // and re-run the "apply controls" effects once the new volumes are in
+      if (alive) setPhase((p) => (p === "ready" ? "building" : p))
       try {
         const base = seriesUrl(uid), signal = abort.signal
         const volP = fetchOk(`${base}/volume.nii.gz`, signal).then((r) => r.arrayBuffer())
@@ -324,19 +360,22 @@ export function View3D({ series, initialLayout = "render" }: { series: SeriesDet
           // ids have gaps (e.g. 2,3,4,5): build the table from the keys; 0 = background, transparent
           const ids = Object.keys(lab[1]).map(Number).filter((n) => Number.isInteger(n) && n > 0).sort((a, b) => a - b)
           const names: Record<number, string> = {}
-          ids.forEach((id) => { names[id] = pretty(lab![1][String(id)]) })
+          ids.forEach((id) => { names[id] = prettyName(lab![1][String(id)]) })
           namesRef.current = names
           const served = lab[2]
-          const cols = ids.map((id) => {
+          const list: Structure[] = ids.map((id) => {
             const c = served?.[String(id)]
-            return Array.isArray(c) && c.length === 3 ? [c[0], c[1], c[2]] as [number, number, number] : labelColour(id)
+            const rgb = Array.isArray(c) && c.length === 3 ? [c[0], c[1], c[2]] as [number, number, number] : labelColour(id)
+            return { id, name: names[id], raw: lab![1][String(id)], rgb }
           })
-          nv.volumes[1].setColormapLabel({
-            I: [0, ...ids], R: [0, ...cols.map((c) => c[0])], G: [0, ...cols.map((c) => c[1])],
-            B: [0, ...cols.map((c) => c[2])], A: [0, ...ids.map(() => 255)], labels: ["", ...ids.map((id) => names[id])],
-          })
+          setLabelLut(nv.volumes[1], list, null)
           nv.updateGLVolume()
-          setLegend(ids.map((id, k) => ({ id, name: names[id], rgb: cols[k] })))
+          // Show only needs the labels on the scan's own voxel grid (the backend writes them so)
+          const L = nv.volumes[1], V = nv.volumes[0]
+          const same = !!L.img && !!V.img && L.img.length === V.img.length && [1, 2, 3].every((i) => L.hdr?.dims[i] === V.hdr?.dims[i])
+          if (same) maskRef.current = { labels: L.img as Voxels, max: maxOf(L.img as Voxels), orig: null, bg: null, lutFiltered: false }
+          setCanFilter(same)
+          setLegend(list)
           setHasLabelVol(true)
         }
         nv.setClipPlaneColor([0, 0, 0, 0])
@@ -361,6 +400,7 @@ export function View3D({ series, initialLayout = "render" }: { series: SeriesDet
       host.removeEventListener("wheel", zoomWheel, { capture: true })
       nvRef.current = null
       meshRef.current = null // freed with the GL context below
+      maskRef.current = null // drop the scan copy + label voxels (Show only) with the volumes
       try { nv.cleanup() } catch { /* not attached yet */ }
       try {
         nv.volumes = []
@@ -392,6 +432,35 @@ export function View3D({ series, initialLayout = "render" }: { series: SeriesDet
   }, [showLabels, labelOpacity, hasLabelVol, phase])
 
   React.useEffect(() => { exploreRef.current = explore }, [explore])
+  React.useEffect(() => { onlyRef.current = only }, [only])
+
+  // Show only… -> the scan's voxels + the label colours. The first filter keeps an untouched copy
+  // of the scan; each change rewrites the scan's own array from it in one pass (show-only.ts),
+  // then NiiVue re-uploads the textures. Debounced so ticking boxes / dragging Fade stays smooth.
+  // "All" (only = null) copies the original back and drops the copy.
+  React.useEffect(() => {
+    const nv = nvRef.current, m = maskRef.current
+    if (phase !== "ready" || !nv || !m || nv.volumes.length < 2) return
+    if (!only && !m.orig && !m.lutFiltered) return // already the untouched scan
+    const t = setTimeout(() => {
+      if (nvRef.current !== nv || maskRef.current !== m) return
+      const img = nv.volumes[0].img as Voxels
+      if (!only) {
+        if (m.orig) img.set(m.orig)
+        m.orig = null
+      } else {
+        if (!m.orig) m.orig = img.slice() as Voxels
+        if (m.bg === null) m.bg = minOf(m.orig)
+        const sel = new Uint8Array(m.max + 1)
+        for (const id of only) if (id >= 0 && id <= m.max) sel[id] = 1
+        writeMasked(img, m.orig, m.labels, sel, m.bg, onlyMode, fade)
+      }
+      setLabelLut(nv.volumes[1], legend, only)
+      m.lutFiltered = !!only
+      nv.updateGLVolume()
+    }, 120)
+    return () => clearTimeout(t)
+  }, [only, onlyMode, fade, legend, phase])
 
   // cut + slice planes -> NiiVue, whenever the controls or the crosshair (= the 2D slices) change
   React.useEffect(() => {
@@ -457,6 +526,33 @@ export function View3D({ series, initialLayout = "render" }: { series: SeriesDet
     const octant = nv ? facingOctant(nv.scene.renderAzimuth, nv.scene.renderElevation) : EXPLORE_DEFAULT.octant
     setExplore((x) => ({ ...x, cut: true, linked: true, corner: true, octant, flip: false }))
   }
+  const onlyPresets = React.useMemo(() => presetsFor(legend, isCT), [legend, isCT])
+  const shownLegend = only ? legend.filter((l) => only.has(l.id)) : legend
+
+  // Map structures: our POSTed job, or one already queued/running when the view opened
+  const jobId = segJob ?? series.segment_job
+  const job = jobId != null ? mv.jobs.find((j) => j.id === jobId) : undefined
+  // when the job is done the store re-opens the series (has_labels flips, the effect above reloads);
+  // remember which series detail we saw at "done" so a reload that still has no labels isn't
+  // mistaken for "still loading" (React's adjust-state-while-rendering pattern)
+  const [doneSeries, setDoneSeries] = React.useState<SeriesDetail | null>(null)
+  if (job?.status === "done" && !doneSeries) setDoneSeries(series)
+  const doneNoLabels = job?.status === "done" && !series.has_labels && !!doneSeries && doneSeries !== series
+  const mapping = jobId != null && !series.has_labels && !doneNoLabels &&
+    (!job || job.status === "queued" || job.status === "running" || job.status === "done")
+  const jobErr = job?.status === "error" && !series.has_labels ? job.message
+    : doneNoLabels ? "Mapping finished, but no structures were found to show in 3D." : ""
+  const mapStructures = async () => {
+    setSegBusy(true)
+    setSegErr("")
+    setDoneSeries(null)
+    try {
+      const r = await post<{ job: number }>(`${seriesUrl(uid)}/segment`, {})
+      setSegJob(r.job)
+    } catch (e) { setSegErr((e as Error).message) }
+    setSegBusy(false)
+  }
+
   const where = `${series.body_part ?? ""} ${series.description ?? ""}`
   // (brain MRs are often tagged CSPINE / NECK by the scanner)
   const noun = /head|brain|skull|neuro|cran|orbit|sinus|c-?spine|neck/i.test(where) || (!isCT && !series.body_part) ? "the head" : "the scan"
@@ -506,6 +602,31 @@ export function View3D({ series, initialLayout = "render" }: { series: SeriesDet
               <Slider className="w-20 shrink-0 data-horizontal:w-20" min={0} max={1} step={0.05} value={[labelOpacity]} disabled={!showLabels} aria-label="Organ label opacity"
                 onValueChange={(v) => setLabelOpacity(Array.isArray(v) ? v[0] : (v as number))} />
             </label>
+            {canFilter && (
+              <Button size="xs" variant={onlyOpen || only ? "secondary" : "ghost"} aria-expanded={onlyOpen} className="ml-1"
+                onClick={() => setOnlyOpen(!onlyOpen)} disabled={!ready}
+                title="Show only some structures (e.g. just the brain or the spine): strip skin, skull and the rest away">
+                <ListFilterIcon /> Show only…{only && !onlyOpen ? ` (${only.size} of ${legend.length})` : ""}
+              </Button>
+            )}
+          </>
+        )}
+        {!hasLabelVol && !series.has_labels && (series.can_segment || mapping || jobErr) && (
+          <>
+            <Separator orientation="vertical" className="mx-1 h-4 data-vertical:self-auto" />
+            {mapping ? (
+              <span className="flex items-center gap-1.5 text-[11px] text-muted-foreground" aria-live="polite">
+                <Loader2Icon className="size-3.5 animate-spin" />
+                {job?.status === "done" ? "Structures mapped, loading them…"
+                  : <>Mapping structures… this runs on your PC{job && job.status === "running" ? ` (${Math.round(job.progress * 100)}%${job.message ? ` · ${job.message}` : ""})` : " (waiting to start)"}</>}
+              </span>
+            ) : series.can_segment && (
+              <Button size="xs" variant="ghost" onClick={mapStructures} disabled={!ready || segBusy}
+                title="Find the brain, spinal cord, vertebrae and other structures with TotalSegmentator, so you can show only some of them in 3D">
+                {segBusy ? <Loader2Icon className="animate-spin" /> : <SparklesIcon />} Map structures (about a minute)
+              </Button>
+            )}
+            {(segErr || jobErr) && <span className="text-[11px] text-flag" role="alert">{segErr || jobErr}</span>}
           </>
         )}
         <span className="ml-auto hidden text-[11px] text-muted-foreground 2xl:inline">
@@ -534,16 +655,20 @@ export function View3D({ series, initialLayout = "render" }: { series: SeriesDet
           <div className="pointer-events-none absolute right-3 bottom-2 max-w-[70%] text-right text-xs leading-relaxed text-white/85 [text-shadow:0_1px_2px_#000]">
             {info ? (
               <>
-                {hasLabelVol && <b className="font-medium">{info.name ?? (info.inLabels ? "no labelled structure" : "outside the scan")}</b>}
+                {hasLabelVol && <b className="font-medium">{info.name ?? (info.hidden ? "not one of the structures shown" : info.inLabels ? "no labelled structure" : "outside the scan")}</b>}
                 {hasLabelVol && " · "}{rasText(info.mm)}
               </>
             ) : layout === "render" ? `Click the 3D view, or switch to Slices + 3D, to ${hasLabelVol ? "name a structure" : "read the position"}` : "Hover or click a slice"}
             {labelNote && <><br /><span className="text-flag">{labelNote}</span></>}
           </div>
         )}
-        {ready && hasLabelVol && showLabels && legend.length > 0 && (
+        {ready && canFilter && onlyOpen && (
+          <ShowOnlyPanel list={legend} presets={onlyPresets} only={only} setOnly={setOnly} mode={onlyMode} setMode={setOnlyMode}
+            fade={fade} setFade={setFade} onClose={() => setOnlyOpen(false)} />
+        )}
+        {ready && hasLabelVol && showLabels && shownLegend.length > 0 && (
           <div className="pointer-events-none absolute top-2 right-3 max-h-[60%] overflow-hidden rounded-md bg-black/60 px-2 py-1 text-[11px] leading-5 text-white/90">
-            {legend.map((l) => (
+            {shownLegend.map((l) => (
               <div key={l.id} className="flex items-center gap-1.5">
                 <i className="inline-block size-2.5 rounded-sm" style={{ background: `rgb(${l.rgb.join(",")})` }} />{l.name}
               </div>
