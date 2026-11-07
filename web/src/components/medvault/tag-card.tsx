@@ -14,7 +14,7 @@ import { Textarea } from "@/components/ui/textarea"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { fmtDate, post } from "@/lib/api"
 import {
-  COLOR_NAME, MAX_TEXT, MAX_TITLE, PALETTE, STATUSES, createTag, deleteTag, getTag, tagColor, updateTag,
+  COLOR_NAME, MAX_TEXT, MAX_TITLE, PALETTE, STATUSES, createTag, deleteTag, getTag, is2D, tagColor, updateTag,
   type Draft, type Tag, type TagStatus,
 } from "@/lib/tags-api"
 import { cn } from "@/lib/utils"
@@ -68,7 +68,9 @@ export function TagCard({ tagId, draft, onClose, onCreated, onShow3d }: {
         const t = await createTag({
           study_uid: study.study_uid, series_uid: series.series_uid, title: f.title.trim(),
           note: f.note.trim() || undefined, question: f.question.trim() || undefined, color: f.color ?? undefined,
-          image_index: draft.image_index, point_px: draft.point, outline_px: draft.outline,
+          ...(is2D(draft)
+            ? { image_index: draft.image_index, point_px: draft.point, outline_px: draft.outline }
+            : { point_ras: draft.ras.point, outline_ras: draft.ras.outline, plane_normal_ras: draft.ras.normal }),
           preset, ...(wl ? { wc: wl.wc, ww: wl.ww } : {}),
         })
         bumpTags()
@@ -97,7 +99,7 @@ export function TagCard({ tagId, draft, onClose, onCreated, onShow3d }: {
 
   const elsewhere = tag && series && tag.series_uid !== series.series_uid
   const drawnOn = tag && fmtDate(studies.find((s) => s.study_uid === tag.study_uid)?.study_date)
-  const where = draft ? `Image ${draft.image_index + 1} · ${draft.outline ? "outline" : "point"}` : tag ? (tag.outline_lps || tag.pixel_outline ? "Outline" : "Point") : ""
+  const where = draft ? (is2D(draft) ? `Image ${draft.image_index + 1} · ${draft.outline ? "outline" : "point"}` : `3D ${draft.tile} slice · ${draft.ras.outline ? "outline" : "point"}`) : tag ? (tag.outline_lps || tag.pixel_outline ? "Outline" : "Point") : ""
 
   return (
     <div className="flex flex-col rounded-lg border border-info/50 bg-card text-card-foreground shadow-sm"

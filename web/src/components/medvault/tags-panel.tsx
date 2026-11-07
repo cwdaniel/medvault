@@ -11,7 +11,7 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import {
-  STATUSES, STATUS_LABEL, listTags, moveInOrder, orderTags, tagColor,
+  STATUSES, STATUS_LABEL, draftKey, listTags, moveInOrder, orderTags, tagColor,
   type Tag, type TagStatus,
 } from "@/lib/tags-api"
 import { cn } from "@/lib/utils"
@@ -109,7 +109,7 @@ export function TagsPanel() {
   return (
     <div className="flex flex-col gap-2.5">
       {tagDraft ? (
-        <TagCard key={`draft-${tagDraft.image_index}-${tagDraft.point.join(",")}`} draft={tagDraft} onClose={() => setTagDraft(null)}
+        <TagCard key={`draft-${draftKey(tagDraft)}`} draft={tagDraft} onClose={() => setTagDraft(null)}
           onCreated={(t) => { setTagDraft(null); setTagTool(false); setTagFocus(t.id) }} />
       ) : tagFocus != null && (
         <TagCard key={tagFocus} tagId={tagFocus} onClose={() => setTagFocus(null)}

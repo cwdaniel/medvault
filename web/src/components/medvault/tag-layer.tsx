@@ -14,8 +14,8 @@
 
 import * as React from "react"
 import {
-  MAX_OUTLINE_POINTS, centroid, imageGeometry, imageTags, tagColor,
-  type Draft, type ImageTag, type Pt, type Tag,
+  MAX_OUTLINE_POINTS, centroid, imageGeometry, imageTags, is2D, tagColor,
+  type Draft, type Draft2D, type ImageTag, type Pt, type Tag,
 } from "@/lib/tags-api"
 
 const DRAG_PX = 4 // screen px a press must move to count as drawing an outline
@@ -29,7 +29,7 @@ export function TagLayer({ uid, idx, imgRef, nat, tool, draft, focus, tick, onDr
   draft: Draft | null
   focus: number | null
   tick: number
-  onDraw: (d: Draft) => void
+  onDraw: (d: Draft2D) => void
   onOpen: (t: Tag, mapped: boolean) => void
   onJump: (t: Tag) => void
   /** a press-drag starts (true) / ends (false): the viewer holds image changes meanwhile */
@@ -58,6 +58,11 @@ export function TagLayer({ uid, idx, imgRef, nat, tool, draft, focus, tick, onDr
   const drawing = React.useRef<Drawing | null>(null)
   const [live, setLive] = React.useState<{ idx: number; pts: Pt[] } | null>(null)
   const stop = () => { drawing.current = null; setLive(null); onDrawing(false) }
+  // never leave the viewer's drag lock (wheel / arrows / playback held) on: unmounting mid-drag
+  // (e.g. switching to 3D) releases it. The latest onDrawing is kept in a ref for that cleanup.
+  const onDrawingRef = React.useRef(onDrawing)
+  React.useEffect(() => { onDrawingRef.current = onDrawing }, [onDrawing])
+  React.useEffect(() => () => { if (drawing.current) { drawing.current = null; onDrawingRef.current(false) } }, [])
 
   /** client (screen) position → image pixel (x = column, y = row; centres at integers) */
   const toPx = (cx: number, cy: number, clamp: boolean, grid = dims): Pt | null => {
@@ -136,6 +141,8 @@ export function TagLayer({ uid, idx, imgRef, nat, tool, draft, focus, tick, onDr
       viewBox={`-0.5 -0.5 ${cols} ${rows}`} preserveAspectRatio="xMidYMid meet"
       onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp}
       onPointerCancel={() => { if (drawing.current) stop() }}
+      // capture lost without a pointerup (element re-rendered away, window blur…): end the drag
+      onLostPointerCapture={(e) => { if (drawing.current?.id === e.pointerId) stop() }}
       onClick={(e) => { if (tool) e.stopPropagation() }} // no click-to-name while tagging
     >
       {tool && <rect x={-0.5} y={-0.5} width={cols} height={rows} fill="transparent" />}
@@ -187,7 +194,7 @@ export function TagLayer({ uid, idx, imgRef, nat, tool, draft, focus, tick, onDr
           </g>
         )
       })}
-      {draft && draft.image_index === idx && (
+      {is2D(draft) && draft.image_index === idx && (
         <g className="tag draft">
           {draft.outline && <><polygon className="halo" points={path(draft.outline)} /><polygon className="line dashed" points={path(draft.outline)} /></>}
           <circle className="dot" cx={draft.point[0]} cy={draft.point[1]} r={r} />

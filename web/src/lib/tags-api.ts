@@ -54,8 +54,16 @@ export type Geometry = {
   rows: number; cols: number; normal: number[]; half_tol: number
 }
 
+export type Vec3 = [number, number, number]
+
 /** A spot drawn on image `image_index` but not saved yet (pixels as above). */
-export type Draft = { image_index: number; point: Pt; outline?: Pt[] }
+export type Draft2D = { image_index: number; point: Pt; outline?: Pt[] }
+/** A spot drawn on a slice tile of the 3D view, not saved yet: NiiVue world RAS mm, the tile's
+ * plane normal (RAS) and which tile it was. */
+export type Draft3D = { ras: { point: Vec3; outline?: Vec3[]; normal: Vec3 }; tile: "axial" | "coronal" | "sagittal" }
+export type Draft = Draft2D | Draft3D
+export const is2D = (d: Draft | null | undefined): d is Draft2D => !!d && "image_index" in d
+export const draftKey = (d: Draft) => (is2D(d) ? `${d.image_index}-${d.point.join(",")}` : `3d-${d.ras.point.map((v) => v.toFixed(2)).join(",")}`)
 
 export type NewTag = {
   study_uid: string
@@ -64,9 +72,13 @@ export type NewTag = {
   note?: string
   question?: string
   color?: string
-  image_index: number
-  point_px: Pt
+  /** a 2D image: image_index + point_px (+ outline_px), or the 3D view: point_ras (+ outline_ras + plane_normal_ras) */
+  image_index?: number
+  point_px?: Pt
   outline_px?: Pt[]
+  point_ras?: Vec3
+  outline_ras?: Vec3[]
+  plane_normal_ras?: Vec3
   preset?: string
   wc?: number
   ww?: number
@@ -104,6 +116,14 @@ export const deleteTag = (id: number) => api(tagUrl(id), { method: "DELETE" })
 export const orderTags = (ids: number[]) => post("/api/tags/order", { ids })
 export const locateTag = (id: number, series?: string) =>
   api<{ image_index: number; x: number; y: number }>(`${tagUrl(id)}/locate${series ? `?series=${enc(series)}` : ""}`)
+/** the tag on the image that shows it best (mapped: the same spot on the other date); `v` busts the cache after edits */
+export const snapshotUrl = (t: Pick<Tag, "id" | "updated_at">, o: { mapped?: boolean; size?: number } = {}) =>
+  `${tagUrl(t.id)}/snapshot.png?v=${Math.round(t.updated_at * 1000)}${o.mapped ? "&mapped=1" : ""}${o.size ? `&size=${o.size}` : ""}`
+export type MappedTarget = { series_uid: string; study_uid: string; date: string; set_id: number; quality_state: string }
+export const mappedTarget = (id: number) => api<{ mapped: MappedTarget | null }>(`${tagUrl(id)}/mapped`).then((r) => r.mapped)
+/** tags to draw in a series' 3D view (LPS mm): its own, and mapped ones from linked dates */
+export type Tag3D = { tag: Tag; point_lps: number[]; outline_lps: number[][] | null; mapped: boolean; from_date?: string }
+export const tags3d = (uid: string) => api<Tag3D[]>(`${seriesUrl(uid)}/tags3d`)
 export const imageTags = (uid: string, i: number) => api<ImageTag[]>(`${seriesUrl(uid)}/image/${i}/tags`)
 export const imageGeometry = (uid: string, i: number) =>
   api<Geometry | { geometry: null }>(`${seriesUrl(uid)}/geometry/${i}`)

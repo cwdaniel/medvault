@@ -6,14 +6,24 @@
 //
 // NiiVue 0.69.0 (pinned; bundled into web/out so it works offline). It reads the NIfTI affines
 // (RAS+) itself — nothing here flips or reorients anything.
+//
+// Scan tags (tags3d.ts): each tag of this series (and tags mapped onto it from another date) is a
+// sphere at its point plus a tube along its outline, one NVMesh in world RAS mm (server LPS →
+// RAS = (−x, −y, z)). Meshes ignore voxel masking (Show only) and NiiVue's clip planes, and show
+// faintly through the scan (meshXRay); a pin over the render (an SVG ring at each marker's
+// projection, re-projected after every NiiVue draw) keeps them findable inside the head, under
+// a cut or with Show only. Hover / click a marker = its title / its card. With the Tag tool on,
+// click or drag on a slice tile makes a tag on that tile's plane (canvas px → texture frac →
+// world mm via NiiVue's own conversions).
 
 import * as React from "react"
 import { Niivue, NVImage, NVMesh, SHOW_RENDER, MULTIPLANAR_TYPE, type NiiVueLocation } from "@niivue/niivue"
-import { BoxIcon, LayoutGridIcon, LayersIcon, ListFilterIcon, Loader2Icon, RotateCcwIcon, ScissorsIcon, SparklesIcon } from "lucide-react"
+import { BoxIcon, LayoutGridIcon, LayersIcon, ListFilterIcon, Loader2Icon, MapPinIcon, RotateCcwIcon, ScissorsIcon, SparklesIcon, TagIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Separator } from "@/components/ui/separator"
 import { Slider } from "@/components/ui/slider"
 import { post, seriesUrl, type SeriesDetail } from "@/lib/api"
+import { MAX_OUTLINE_POINTS, centroid, draftKey, is2D, tags3d, type Pt, type Vec3 as V3 } from "@/lib/tags-api"
 import { ExploreBar } from "./explore-bar"
 import {
   AXES, AXIS_INDEX, EXPLORE_DEFAULT, NO_CLIP, cameraDir, clipPlanesFor, crossForDepth, dominantAxis, facingOctant,
@@ -22,6 +32,7 @@ import {
 import { minOf, prettyName, sameGrid, presetsFor, writeMasked, type OnlyMode, type Structure } from "./show-only"
 import { ShowOnlyPanel } from "./show-only-panel"
 import { useMV } from "./store"
+import { dist, marksFrom, tagsMesh, tileNormal, type Mark3D } from "./tags3d"
 
 export type Layout = "render" | "multi"
 /** hidden: the voxel is a structure that "Show only" leaves out (so it isn't named) */
@@ -88,10 +99,10 @@ function writeClipPlanes(nv: Niivue, planes: number[][]) {
   })
 }
 
-/** Create / update / hide the slice-plane mesh; returns the mesh (created lazily, then reused). */
-function syncPlaneMesh(nv: Niivue, mesh: NVMesh | null, g: ReturnType<typeof planeMesh>, opacity: number): NVMesh | null {
+/** Create / update / hide a mesh (slice planes, scan tags); returns it (created lazily, then reused). */
+function syncPlaneMesh(nv: Niivue, mesh: NVMesh | null, g: ReturnType<typeof planeMesh>, opacity: number, name = "slice planes"): NVMesh | null {
   if (g && !mesh) {
-    mesh = new NVMesh(g.pts, g.tris, "slice planes", g.rgba, opacity, true, nv.gl)
+    mesh = new NVMesh(g.pts, g.tris, name, g.rgba, opacity, true, nv.gl)
     nv.addMesh(mesh)
   } else if (g && mesh) {
     mesh.pts = g.pts
@@ -105,6 +116,30 @@ function syncPlaneMesh(nv: Niivue, mesh: NVMesh | null, g: ReturnType<typeof pla
   }
   return mesh
 }
+
+const AXIS_OF_TILE = ["axial", "coronal", "sagittal"] as const
+/** frac axis held constant on a tile: axial = z (2), coronal = y (1), sagittal = x (0) */
+const TILE_AXIS = [2, 1, 0] as const
+type Tile = { i: number; kind: 0 | 1 | 2 | 4; l: number; t: number; w: number; h: number }
+/** the tile under canvas px (x, y); handles mirrored tiles (negative width in screenSlices) */
+function tileAt(nv: Niivue, x: number, y: number): Tile | null {
+  const ss = nv.screenSlices
+  for (let i = 0; i < ss.length; i++) {
+    let [l, w] = [ss[i].leftTopWidthHeight[0], ss[i].leftTopWidthHeight[2]]
+    const [t, h] = [ss[i].leftTopWidthHeight[1], ss[i].leftTopWidthHeight[3]]
+    if (w < 0) { l += w; w = -w }
+    const k = ss[i].axCorSag as number
+    if ((k <= 2 || k === 4) && x >= l && y >= t && x <= l + w && y <= t + h) return { i, kind: k as Tile["kind"], l, t, w, h }
+  }
+  return null
+}
+/** a spot just drawn on a slice tile (world RAS mm), plus where it was drawn on screen */
+type Drawn = { point: V3; outline?: V3[]; normal: V3; tile: (typeof AXIS_OF_TILE)[number]; css: Pt[] }
+const NO_MARKS: Mark3D[] = []
+/** a tag marker as projected onto the 3D render (CSS px in the canvas host) */
+type Pin = { m: Mark3D; x: number; y: number; ly: number }
+const TAG_HIT_PX = 12 // CSS px from a marker on the 3D render that counts as "on it"
+const TAG_HIT_MM = 5 // mm from a tag point on a slice tile
 
 async function fetchOk(url: string, signal: AbortSignal): Promise<Response> {
   const r = await fetch(url, { signal })
@@ -159,6 +194,22 @@ export function View3D({ series, initialLayout = "render" }: { series: SeriesDet
   const [segJob, setSegJob] = React.useState<number | null>(null)
   const [segErr, setSegErr] = React.useState("")
   const [segBusy, setSegBusy] = React.useState(false)
+  // Scan tags: markers in the render, Tag tool on the slice tiles (shared with the 2D viewer)
+  const { tagTool, setTagTool, tagDraft, setTagDraft, tagFocus, setTagFocus, setTab, tagTick } = mv
+  const [tagsGot, setTagsGot] = React.useState<{ key: string; marks: Mark3D[] } | null>(null)
+  const [showTags, setShowTags] = React.useState(true)
+  const [tagHover, setTagHover] = React.useState<Mark3D | null>(null)
+  const [live, setLive] = React.useState<Pt[] | null>(null) // outline being drawn, CSS px in the host
+  const [draftCss, setDraftCss] = React.useState<{ key: string; at: string; pts: Pt[] } | null>(null)
+  const [pins, setPins] = React.useState<Pin[]>([]) // markers projected onto the render, CSS px in the host
+  const tagMeshRef = React.useRef<NVMesh | null>(null)
+  const marksRef = React.useRef<Mark3D[]>([])
+  const showTagsRef = React.useRef(true)
+  const toolRef = React.useRef(false)
+  const tagUi = React.useRef({
+    open: (id: number) => { void id },
+    draw: (d: Drawn) => { void d },
+  })
 
   // a new structure map (e.g. re-mapped after a mismatch) replaces the totalseg finding: reload
   const segStamp = series.findings.find((f) => f.kind === "totalseg")?.created_at ?? 0
@@ -263,6 +314,65 @@ export function View3D({ series, initialLayout = "render" }: { series: SeriesDet
     nv.onIntensityChange = () => { if (alive) setWinTick((t) => t + 1) }
     nv.onClipPlaneChange = () => writeClipPlanes(nv, appliedRef.current.planes)
 
+    // the scan tag under canvas px (x, y): on the 3D render, the marker whose projection is within
+    // TAG_HIT_PX (NiiVue's own MVP matrix and screen-point maths, so it matches the mesh); on a
+    // slice tile, the tag point nearest the world point under the cursor, within TAG_HIT_MM
+    const tagAt = (x: number, y: number): Mark3D | null => {
+      const marks = marksRef.current
+      if (!showTagsRef.current || !marks.length || !nv.volumes.length) return null
+      const tile = tileAt(nv, x, y)
+      if (!tile) return null
+      let best: Mark3D | null = null, bd = Infinity
+      if (tile.kind === 4) {
+        const ltwh = nv.screenSlices[tile.i].leftTopWidthHeight
+        const [mvp] = nv.calculateMvpMatrix(null, ltwh, nv.scene.renderAzimuth, nv.scene.renderElevation)
+        const lim = TAG_HIT_PX * (nv.uiData.dpr || 1)
+        for (const m of marks) {
+          const sp = nv.calculateScreenPoint(m.point, mvp, ltwh)
+          const d = Math.hypot(sp[0] - x, sp[1] - y)
+          if (d < lim && d < bd) { bd = d; best = m }
+        }
+        return best
+      }
+      const f = nv.screenXY2TextureFrac(x, y, tile.i, true)
+      if (f[0] < 0) return null
+      const mm = nv.frac2mm(f, 0, true)
+      for (const m of marks) {
+        const d = dist(m.point, mm)
+        if (d < TAG_HIT_MM && d < bd) { bd = d; best = m }
+      }
+      return best
+    }
+    // pins: after every NiiVue draw (rotation, zoom, cut, layout, resize…) project the markers
+    // onto the render tile with the same MVP matrix the meshes were drawn with
+    let pinRaf = 0
+    const projectPins = () => {
+      cancelAnimationFrame(pinRaf)
+      pinRaf = requestAnimationFrame(() => {
+        if (!alive) return
+        const marks = showTagsRef.current ? marksRef.current : []
+        const tile = nv.screenSlices.find((t) => (t.axCorSag as number) === 4)
+        if (!tile || !marks.length || !nv.volumes.length) { setPins((p) => (p.length ? [] : p)); return }
+        const ltwh = tile.leftTopWidthHeight
+        const [mvp] = nv.calculateMvpMatrix(null, ltwh, nv.scene.renderAzimuth, nv.scene.renderElevation)
+        const dpr = nv.uiData.dpr || 1, r = canvas.getBoundingClientRect(), hr = host.getBoundingClientRect()
+        const out: Pin[] = []
+        for (const m of marks) {
+          const sp = nv.calculateScreenPoint(m.point, mvp, ltwh)
+          if (!(sp[0] >= ltwh[0] && sp[1] >= ltwh[1] && sp[0] <= ltwh[0] + ltwh[2] && sp[1] <= ltwh[1] + ltwh[3])) continue
+          const x = sp[0] / dpr + r.left - hr.left, y = sp[1] / dpr + r.top - hr.top
+          out.push({ m, x, y, ly: y + 4 })
+        }
+        // keep titles of nearby pins from printing over each other: push later ones down
+        const byY = [...out].sort((a, b) => a.y - b.y)
+        byY.forEach((p, k) => {
+          for (const q of byY.slice(0, k)) if (Math.abs(q.x - p.x) < 140 && p.ly < q.ly + 14) p.ly = q.ly + 14
+        })
+        setPins((p) => (p.length === out.length && p.every((q, k) => q.m === out[k].m && Math.abs(q.x - out[k].x) < 0.5 && Math.abs(q.y - out[k].y) < 0.5 && q.ly === out[k].ly) ? p : out))
+      })
+    }
+    const drawCore = nv.drawScene.bind(nv)
+    nv.drawScene = () => { const s = drawCore(); projectPins(); return s }
     // hover: NiiVue only reports clicks, so look the label up ourselves on the 2D slice tiles
     let raf = 0
     const onMove = (e: PointerEvent) => {
@@ -270,11 +380,15 @@ export function View3D({ series, initialLayout = "render" }: { series: SeriesDet
       cancelAnimationFrame(raf)
       raf = requestAnimationFrame(() => {
         const r = canvas.getBoundingClientRect(), dpr = nv.uiData.dpr || 1
-        const frac = nv.canvasPos2frac([(e.clientX - r.left) * dpr, (e.clientY - r.top) * dpr])
+        const x = (e.clientX - r.left) * dpr, y = (e.clientY - r.top) * dpr
+        const frac = nv.canvasPos2frac([x, y])
         setHover(frac[0] < 0 ? null : probe(nv.frac2mm(frac)))
+        const t = tagAt(x, y)
+        setTagHover((h) => (h?.id === t?.id && h?.mapped === t?.mapped ? h : t))
+        canvas.style.cursor = t && !toolRef.current ? "pointer" : ""
       })
     }
-    const onLeave = () => { cancelAnimationFrame(raf); setHover(null) }
+    const onLeave = () => { cancelAnimationFrame(raf); setHover(null); setTagHover(null) }
     // a plain click on the 3D render: NiiVue only depth-picks on touch (long-press / double-tap),
     // so ask it to here — the next draw reads the surface point under the cursor, moves the
     // crosshair there and fires onLocationChange. It picks the first visible surface.
@@ -285,18 +399,119 @@ export function View3D({ series, initialLayout = "render" }: { series: SeriesDet
       down = null
       if (!d || Math.hypot(e.clientX - d[0], e.clientY - d[1]) > 4 || !nv.volumes.length) return
       const r = canvas.getBoundingClientRect(), dpr = nv.uiData.dpr || 1
-      if (nv.inRenderTile((e.clientX - r.left) * dpr, (e.clientY - r.top) * dpr) < 0) return
-      // NiiVue draws meshes in its pick pass too: hide the slice-plane mesh for that one draw, so a
-      // click picks the scan, never a plane floating in empty space
-      const mesh = meshRef.current, meshShown = !!mesh?.visible
-      if (mesh) mesh.visible = false
+      const x = (e.clientX - r.left) * dpr, y = (e.clientY - r.top) * dpr
+      // a click on a tag marker (render) or next to a tag point (slice tile) opens its card
+      const hit = toolRef.current ? null : tagAt(x, y)
+      if (hit) tagUi.current.open(hit.id)
+      if (hit || nv.inRenderTile(x, y) < 0) return
+      // NiiVue draws meshes in its pick pass too: hide the slice-plane and tag meshes for that one
+      // draw, so a click picks the scan, never a plane or a marker floating in empty space
+      const hide = [meshRef.current, tagMeshRef.current].filter((m): m is NVMesh => !!m)
+      const shown = hide.map((m) => m.visible)
+      hide.forEach((m) => { m.visible = false })
       nv.uiData.mouseDepthPicker = true
       renderPick = true
       nv.drawScene()
       renderPick = false
-      if (mesh) mesh.visible = meshShown
+      hide.forEach((m, k) => { m.visible = shown[k] })
       nv.drawScene()
     }
+
+    // ---- Tag tool on the slice tiles: click = point, press-drag = outline in the tile's plane ----
+    // Capture-phase listeners on the host run before NiiVue's canvas listeners; a press that
+    // starts a tag is kept from NiiVue (no crosshair move, no slice scroll, no keys) until release.
+    type Drawing = { id: number; tile: Tile; axis: 0 | 1 | 2; sx: number; sy: number; lx: number; ly: number; moved: boolean; fr: V3[]; css: Pt[] }
+    let drawing: Drawing | null = null
+    /** canvas device px of a pointer (clamped into tile t when given) */
+    const canvasPx = (e: { clientX: number; clientY: number }, t?: Tile): [number, number] => {
+      const r = canvas.getBoundingClientRect(), dpr = nv.uiData.dpr || 1
+      let x = (e.clientX - r.left) * dpr, y = (e.clientY - r.top) * dpr
+      if (t) { x = Math.min(t.l + t.w - 0.5, Math.max(t.l + 0.5, x)); y = Math.min(t.t + t.h - 0.5, Math.max(t.t + 0.5, y)) }
+      return [x, y]
+    }
+    /** canvas device px → CSS px in the host (where the drawing overlay lives) */
+    const hostPx = (x: number, y: number): Pt => {
+      const r = canvas.getBoundingClientRect(), hr = host.getBoundingClientRect(), dpr = nv.uiData.dpr || 1
+      return [x / dpr + r.left - hr.left, y / dpr + r.top - hr.top]
+    }
+    /** texture frac for canvas px on tile t, kept on voxel centres inside the volume */
+    const fracOn = (t: Tile, x: number, y: number, strict: boolean): V3 | null => {
+      const f = nv.screenXY2TextureFrac(x, y, t.i, strict)
+      if (f[0] < 0 && strict) return null
+      const d = nv.volumes[0].dimsRAS ?? [3, 1, 1, 1]
+      return [0, 1, 2].map((k) => Math.min(1 - 0.5 / d[k + 1], Math.max(0.5 / d[k + 1], f[k]))) as V3
+    }
+    const endDrawing = () => {
+      drawing = null
+      setLive(null)
+      window.removeEventListener("pointermove", onDrawMove, true)
+      window.removeEventListener("pointerup", onDrawUp, true)
+      window.removeEventListener("pointercancel", onDrawCancel, true)
+    }
+    const onDrawDown = (e: PointerEvent) => {
+      if (!toolRef.current || e.button !== 0 || drawing || !nv.volumes.length) return
+      const [x, y] = canvasPx(e)
+      const t = tileAt(nv, x, y)
+      if (!t || t.kind > 2) return // the 3D render tile: no tags there (normal rotate / pick)
+      const f = fracOn(t, x, y, true)
+      if (!f) return
+      e.preventDefault() // also stops the compatibility mousedown NiiVue listens to
+      e.stopPropagation()
+      drawing = { id: e.pointerId, tile: t, axis: TILE_AXIS[t.kind as 0 | 1 | 2], sx: e.clientX, sy: e.clientY, lx: e.clientX, ly: e.clientY, moved: false, fr: [f], css: [hostPx(x, y)] }
+      window.addEventListener("pointermove", onDrawMove, true)
+      window.addEventListener("pointerup", onDrawUp, true)
+      window.addEventListener("pointercancel", onDrawCancel, true)
+    }
+    function onDrawMove(e: PointerEvent) {
+      const d = drawing
+      if (!d || e.pointerId !== d.id) return
+      e.stopPropagation()
+      if (Math.hypot(e.clientX - d.lx, e.clientY - d.ly) < 1) return // one sample per screen pixel
+      d.lx = e.clientX; d.ly = e.clientY
+      if (!d.moved && Math.hypot(e.clientX - d.sx, e.clientY - d.sy) >= 4) d.moved = true
+      const [x, y] = canvasPx(e, d.tile)
+      const f = fracOn(d.tile, x, y, false)
+      if (!f) return
+      f[d.axis] = d.fr[0][d.axis] // stay on the slice the drag started on
+      d.fr.push(f)
+      d.css.push(hostPx(x, y))
+      if (d.moved) setLive([...d.css])
+    }
+    function onDrawUp(e: PointerEvent) {
+      const d = drawing
+      if (!d || e.pointerId !== d.id) return
+      e.stopPropagation()
+      endDrawing()
+      if (!toolRef.current) return
+      const mm = (f: V3): V3 => { const m = nv.frac2mm(f, 0, true); return [m[0], m[1], m[2]] }
+      const normal = tileNormal((f) => nv.frac2mm(f, 0, true), d.fr[0], d.axis)
+      const tile = AXIS_OF_TILE[d.tile.kind as 0 | 1 | 2]
+      if (!d.moved || d.fr.length < 3) { tagUi.current.draw({ point: mm(d.fr[0]), normal, tile, css: [d.css[0]] }); return }
+      let fr = d.fr, css = d.css
+      if (fr.length > MAX_OUTLINE_POINTS) { // very long drags: keep an even subset
+        const k = Math.ceil(fr.length / MAX_OUTLINE_POINTS)
+        fr = fr.filter((_, j) => j % k === 0); css = css.filter((_, j) => j % k === 0)
+      }
+      // point = the outline's area centroid, in the tile's plane (its two in-plane frac axes)
+      const j = (d.axis + 1) % 3, k = (d.axis + 2) % 3
+      const c = centroid(fr.map((f) => [f[j], f[k]] as Pt))
+      const cf: V3 = [...fr[0]]
+      cf[j] = c[0]; cf[k] = c[1]
+      tagUi.current.draw({ point: mm(cf), outline: fr.map(mm), normal, tile, css })
+    }
+    function onDrawCancel(e: PointerEvent) { if (drawing && e.pointerId === drawing.id) endDrawing() }
+    // while a tag is being drawn NiiVue gets no mouse, wheel or keys (Esc cancels the drawing)
+    const holdMouse = (e: MouseEvent) => { if (drawing) e.stopPropagation() }
+    const holdWheel = (e: WheelEvent) => { if (drawing) { e.preventDefault(); e.stopPropagation() } }
+    const holdKeys = (e: KeyboardEvent) => {
+      if (!drawing) return
+      e.stopPropagation()
+      if (e.key === "Escape") { e.preventDefault(); endDrawing() }
+    }
+    host.addEventListener("pointerdown", onDrawDown, true)
+    for (const t of ["mousedown", "mousemove", "mouseup"] as const) host.addEventListener(t, holdMouse, true)
+    host.addEventListener("wheel", holdWheel, { capture: true, passive: false })
+    window.addEventListener("keydown", holdKeys, true)
     canvas.addEventListener("pointermove", onMove)
     canvas.addEventListener("pointerleave", onLeave)
     canvas.addEventListener("pointerdown", onDown)
@@ -400,14 +615,21 @@ export function View3D({ series, initialLayout = "render" }: { series: SeriesDet
       alive = false
       abort.abort() // stop downloading a volume nobody will see
       cancelAnimationFrame(raf)
+      cancelAnimationFrame(pinRaf)
       canvas.removeEventListener("pointermove", onMove)
       canvas.removeEventListener("pointerleave", onLeave)
       canvas.removeEventListener("pointerdown", onDown)
       canvas.removeEventListener("pointerup", onUp)
       host.removeEventListener("wheel", stopWheel)
       host.removeEventListener("wheel", zoomWheel, { capture: true })
+      endDrawing()
+      host.removeEventListener("pointerdown", onDrawDown, true)
+      for (const t of ["mousedown", "mousemove", "mouseup"] as const) host.removeEventListener(t, holdMouse, true)
+      host.removeEventListener("wheel", holdWheel, { capture: true })
+      window.removeEventListener("keydown", holdKeys, true)
       nvRef.current = null
       meshRef.current = null // freed with the GL context below
+      tagMeshRef.current = null
       maskRef.current = null // drop the scan copy + label voxels (Show only) with the volumes
       try { nv.cleanup() } catch { /* not attached yet */ }
       try {
@@ -491,6 +713,63 @@ export function View3D({ series, initialLayout = "render" }: { series: SeriesDet
     meshRef.current = syncPlaneMesh(nv, meshRef.current, g, explore.planeOpacity)
     nv.setClipPlanes(applied.planes) // draws
   }, [explore, cross, phase])
+
+  // ---- scan tags ------------------------------------------------------------------------
+  React.useEffect(() => {
+    let alive = true
+    const key = `${uid}:${tagTick}`
+    tags3d(uid).then((l) => alive && setTagsGot({ key, marks: marksFrom(l) }))
+      .catch(() => alive && setTagsGot({ key, marks: [] }))
+    return () => { alive = false }
+  }, [uid, tagTick])
+  const marks = tagsGot?.marks ?? NO_MARKS
+  const draft3d = tagDraft && !is2D(tagDraft) ? tagDraft : null
+  React.useEffect(() => { marksRef.current = marks }, [marks])
+  React.useEffect(() => { showTagsRef.current = showTags }, [showTags])
+  React.useEffect(() => { toolRef.current = tagTool }, [tagTool])
+  // the markers + outlines (+ the unsaved draft) as one mesh, rebuilt when any of them change
+  React.useEffect(() => {
+    const nv = nvRef.current
+    if (phase !== "ready" || !nv || !nv.volumes.length) return
+    const ext = extentMM(nv.volumes[0])
+    const g = tagsMesh(showTags ? marks : [], draft3d?.ras ?? null, Math.max(...ext), tagFocus)
+    tagMeshRef.current = syncPlaneMesh(nv, tagMeshRef.current, g, 1, "scan tags")
+    nv.drawScene()
+  }, [marks, showTags, draft3d, tagFocus, phase])
+  // where on screen the draft was drawn (the overlay below), valid while the tiles stay put
+  const tilesAt = `${layout}|${cross.join(",")}`
+  React.useEffect(() => {
+    tagUi.current = {
+      open: (id) => { setTagDraft(null); setTagFocus(id); setTab("tags") },
+      draw: (d) => {
+        const draft = { ras: { point: d.point, outline: d.outline, normal: d.normal }, tile: d.tile }
+        setTagDraft(draft)
+        setDraftCss({ key: draftKey(draft), at: tilesAt, pts: d.css })
+        setTagFocus(null)
+        setTab("tags")
+      },
+    }
+  })
+  const toggleTool = React.useCallback(() => {
+    const on = !tagTool
+    setTagTool(on)
+    if (on) setLayout("multi") // tags are drawn on the slice tiles
+  }, [tagTool, setTagTool])
+  // T = Tag tool, Esc = drop the unsaved spot, then the tool (the 2D viewer's keys are off in 3D)
+  React.useEffect(() => {
+    const h = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return
+      const a = document.activeElement as HTMLElement | null
+      if (a && (a.tagName === "INPUT" || a.tagName === "TEXTAREA" || a.isContentEditable)) return
+      if (e.key === "t" && phase === "ready") toggleTool()
+      else if (e.key === "Escape") {
+        if (draft3d) setTagDraft(null)
+        else if (tagTool) setTagTool(false)
+      }
+    }
+    window.addEventListener("keydown", h)
+    return () => window.removeEventListener("keydown", h)
+  }, [toggleTool, draft3d, tagTool, setTagDraft, setTagTool, phase])
 
   React.useEffect(() => {
     const nv = nvRef.current, auto = autoRef.current
@@ -587,6 +866,14 @@ export function View3D({ series, initialLayout = "render" }: { series: SeriesDet
           title="Explore inside: cut into the scan and show where the slices are, while you rotate">
           <ScissorsIcon /> Explore{explore.cut && !exploreOpen ? " (cut on)" : ""}
         </Button>
+        <Button size="xs" variant={tagTool ? "secondary" : "ghost"} aria-pressed={tagTool} onClick={toggleTool} disabled={!ready}
+          title="Tag a spot on a slice: click for a point, press and drag to outline it (T)">
+          <TagIcon /> Tag
+        </Button>
+        <Button size="xs" variant={showTags && marks.length ? "secondary" : "ghost"} aria-pressed={showTags} onClick={() => setShowTags(!showTags)}
+          disabled={!ready || !marks.length} title={marks.length ? "Show your tags in 3D" : "No tags on this series yet"}>
+          <MapPinIcon /> Tags{marks.length ? ` (${marks.length})` : ""}
+        </Button>
         <Separator orientation="vertical" className="mx-1 h-4 data-vertical:self-auto" />
         {isCT ? CT_PRESETS.map((p) => (
           <Button key={p.id} size="xs" variant={preset === p.id ? "secondary" : "ghost"} aria-pressed={preset === p.id}
@@ -660,7 +947,7 @@ export function View3D({ series, initialLayout = "render" }: { series: SeriesDet
           </>
         )}
         <span className="ml-auto hidden text-[11px] text-muted-foreground 2xl:inline">
-          Drag = rotate · Scroll = zoom · Click = {hasLabelVol ? "name structure" : "show position"}{layout === "multi" ? " · Right-drag = contrast" : ""}
+          {tagTool ? "Tag tool: click a slice = point · drag on a slice = outline · Esc = cancel" : <>Drag = rotate · Scroll = zoom · Click = {hasLabelVol ? "name structure" : "show position"}{layout === "multi" ? " · Right-drag = contrast" : ""}</>}
         </span>
       </div>
 
@@ -683,7 +970,12 @@ export function View3D({ series, initialLayout = "render" }: { series: SeriesDet
         )}
         {ready && (
           <div className="pointer-events-none absolute right-3 bottom-2 max-w-[70%] text-right text-xs leading-relaxed text-white/85 [text-shadow:0_1px_2px_#000]">
-            {info ? (
+            {tagHover ? (
+              <>
+                <b className="font-medium" style={{ color: `rgb(${tagHover.rgb.join(",")})` }}>● {tagHover.title}</b>
+                {tagHover.mapped ? ` — from ${tagHover.fromDate || "another date"} · position approximate` : ""} · click to open
+              </>
+            ) : info ? (
               <>
                 {hasLabelVol && <b className="font-medium">{info.name ?? (info.hidden ? "not one of the structures shown" : info.inLabels ? "no labelled structure" : "outside the scan")}</b>}
                 {hasLabelVol && " · "}{rasText(info.mm)}
@@ -691,6 +983,38 @@ export function View3D({ series, initialLayout = "render" }: { series: SeriesDet
             ) : layout === "render" ? `Click the 3D view, or switch to Slices + 3D, to ${hasLabelVol ? "name a structure" : "read the position"}` : "Hover or click a slice"}
             {labelNote && <><br /><span className="text-flag">{labelNote}</span></>}
           </div>
+        )}
+        {ready && (live || (draft3d && draftCss?.key === draftKey(draft3d) && draftCss.at === tilesAt)) && (
+          <svg className="pointer-events-none absolute inset-0 size-full" aria-hidden>
+            {(() => {
+              const pts = live ?? draftCss!.pts
+              const d = pts.map((p) => `${p[0]},${p[1]}`).join(" ")
+              if (pts.length < 2) return <circle cx={pts[0][0]} cy={pts[0][1]} r={5} fill="#fff" stroke="#000" strokeWidth={2} />
+              return (
+                <>
+                  <polyline points={d} fill="none" stroke="#000" strokeWidth={4} strokeOpacity={0.6} strokeLinejoin="round" />
+                  <polyline points={d} fill="none" stroke="#fff" strokeWidth={2} strokeDasharray={live ? undefined : "6 4"} strokeLinejoin="round" />
+                  {!live && <polygon points={d} fill="#fff" fillOpacity={0.08} stroke="none" />}
+                </>
+              )
+            })()}
+          </svg>
+        )}
+        {ready && showTags && pins.length > 0 && (
+          <svg className="pointer-events-none absolute inset-0 size-full" aria-hidden>
+            {pins.map(({ m, x, y, ly }) => {
+              const c = `rgb(${m.rgb.join(",")})`, hot = tagHover?.id === m.id || tagFocus === m.id
+              return (
+                <g key={`${m.mapped ? "m" : "o"}${m.id}`} opacity={m.mapped ? 0.8 : 1}>
+                  <circle cx={x} cy={y} r={hot ? 9 : 7} fill="none" stroke="#000" strokeOpacity={0.7} strokeWidth={4.5} />
+                  <circle cx={x} cy={y} r={hot ? 9 : 7} fill="none" stroke={c} strokeWidth={2.2} strokeDasharray={m.mapped ? "3 2.5" : undefined} />
+                  <text x={x + 12} y={ly} fontSize={12} fill="#fff" stroke="#000" strokeWidth={3} paintOrder="stroke" strokeLinejoin="round">
+                    {m.title.length > 28 ? `${m.title.slice(0, 27)}…` : m.title}{m.mapped ? " (approx.)" : ""}
+                  </text>
+                </g>
+              )
+            })}
+          </svg>
         )}
         {ready && canFilter && onlyOpen && (
           <ShowOnlyPanel list={legend} presets={onlyPresets} only={only} setOnly={setOnly} mode={onlyMode} setMode={setOnlyMode}
