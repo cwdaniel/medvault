@@ -6,6 +6,7 @@ from fastapi import APIRouter, Body
 from fastapi.responses import JSONResponse, Response
 
 from .. import db, imaging, jobs, ollama_client
+from ..tags import store as tag_store
 from . import ai, pairing, render, report_pdf, store
 
 log = logging.getLogger(__name__)
@@ -296,6 +297,11 @@ def _item_fields(body):
         raise ValueError("earlier_series_uids must be a list of series uids")
     if f.get("mode") not in (None, "side", "overlay", "diff"):
         raise ValueError("mode must be side, overlay or diff")
+    if f.get("kind") not in (None, "compare", "tag"):
+        raise ValueError("kind must be compare or tag")
+    t = f.get("tag_id")
+    if "tag_id" in f and (isinstance(t, bool) or not isinstance(t, int)):
+        raise ValueError("tag_id must be a tag id")
     return f
 
 
@@ -306,11 +312,38 @@ def add_item(rid: int, body: dict = Body(...)):
         return bad
     try:
         f = _item_fields(body)
+        if f.get("kind") == "tag":
+            if "tag_id" not in f:
+                raise ValueError("tag_id is required for a tag item")
+            if not tag_store.get_tag(f["tag_id"]):
+                return _err("tag not found", 404)
+            return {"id": store.add_item(rid, kind="tag", tag_id=f["tag_id"],
+                                         **{k: f[k] for k in ("note", "position") if k in f})}
+        if f.get("tag_id") is not None:
+            raise ValueError("tag_id is only for tag items")
         if "set_id" not in f or "earlier_series_uids" not in f:
             raise ValueError("set_id and earlier_series_uids are required")
         return {"id": store.add_item(rid, **f)}
     except ValueError as e:
         return _err(str(e))
+
+
+@router.post("/reports/{rid}/tags")
+def add_open_questions(rid: int, body: dict = Body(default={})):
+    """Add every tag with an open question (status open, question written) that the report does
+    not already list, in the tags' global order. Optional study_uid limits it to one study."""
+    r, bad = _report_or_404(rid)
+    if bad:
+        return bad
+    study = body.get("study_uid") if isinstance(body, dict) else None
+    if study is not None and not isinstance(study, str):
+        return _err("study_uid must be text")
+    have = {i.get("tag_id") for i in r["items"] if i.get("kind") == "tag"}
+    added = []
+    for t in tag_store.list_tags(study_uid=study, status="open"):
+        if (t.get("question") or "").strip() and t["id"] not in have:
+            added.append(store.add_item(rid, kind="tag", tag_id=t["id"]))
+    return {"added": len(added), "ids": added}
 
 
 def _item_row(rid, iid):

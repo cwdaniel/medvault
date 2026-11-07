@@ -21,6 +21,7 @@ from reportlab.platypus import (BaseDocTemplate, Frame, Image, KeepTogether, Pag
                                 Paragraph, Spacer, Table, TableStyle)
 
 from .. import db
+from ..tags import mapping as tag_mapping, render as tag_render, store as tag_store
 from . import render, store
 
 log = logging.getLogger(__name__)
@@ -118,6 +119,13 @@ def _studies(items):
     """Distinct studies of every reference/earlier series in the report, oldest first."""
     seen = {}
     for it in items:
+        if it.get("kind") == "tag":
+            tag = tag_store.get_tag(it["tag_id"]) if it.get("tag_id") is not None else None
+            st = _series_study(tag["series_uid"]) if tag else None
+            if st:
+                e = seen.setdefault(st["study_uid"], {"study": st, "scanner": ""})
+                e["scanner"] = e["scanner"] or tag_render.scanner(tag["series_uid"])
+            continue
         s = store.get_set(it["set_id"]) if it.get("set_id") is not None else None
         ref = (s or {}).get("reference_series_uid")
         pairs = [(u, False) for u in (it.get("earlier_series_uids") or [])]
@@ -216,7 +224,77 @@ def _text_parts(item, with_ai=True):
     return out
 
 
+STATUS_LABEL = {"open": "Open", "asked": "Asked my doctor", "answered": "Answered"}
+TAG_DELETED = "This tag was deleted."
+
+
+def _tag_caption(uid, study, lead=None):
+    """"date · sequence · scanner"; lead replaces the date (e.g. the approximate-position line)."""
+    desc = (db.one("SELECT description FROM series WHERE series_uid=?", (uid,)) or {}).get(
+        "description")
+    first = lead or fmt_date((study or {}).get("study_date")) or "date unknown"
+    return (f"{first} · {desc or 'series unknown'} · "
+            f"{tag_render.scanner(uid) or 'scanner unknown'}")
+
+
+def _snapshot_cells(tag):
+    """[(png, caption)]: the tag on its own image, then the same spot on each linked date."""
+    uid = tag["series_uid"]
+    cells = [(tag_render.tag_snapshot(tag, max_size=MAX_PX),
+              _tag_caption(uid, _series_study(uid)))]
+    sets = store.list_sets()
+    for other in tag_mapping.linked_series(uid, sets)[:2]:
+        m = tag_mapping.map_tag(tag, other, sets)
+        if not m:
+            continue
+        try:
+            png = tag_render.tag_snapshot(tag, other, m, max_size=MAX_PX)
+        except ValueError:
+            continue  # no image of that scan shows the mapped spot
+        st = _series_study(other)
+        when = fmt_date((st or {}).get("study_date")) or "the other date"
+        cells.append((png, _tag_caption(other, st, f"Same spot on {when} — position approximate")))
+    return cells
+
+
+def _tag_images(cells):
+    cw = (WIDTH - GAP) / 2 if len(cells) > 1 else WIDTH * 0.62
+    data = [[[_flow_image(png, cw - 4, MAX_IMG_H + 0.3 * inch), Spacer(1, 2), _p(cap, CAP)]
+             for png, cap in cells[:2]]]
+    t = Table(data, colWidths=[cw] * len(data[0]), hAlign="LEFT")
+    t.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"),
+                           ("LEFTPADDING", (0, 0), (-1, -1), 2),
+                           ("RIGHTPADDING", (0, 0), (-1, -1), 2)]))
+    return [t, Spacer(1, 4)]
+
+
+def _tag_flowables(item):
+    tag = tag_store.get_tag(item["tag_id"]) if item.get("tag_id") is not None else None
+    if not tag:
+        return [KeepTogether([Paragraph("Tag", H2), _p(TAG_DELETED)])] + _text_parts(
+            item, with_ai=False)
+    out = [Paragraph(escape(tag.get("title") or "Tag"), H2)]
+    try:
+        out += _tag_images(_snapshot_cells(tag))
+    except Exception as e:  # image gone, unreadable header ...
+        log.warning("tag %s snapshot unavailable: %s", tag.get("id"), e)
+        out.append(_p("The image for this tag is no longer available.", SMALL))
+    inside = tag_render.nearby_structure(tag)
+    if inside:
+        out.append(_p(f"Inside: {inside}", SMALL))
+    if tag.get("note"):
+        out.append(_p(tag["note"]))
+    if (tag.get("question") or "").strip():
+        out.append(_p("Question for my doctor: " + tag["question"], KIND))
+    out.append(_p("Status: " + STATUS_LABEL.get(tag.get("status"), str(tag.get("status") or ""))))
+    if (tag.get("answer") or "").strip():
+        out.append(_p("Doctor's answer: " + tag["answer"]))
+    return [KeepTogether(out)] + _text_parts(item, with_ai=False)
+
+
 def _item_flowables(item):
+    if item.get("kind") == "tag":
+        return _tag_flowables(item)
     set_id = item.get("set_id")
     s = store.get_set(set_id) if set_id is not None else None
     head = [Paragraph(escape(_heading(item, s)), H2)]

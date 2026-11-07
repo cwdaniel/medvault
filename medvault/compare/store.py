@@ -8,7 +8,7 @@ from .. import config, db
 MEMBER_FIELDS = {"status", "message", "auto_quality", "user_quality", "info"}
 REPORT_FIELDS = {"title", "appointment"}
 ITEM_FIELDS = {"set_id", "earlier_series_uids", "plane", "image_index", "mode", "alpha",
-               "aligned", "normalized", "wc", "ww", "ai_text", "note", "position"}
+               "aligned", "normalized", "wc", "ww", "ai_text", "note", "position", "kind", "tag_id"}
 
 
 def _check(fields, allowed):

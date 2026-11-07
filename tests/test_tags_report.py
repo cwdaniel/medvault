@@ -1,0 +1,210 @@
+"""Tags in reports and the PDF: tag items, 'add all open questions', the tag block (snapshot,
+mapped other-date snapshot, deleted tag), snapshot drawing and the nearby structure."""
+import io
+import os
+
+import numpy as np
+import pytest
+import SimpleITK as sitk
+from fastapi.testclient import TestClient
+from PIL import Image
+from pypdf import PdfReader
+
+from conftest import phantom, write_series
+from medvault import app as medapp, jobs, volume3d
+from medvault.compare import prepare, report_pdf
+from medvault.tags import render as tag_render, store as tag_store
+
+FOOTER = "Prepared by the patient with MedVault (AI-assisted, not a medical report)"
+
+
+def _flat(pdf):
+    return " ".join(" ".join(p.extract_text() for p in PdfReader(io.BytesIO(pdf)).pages).split())
+
+
+def _images(pdf):
+    return sum(len(p.images) for p in PdfReader(io.BytesIO(pdf)).pages)
+
+
+@pytest.fixture
+def client(mv, monkeypatch):
+    monkeypatch.setattr(jobs, "enqueue_compare", lambda sid: (prepare.prepare_set(sid), 1)[1])
+    return TestClient(medapp.app)
+
+
+@pytest.fixture
+def pair(mv, client):
+    v = phantom(shape=(40, 40, 40), spacing=(1.5, 1.5, 1.5))
+    for tag, date, org in (("R", "20260130", (0, 0, 0)), ("E", "20240206", (3, -2, 2))):
+        write_series(mv, study_uid=f"S{tag}", series_uid=f"U{tag}", study_date=date,
+                     study_desc="MRI BRAIN", series_desc="T1 MPRAGE 3D", volume=v,
+                     spacing=(1.5, 1.5, 1.5), origin=org)
+    r = client.post("/api/compare/sets", json={"reference_series_uid": "UR",
+                                               "earlier_series_uids": ["UE"]})
+    assert r.status_code == 200, r.text
+    return client
+
+
+def _mk(c, **kw):
+    body = dict(study_uid="SR", series_uid="UR", title="Bright spot", image_index=20,
+                point_px=[18, 22], outline_px=[[14, 18], [22, 18], [22, 26], [14, 26]],
+                question="Is this normal?", note="Seen on the new scan", color="#ff0000")
+    body.update(kw)
+    r = c.post("/api/tags", json=body)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def _tag_item(c, rid, tag_id):
+    r = c.post(f"/api/reports/{rid}/items", json={"kind": "tag", "tag_id": tag_id})
+    assert r.status_code == 200, r.text
+    return r.json()["id"]
+
+
+def _report(c, tag_ids, title="Appt"):
+    rid = c.post("/api/reports", json={"title": title}).json()["id"]
+    for t in tag_ids:
+        _tag_item(c, rid, t)
+    return rid
+
+
+def test_tag_item_roundtrip(pair):
+    c = pair
+    t = _mk(c)
+    rid = c.post("/api/reports", json={"title": "Appt"}).json()["id"]
+    iid = _tag_item(c, rid, t["id"])
+    items = c.get(f"/api/reports/{rid}").json()["items"]
+    assert [(i["id"], i["kind"], i["tag_id"]) for i in items] == [(iid, "tag", t["id"])]
+    assert c.put(f"/api/reports/{rid}/items/{iid}", json={"note": "bring"}).status_code == 200
+    # validation: unknown tag, missing tag_id, bad kind, tag_id on a compare item
+    assert c.post(f"/api/reports/{rid}/items", json={"kind": "tag", "tag_id": 999}).status_code == 404
+    assert c.post(f"/api/reports/{rid}/items", json={"kind": "tag"}).status_code == 400
+    assert c.post(f"/api/reports/{rid}/items", json={"kind": "bogus"}).status_code == 400
+    assert c.post(f"/api/reports/{rid}/items", json={
+        "set_id": 1, "earlier_series_uids": ["UE"], "tag_id": t["id"]}).status_code == 400
+    # compare items still default to kind 'compare'
+    sid = c.get("/api/compare/sets").json()[0]["id"]
+    cid = c.post(f"/api/reports/{rid}/items", json={
+        "set_id": sid, "earlier_series_uids": ["UE"], "plane": "axial",
+        "image_index": 20}).json()["id"]
+    got = {i["id"]: i for i in c.get(f"/api/reports/{rid}").json()["items"]}
+    assert got[cid]["kind"] == "compare" and got[cid]["tag_id"] is None
+
+
+def test_add_open_questions(pair):
+    c = pair
+    a = _mk(c, title="A")
+    b = _mk(c, title="B", question="Second?")
+    _mk(c, title="No question", question="")
+    done = _mk(c, title="Answered", question="Done?")
+    c.put(f"/api/tags/{done['id']}", json={"status": "answered"})
+    other = _mk(c, study_uid="SE", series_uid="UE", title="Other study", image_index=10,
+                point_px=[25, 12], outline_px=None, question="Old one?")
+    rid = c.post("/api/reports", json={"title": "Appt"}).json()["id"]
+    _tag_item(c, rid, a["id"])
+    r = c.post(f"/api/reports/{rid}/tags", json={"study_uid": "SR"})
+    assert r.status_code == 200 and r.json()["added"] == 1   # only B: A is already in
+    ids = [i["tag_id"] for i in c.get(f"/api/reports/{rid}").json()["items"]]
+    assert ids == [a["id"], b["id"]]
+    assert c.post(f"/api/reports/{rid}/tags", json={"study_uid": "SR"}).json()["added"] == 0
+    assert c.post(f"/api/reports/{rid}/tags", json={}).json()["added"] == 1   # every study
+    assert other["id"] in [i["tag_id"] for i in c.get(f"/api/reports/{rid}").json()["items"]]
+    assert c.post("/api/reports/999/tags", json={}).status_code == 404
+
+
+def test_pdf_tag_block(pair):
+    c = pair
+    t = _mk(c, title="Spot <b>&", note="Note & more")
+    c.put(f"/api/tags/{t['id']}", json={"status": "answered", "answer": "Benign cyst"})
+    rid = _report(c, [t["id"]])
+    pdf = report_pdf.build_pdf(rid)
+    txt = _flat(pdf)
+    assert pdf.startswith(b"%PDF") and FOOTER in txt
+    assert "Spot <b>&" in txt and "Note & more" in txt
+    assert "Question for my doctor: Is this normal?" in txt
+    assert "Status: Answered" in txt and "Doctor's answer: Benign cyst" in txt
+    assert "2026-01-30" in txt and "T1 MPRAGE 3D" in txt and "Siemens Aera" in txt
+    assert _images(pdf) >= 1
+    # live-linked: a later edit shows
+    c.put(f"/api/tags/{t['id']}", json={"question": "Changed question"})
+    assert "Question for my doctor: Changed question" in _flat(report_pdf.build_pdf(rid))
+
+
+def test_pdf_deleted_tag(pair):
+    c = pair
+    t = _mk(c)
+    rid = _report(c, [t["id"]])
+    assert c.delete(f"/api/tags/{t['id']}").json() == {"ok": True}
+    txt = _flat(report_pdf.build_pdf(rid))
+    assert "This tag was deleted." in txt and FOOTER in txt
+
+
+def test_pdf_mapped_snapshot_caption(pair):
+    c = pair
+    t = _mk(c)
+    rid = _report(c, [t["id"]])
+    pdf = report_pdf.build_pdf(rid)
+    assert "Same spot on 2024-02-06 — position approximate" in _flat(pdf)
+    assert _images(pdf) >= 2
+    sid = c.get("/api/compare/sets").json()[0]["id"]
+    c.post(f"/api/compare/sets/{sid}/members/UE/quality", json={"flag": "off"})
+    txt = _flat(report_pdf.build_pdf(rid))
+    assert "position approximate" not in txt and "Bright spot" in txt
+
+
+def test_snapshot_draws_outline(pair):
+    c = pair
+    t = _mk(c)   # square outline (14,18) (22,18) (22,26) (14,26) on a 40 px image, #ff0000
+    png = tag_render.tag_snapshot(tag_store.get_tag(t["id"]), max_size=160)
+    im = np.asarray(Image.open(io.BytesIO(png)).convert("RGB"))
+    assert im.shape[0] == im.shape[1] == 160
+    s = 160 / 40
+
+    def at(x, y):
+        return tuple(int(v) for v in im[int((y + 0.5) * s), int((x + 0.5) * s)])
+
+    for x, y in ((18, 18), (22, 22), (18, 26), (14, 22)):   # edge midpoints
+        assert at(x, y) == (255, 0, 0), (x, y, at(x, y))
+    assert tuple(int(v) for v in im[int((18 + 0.5) * s) - 3, int((18 + 0.5) * s)]) != (255, 0, 0)
+    assert at(5, 5) != (255, 0, 0)
+    # the mapped copy on the earlier date is drawn in the tag colour too
+    png2 = tag_render.tag_snapshot(tag_store.get_tag(t["id"]), "UE", max_size=160)
+    im2 = np.asarray(Image.open(io.BytesIO(png2)).convert("RGB"))
+    assert (im2 == [255, 0, 0]).all(axis=2).sum() > 50
+    with pytest.raises(ValueError):
+        tag_render.tag_snapshot(tag_store.get_tag(t["id"]), "nope")
+
+
+def test_nearby_structure(pair):
+    c = pair
+    t = _mk(c)
+    tag = tag_store.get_tag(t["id"])
+    assert tag_render.nearby_structure(tag) is None          # no label map yet
+    ref = sitk.ReadImage(str(volume3d.ensure_volume("UR")))
+    arr = np.zeros(sitk.GetArrayFromImage(ref).shape, np.uint8)
+    idx = ref.TransformPhysicalPointToIndex([float(v) for v in tag["point_lps"]])
+    arr[idx[2] - 2:idx[2] + 3, idx[1] - 2:idx[1] + 3, idx[0] - 2:idx[0] + 3] = 3
+    lab = sitk.GetImageFromArray(arr)
+    lab.CopyInformation(ref)
+    sitk.WriteImage(lab, str(volume3d.labels_path("UR")))
+    volume3d.labels_json_path("UR").write_text('{"3": "brain_stem"}', encoding="utf-8")
+    assert tag_render.nearby_structure(tag) == "brain stem"
+    assert "Inside: brain stem" in _flat(report_pdf.build_pdf(_report(c, [t["id"]])))
+    assert tag_render.nearby_structure({**tag, "point_lps": [500.0, 500.0, 500.0]}) is None
+    assert tag_render.nearby_structure({**tag, "point_lps": None}) is None
+
+
+def test_sample_pdf(pair):
+    """Always builds a two-block report; saves it when MEDVAULT_SAMPLE_PDF names a path."""
+    c = pair
+    t1 = _mk(c, title="Bright spot near the ventricle")
+    t2 = _mk(c, title="Removed tag", image_index=12, point_px=[10, 10], outline_px=None)
+    c.put(f"/api/tags/{t1['id']}", json={"status": "asked"})
+    rid = _report(c, [t1["id"], t2["id"]], "Neurology appointment")
+    c.put(f"/api/reports/{rid}", json={"appointment": "Go through the new bright spot."})
+    c.delete(f"/api/tags/{t2['id']}")
+    pdf = report_pdf.build_pdf(rid)
+    assert pdf.startswith(b"%PDF")
+    if os.environ.get("MEDVAULT_SAMPLE_PDF"):
+        with open(os.environ["MEDVAULT_SAMPLE_PDF"], "wb") as f:
+            f.write(pdf)
