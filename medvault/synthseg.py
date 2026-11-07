@@ -99,8 +99,11 @@ _LOBE_COLOUR = {"frontal": (220, 90, 80), "parietal": (90, 160, 220), "temporal"
 LEFT_LOBE_BASE, RIGHT_LOBE_BASE = 101, 201
 
 # Desikan-Killiany parcel (FreeSurfer id = 1000 + n left, 2000 + n right) -> lobe.
-# Grouping as in FreeSurfer's `mri_annotation2label --lobesStrict` (cingulate and insula kept
-# as their own regions; parahippocampal / entorhinal / temporal pole in the temporal lobe).
+# Grouping as in FreeSurfer's lobe mapping, https://surfer.nmr.mgh.harvard.edu/fswiki/CorticalParcellation
+# (and `mri_annotation2label --lobesStrict`): cingulate and insula kept as their own regions;
+# parahippocampal / entorhinal / temporal pole in the temporal lobe. Paracentral spans the
+# frontal and parietal lobes (it holds the ends of the pre- and postcentral gyri); like that
+# mapping it is counted as frontal here.
 # Parcel numbers and names from FreeSurferColorLUT.txt (ctx-lh-*). n = 4 (corpus callosum) is
 # not a cortical parcel and SynthSeg never outputs it.
 DK_LOBE = {

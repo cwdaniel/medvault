@@ -1,5 +1,8 @@
 # Local services for MedVault. Start once with:  docker compose up -d
 # (first time downloads the ~14 GB FreeSurfer image). Check: http://127.0.0.1:8771/health
+# Fixed project name: the same container whichever folder (checkout / worktree) it is run from
+name: medvault
+
 services:
   synthseg:
     build: ./docker/synthseg

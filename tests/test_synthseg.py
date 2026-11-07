@@ -382,3 +382,110 @@ def test_service_protocol_errors(service):
 
 def test_status_reports_synthseg(service, client):
     assert client.get("/api/status").json()["synthseg"] is True
+
+
+# ---------------------------------------------------------------------------
+# timeout / shutdown: the whole mri_synthseg process tree is killed
+# ---------------------------------------------------------------------------
+
+def test_timeout_kills_process_group_unit(monkeypatch, tmp_path):
+    """Runs everywhere: Popen is faked, so this checks the calls the Linux container makes -
+    a new session for mri_synthseg, killpg(SIGKILL) on timeout, wait, 504, lock + temp freed."""
+    import subprocess
+    srv = _load_server()
+    made, killed = [], []
+
+    class FakePopen:
+        pid = 4242
+
+        def __init__(self, args, **kw):
+            made.append(kw)
+            self.waits = 0
+            self.done = False
+
+        def poll(self):
+            return 0 if self.done else None
+
+        def wait(self, timeout=None):
+            self.waits += 1
+            if self.waits == 1:
+                raise subprocess.TimeoutExpired("mri_synthseg", timeout)
+            self.done = True
+            return -9
+
+    monkeypatch.setattr(srv.subprocess, "Popen", FakePopen)
+    monkeypatch.setattr(srv.os, "killpg", lambda pid, sig: killed.append((pid, sig)), raising=False)
+    monkeypatch.setattr(srv, "_cmd_path", lambda: "mri_synthseg")
+    monkeypatch.setattr(srv, "TIMEOUT", 1)
+    work = tmp_path / "work"
+
+    def mkdtemp(prefix):
+        work.mkdir()
+        return str(work)
+
+    monkeypatch.setattr(srv.tempfile, "mkdtemp", mkdtemp)
+    status, _, body = srv.run_job(b"\x1f\x8b", 2)
+    assert status == 504 and "stopped" in json.loads(body)["error"]
+    assert made and made[0]["start_new_session"] is True
+    assert killed == [(4242, getattr(srv.signal, "SIGKILL", 9))]
+    assert not work.exists()  # temp folder removed
+    assert srv._current is None and not srv._job.locked()
+    # server stop (SIGTERM handler) kills a running tree too
+    killed.clear()
+    p = FakePopen([])
+    srv._current = p
+    srv.shutdown_jobs(wait=0.1)
+    assert killed == [(4242, getattr(srv.signal, "SIGKILL", 9))]
+    srv._current = None
+
+
+@pytest.mark.skipif(os.name == "nt", reason="process groups: the service runs on Linux")
+def test_timeout_kills_child_processes_posix(tmp_path, monkeypatch):
+    import time
+    import urllib.error
+    import urllib.request
+    srv = _load_server()
+    pidfile = tmp_path / "child.pid"
+    script = tmp_path / "slow_synthseg.sh"
+    script.write_text(f"#!/bin/sh\nsleep 300 &\necho $! > {pidfile}\nsleep 300\n")
+    script.chmod(0o755)
+    monkeypatch.setattr(srv, "CMD", str(script))
+    monkeypatch.setattr(srv, "TIMEOUT", 1)
+    httpd = srv.ThreadingHTTPServer(("127.0.0.1", 0), srv.Handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        req = urllib.request.Request(f"http://127.0.0.1:{httpd.server_address[1]}/segment",
+                                     data=b"\x1f\x8b" + b"0" * 10, method="POST")
+        with pytest.raises(urllib.error.HTTPError) as e:
+            urllib.request.urlopen(req, timeout=60)
+        assert e.value.code == 504
+        pid = int(pidfile.read_text())
+        for _ in range(50):
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.1)
+        else:
+            pytest.fail(f"child process {pid} of mri_synthseg survived the timeout")
+        assert not srv._job.locked()
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def test_auto_enqueue_claims_pick(service, mv, client, monkeypatch):
+    _drain()
+    t1 = _write_head(mv, "T1", "SAG T1 3D", thick="1.0", number=1)
+    jid = jobs.enqueue_analysis(STUDY, None, ("synthseg",))
+    assert jobs.brain_detail_pending(t1) == jid
+    assert client.post(f"/api/series/{t1}/brain-detail").status_code == 409
+    jobs.run_analysis(*jobs._ai_q.get())
+    assert jobs.brain_detail_pending(t1) is None
+    # the full pipeline claims it too while the service is up (the other steps stubbed out)
+    for name in ("totalseg_series", "totalseg_mr_series", "vision_series", "summarize_study"):
+        monkeypatch.setattr(jobs.analysis, name, lambda *a, **k: None)
+    jid = jobs.enqueue_analysis(STUDY)
+    assert jobs.brain_detail_pending(t1) == jid
+    jobs.run_analysis(*jobs._ai_q.get())
+    assert jobs._ss_pending == {}

@@ -98,19 +98,27 @@ def enqueue_analysis(study_uid, series_uids=None, steps=DEFAULT_STEPS):
     Exactly DEFAULT_STEPS also gets "synthseg" when the service is up at run time."""
     study = db.one("SELECT description FROM studies WHERE study_uid=?", (study_uid,))
     jid = db.new_job("analyze", (study or {}).get("description") or study_uid, "Waiting for the AI")
-    if SYNTHSEG_STEP in steps and series_uids:
-        _ss_mark(series_uids, jid)
-    if "totalseg_mr" in steps:
-        if series_uids:
+    # brain detail: asked for, or the full pipeline while the service is up (decided again at
+    # run time; this only claims the series so POST .../brain-detail answers 409 meanwhile)
+    want_ss = SYNTHSEG_STEP in steps or (tuple(steps) == DEFAULT_STEPS
+                                         and synthseg.available(fresh=False))
+    want_mr = "totalseg_mr" in steps
+    if series_uids:
+        if want_ss:
+            _ss_mark(series_uids, jid)
+        if want_mr:
             _mr_mark(series_uids, jid)
-        else:
-            try:  # claim the auto-pick now, so POST /segment answers 409 while it is queued
-                pick = analysis.mr_auto_pick(study_uid)
-            except Exception:
-                log.exception("MR auto-pick failed")
-                pick = None
-            if pick:
+    elif want_ss or want_mr:
+        try:  # claim the auto-pick now, so POST /segment / brain-detail answer 409 while queued
+            pick = analysis.mr_auto_pick(study_uid)
+        except Exception:
+            log.exception("MR auto-pick failed")
+            pick = None
+        if pick:
+            if want_mr:
                 _mr_mark([pick], jid)
+            if want_ss:
+                _ss_mark([pick], jid)
     _ai_q.put((jid, study_uid, series_uids, tuple(steps)))
     return jid
 

@@ -24,8 +24,10 @@ Protocol (all on 127.0.0.1:8771 - docker-compose.yml publishes the port on local
        500 {"error", "log"} mri_synthseg failed / produced no output
        504 {"error"} mri_synthseg took longer than SYNTHSEG_TIMEOUT seconds (killed)
 
-Every job works in its own temporary folder, deleted afterwards whatever happens; nothing is
-kept in the container. Settings (environment): SYNTHSEG_THREADS (default: all CPUs),
+mri_synthseg runs in its own process group; on timeout or when the server is stopped (SIGTERM,
+`docker compose down`) the whole group is killed. Every job works in its own temporary folder,
+deleted afterwards whatever happens; nothing is kept in the
+container. Settings (environment): SYNTHSEG_THREADS (default: all CPUs),
 SYNTHSEG_TIMEOUT (default 3600 s), SYNTHSEG_PORT (8771), SYNTHSEG_HOST (0.0.0.0 inside the
 container; the compose file is what keeps it on localhost), SYNTHSEG_CMD (mri_synthseg),
 SYNTHSEG_MAX_MB (upload limit, default 1024), FS_LICENSE (optional, see README).
@@ -34,6 +36,7 @@ import io
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -62,6 +65,51 @@ def _default_threads():
 
 THREADS = _default_threads()
 _job = threading.Lock()
+_current = None  # the running mri_synthseg Popen (one job at a time), for timeout / SIGTERM
+_current_lock = threading.Lock()
+
+
+def _kill_tree(proc):
+    """Kill mri_synthseg AND everything it started (TensorFlow workers, ...): it runs in its
+    own session / process group, so killpg reaches the whole tree. Waits for it to exit."""
+    if proc is None or proc.poll() is not None:
+        return
+    try:
+        if hasattr(os, "killpg"):
+            os.killpg(proc.pid, getattr(signal, "SIGKILL", 9))
+        else:  # Windows (dev/tests only): no process groups
+            proc.kill()
+    except (ProcessLookupError, PermissionError):
+        pass
+    try:
+        proc.wait(timeout=30)
+    except subprocess.TimeoutExpired:
+        pass
+
+
+def _run(args, cwd, timeout):
+    """(returncode, log text); raises subprocess.TimeoutExpired after killing the tree.
+    Output goes to files, so no full pipe can stall the tool."""
+    global _current
+    out_p, err_p = os.path.join(cwd, "stdout.txt"), os.path.join(cwd, "stderr.txt")
+    with open(out_p, "wb") as so, open(err_p, "wb") as se:
+        proc = subprocess.Popen(args, cwd=cwd, stdout=so, stderr=se, stdin=subprocess.DEVNULL,
+                                start_new_session=hasattr(os, "killpg"))
+        with _current_lock:
+            _current = proc
+        try:
+            proc.wait(timeout=timeout)
+        except BaseException:  # timeout, or the server is stopping: never leave it running
+            _kill_tree(proc)
+            raise
+        finally:
+            with _current_lock:
+                _current = None
+    log = ""
+    for path in (out_p, err_p):
+        with open(path, "rb") as f:
+            log += f.read().decode(errors="replace") + "\n"
+    return proc.returncode, log
 
 
 def _cmd_path():
@@ -113,14 +161,13 @@ def run_job(data, threads, parc=True, robust=True):
         if robust:
             args.append("--robust")
         try:
-            proc = subprocess.run(args, capture_output=True, text=True, timeout=TIMEOUT, cwd=work)
+            code, log = _run(args, work, TIMEOUT)
         except subprocess.TimeoutExpired:
             return 504, "application/json", json.dumps(
                 {"error": f"mri_synthseg took longer than {TIMEOUT} s and was stopped"}).encode()
-        log = (proc.stdout or "") + "\n" + (proc.stderr or "")
-        if proc.returncode != 0 or not os.path.isfile(out):
+        if code != 0 or not os.path.isfile(out):
             return 500, "application/json", json.dumps(
-                {"error": f"mri_synthseg failed (exit code {proc.returncode})",
+                {"error": f"mri_synthseg failed (exit code {code})",
                  "log": log[-4000:]}).encode()
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as z:  # .nii.gz is already compressed
@@ -189,10 +236,31 @@ class Handler(BaseHTTPRequestHandler):
         sys.stderr.write("synthseg: " + (fmt % args) + "\n")
 
 
+def shutdown_jobs(wait=10.0):
+    """Kill a running mri_synthseg tree and give its job up to `wait` s to clean its temp dir."""
+    with _current_lock:
+        proc = _current
+    _kill_tree(proc)
+    if _job.acquire(timeout=wait):
+        _job.release()
+
+
 def main():
     srv = ThreadingHTTPServer((HOST, PORT), Handler)  # /health answers while a job runs
+
+    def stop(signum, frame):  # docker stop / compose down: no orphaned mri_synthseg
+        sys.stderr.write("synthseg: stopping\n")
+        threading.Thread(target=srv.shutdown, daemon=True).start()
+        shutdown_jobs()
+
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
     sys.stderr.write(f"synthseg: listening on {HOST}:{PORT}, {THREADS} threads, cmd {_cmd_path()}\n")
-    srv.serve_forever()
+    try:
+        srv.serve_forever()
+    finally:
+        shutdown_jobs()
+        srv.server_close()
 
 
 if __name__ == "__main__":

@@ -84,13 +84,14 @@ thing the report mentions, and use **Ask** on those images.
 
 ## Brain detail (SynthSeg)
 
-For a brain MRI, MedVault can draw a detailed brain map with FreeSurfer's **SynthSeg**: the
+For a brain MRI, MedVault can make a detailed brain map with FreeSurfer's **SynthSeg**: the
 lobes of each hemisphere (frontal, parietal, temporal, occipital, cingulate gyrus, insula) and
 the deep structures - left/right lateral ventricles, 3rd and 4th ventricle, the fluid around
 the brain (CSF), thalamus, caudate, putamen, pallidum, hippocampus, amygdala, accumbens,
 ventral diencephalon, cerebral white matter, cerebellum and brainstem - with a volume for each.
-Hover a region in the 3D view to see its name; the ventricles and CSF are marked as
-"fluid space (CSF)", which is where the fluid in and around the brain is.
+The ventricles and CSF are marked "fluid space (CSF)": that is where the fluid in and around
+the brain is. For now MedVault stores the map and the volumes; showing them in the 3D view
+(names on hover, "Show only...") comes with the next 3D update.
 
 SynthSeg runs in Docker, **only on this PC**: the service listens on 127.0.0.1 and no scan
 leaves the computer.
@@ -99,13 +100,19 @@ leaves the computer.
 
        docker compose up -d
 
-   The first time this downloads the FreeSurfer 8.2 image (about **14 GB**) and builds the
-   small MedVault service on top of it. It restarts by itself with Docker after that.
-2. Check it is running: open http://127.0.0.1:8771/health - it should say `"ok": true`.
-3. In MedVault press **Run AI** on a brain MRI (it then also does brain detail for the main
-   3D series), or **Brain detail** in the 3D view for one series. On the CPU it takes a few
-   minutes per brain; progress is in the Activity panel. If the service isn't running,
-   MedVault says "Start the SynthSeg service: docker compose up -d".
+   The first time this downloads the FreeSurfer 8.2 image (about **14 GB**, so allow time and
+   disk space) and builds the small MedVault service on top of it. It restarts by itself with
+   Docker after that.
+2. Give Docker enough memory: SynthSeg's detailed mode (robust + parcellation) needs several GB.
+   In Docker Desktop allow the WSL2 VM **at least 8 GB** (Docker Desktop uses WSL2's limit:
+   put `[wsl2]` and `memory=12GB` in `%UserProfile%\.wslconfig`, then run `wsl --shutdown`
+   and restart Docker Desktop).
+3. Check it is running: open http://127.0.0.1:8771/health - it should say `"ok": true`.
+4. In MedVault press **Run AI** on a brain MRI study: when the service is running, Run AI (and
+   the automatic analysis after an import) maps brain detail for the study's main 3D MR series.
+   On the CPU it takes a few minutes per brain; progress is in the Activity panel. Nothing else
+   is needed (the app also has an API endpoint for one series, used by the upcoming 3D view;
+   you don't need it).
 
 Notes:
 - It runs on the CPU on purpose: the TensorFlow version inside FreeSurfer 8 does not support
