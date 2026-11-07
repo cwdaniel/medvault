@@ -11,6 +11,7 @@ import { parseNote, type NotePart } from "@/lib/notes"
 import { cn } from "@/lib/utils"
 import { segResult, useMV, visionNotes, type Tab } from "./store"
 import { RichText } from "./rich-text"
+import { prettyName } from "./show-only"
 
 function NoteText({ parts, q }: { parts: NotePart[]; q?: boolean }) {
   return (
@@ -68,6 +69,7 @@ function Organs({ s }: { s: SeriesDetail }) {
   if (s.modality !== "CT" && !r) return <p className="text-sm text-muted-foreground">Organ mapping (TotalSegmentator) runs on CT scans{s.modality === "MR" ? " and on one MRI series per study (other MRI series: map structures from the 3D view)" : ""}. This series is {s.modality}.</p>
   if (!r) return <p className="text-sm text-muted-foreground">No organ map yet. {status?.totalseg ? "Run AI on this study." : "TotalSegmentator is not installed — see README step 4."}</p>
   if (r.error) return <Alert variant="destructive"><AlertDescription>{r.error}</AlertDescription></Alert>
+  const atEdge = r.at_edge ?? []
   return (
     <div className="flex flex-col gap-2.5">
       {r.flags.map((f, i) => (
@@ -79,8 +81,15 @@ function Organs({ s }: { s: SeriesDetail }) {
       {!!r.not_found.length && (
         <Alert className="border-flag/40"><AlertDescription>Not found on this scan: {r.not_found.join(", ").replace(/_/g, " ")}. Could be removed surgically, outside the scanned area, or a miss.</AlertDescription></Alert>
       )}
-      <p className="text-xs text-muted-foreground">{r.structures.length} structures mapped. Click a row to jump to where it&apos;s largest{r.overlay ? "; turn on Organ overlay to see the map" : ""}.</p>
-      <table className="w-full text-[12.5px]">
+      {!!atEdge.length && (
+        <p className="text-xs text-muted-foreground">
+          Found but cut off by the scan edge: {atEdge.map(prettyName).join(", ")}. Shown in the 3D view, but no volume is measured (only part of {atEdge.length > 1 ? "each" : "it"} was scanned).
+        </p>
+      )}
+      {(r.structures.length > 0 || !atEdge.length) && (
+        <p className="text-xs text-muted-foreground">{r.structures.length} structure{r.structures.length === 1 ? "" : "s"} measured{r.structures.length ? <>. Click a row to jump to where it&apos;s largest{r.overlay ? "; turn on Organ overlay to see the map" : ""}</> : ""}.</p>
+      )}
+      {r.structures.length > 0 && <table className="w-full text-[12.5px]">
         <thead><tr className="text-left text-muted-foreground"><th className="py-1 font-medium">Structure</th><th className="font-medium">Volume (mL)</th><th className="font-medium">{r.intensity_unit === "signal" ? "Mean signal" : "Mean HU"}</th></tr></thead>
         <tbody>
           {r.structures.map((x) => (
@@ -89,7 +98,7 @@ function Organs({ s }: { s: SeriesDetail }) {
             </tr>
           ))}
         </tbody>
-      </table>
+      </table>}
     </div>
   )
 }
