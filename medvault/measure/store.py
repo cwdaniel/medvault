@@ -1,0 +1,91 @@
+"""SQL for the measurements table (positions in DICOM LPS mm, or pixels on geometry-less images)."""
+import json
+import time
+
+from .. import db
+
+JSON_FIELDS = ("points_lps", "plane_normal", "pixel_points", "values_json", "precision_json")
+FIELDS = {"study_uid", "series_uid", "kind", "label", "color", "points_lps", "plane_normal",
+          "sop_instance_uid", "frame", "pixel_points", "values_json", "precision_json", "note",
+          "source_measurement_id", "position", "created_at", "updated_at"}
+
+
+def _check(fields):
+    bad = set(fields) - FIELDS
+    if bad:
+        raise ValueError(f"unknown field(s): {', '.join(sorted(bad))}")
+
+
+def _enc(fields):
+    f = dict(fields)
+    for k in JSON_FIELDS:
+        if k in f and f[k] is not None and not isinstance(f[k], str):
+            f[k] = json.dumps(f[k])
+    return f
+
+
+def _dec(row):
+    if row is None:
+        return None
+    for k in JSON_FIELDS:
+        v = row.get(k)
+        try:
+            row[k] = json.loads(v) if v else None
+        except ValueError:
+            row[k] = None
+    row["values"], row["precision"] = row.pop("values_json"), row.pop("precision_json")
+    return row
+
+
+def create(**fields):
+    """Insert a measurement; returns its id. position defaults to the end of the order."""
+    _check(fields)
+    f = _enc(fields)
+    now = time.time()
+    f.setdefault("created_at", now)
+    f.setdefault("updated_at", f["created_at"])
+    if f.get("position") is None:
+        f["position"] = db.one(
+            "SELECT COALESCE(MAX(position), -1) + 1 AS p FROM measurements")["p"]
+    cols = list(f)
+    return db.execute(
+        f"INSERT INTO measurements ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})",
+        [f[c] for c in cols])
+
+
+def get(mid):
+    return _dec(db.one("SELECT * FROM measurements WHERE id=?", (mid,)))
+
+
+def list_for_study(study_uid=None):
+    sql, args = "SELECT * FROM measurements", []
+    if study_uid is not None:
+        sql += " WHERE study_uid=?"
+        args.append(study_uid)
+    return [_dec(r) for r in db.rows(sql + " ORDER BY position, id", args)]
+
+
+def list_for_series(series_uid):
+    return [_dec(r) for r in db.rows(
+        "SELECT * FROM measurements WHERE series_uid=? ORDER BY position, id", (series_uid,))]
+
+
+def update(mid, **fields):
+    _check(fields)
+    if not fields:
+        return
+    f = _enc(fields)
+    f.setdefault("updated_at", time.time())
+    cols = list(f)
+    db.execute("UPDATE measurements SET " + ", ".join(f"{c}=?" for c in cols) + " WHERE id=?",
+               (*[f[c] for c in cols], mid))
+
+
+def delete(mid):
+    db.execute("DELETE FROM measurements WHERE id=?", (mid,))
+
+
+def delete_for_study(study_uid):
+    """Delete every measurement of the study; returns how many went."""
+    with db.conn() as c:
+        return c.execute("DELETE FROM measurements WHERE study_uid=?", (study_uid,)).rowcount

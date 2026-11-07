@@ -139,6 +139,28 @@ CREATE TABLE IF NOT EXISTS tags (            -- scan tags: a note/question pinne
 );
 CREATE INDEX IF NOT EXISTS ix_tags_study ON tags(study_uid);
 CREATE INDEX IF NOT EXISTS ix_tags_series ON tags(series_uid);
+CREATE TABLE IF NOT EXISTS measurements (    -- rulers, diameters, angles, areas on scans
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    study_uid     TEXT,
+    series_uid    TEXT,
+    kind          TEXT,          -- ruler | diameters | angle | area
+    label         TEXT,
+    color         TEXT,
+    points_lps    TEXT,          -- JSON [[3], ...], DICOM LPS mm
+    plane_normal  TEXT,          -- JSON [3], LPS unit normal of the drawing plane
+    sop_instance_uid TEXT,       -- the image it was drawn on
+    frame         INTEGER,
+    pixel_points  TEXT,          -- JSON [[x, y], ...] on images without geometry
+    values_json   TEXT,
+    precision_json TEXT,
+    note          TEXT,
+    source_measurement_id INTEGER,  -- set on copies mapped from another date
+    position      INTEGER,
+    created_at    REAL,
+    updated_at    REAL
+);
+CREATE INDEX IF NOT EXISTS ix_measurements_study ON measurements(study_uid);
+CREATE INDEX IF NOT EXISTS ix_measurements_series ON measurements(series_uid);
 CREATE INDEX IF NOT EXISTS ix_chat_conv ON chat_messages(conv_id);
 CREATE INDEX IF NOT EXISTS ix_series_study ON series(study_uid);
 CREATE INDEX IF NOT EXISTS ix_findings_series ON findings(series_uid);
