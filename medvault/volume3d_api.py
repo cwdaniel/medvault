@@ -173,11 +173,17 @@ def meshes_index(uid: str, label_map: str):
 
 
 @router.get("/series/{uid}/meshes/{label_map}.bin")
-def meshes_bin(uid: str, label_map: str):
+def meshes_bin(uid: str, label_map: str, v: str | None = None):
+    """The mesh bytes. Pass v=<build_id from the .json> so the bytes always match the index
+    the client holds: 409 when the surfaces were rebuilt since (fetch the .json again). The
+    response carries ETag "<build_id>" too."""
     err = _mesh_source(uid, label_map)
     if err:
         return err
-    if meshes.cached(uid, label_map) is None:
+    idx = meshes.cached(uid, label_map)
+    if idx is None:
         return _err("The 3D surfaces are not built yet; ask for meshes/" + label_map + ".json first")
+    if v is not None and v != idx.get("build_id"):
+        return _err("The 3D surfaces were rebuilt; fetch meshes/" + label_map + ".json again", 409)
     return FileResponse(meshes.bin_path(uid, label_map), media_type="application/octet-stream",
-                        headers=dict(_HEADERS))
+                        headers={**_HEADERS, "ETag": f'"{idx.get("build_id")}"'})

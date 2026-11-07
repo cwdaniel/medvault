@@ -20,12 +20,15 @@ also in three.js RAS world space (flipping x and y keeps the handedness).
 Cache, in volume3d._dir(uid), regenerable and versioned:
   * meshes-{map}-v{MESH_VERSION}.bin  - little-endian; per label its float32 xyz positions
     (LPS mm), then its uint32 triangle indices (0-based within that label's vertices);
-  * meshes-{map}-v{MESH_VERSION}.json - {"version", "map", "stamp", "units", "triangles",
+  * meshes-{map}-v{MESH_VERSION}.json - {"version", "map", "stamp", "units", "build_id", "triangles",
     "bin_bytes", "labels": [{"id", "name", "color": [r, g, b], "v_offset", "v_count",
     "i_offset", "i_count", "volume_ml"}]}. v_offset/i_offset are BYTE offsets into the .bin,
     v_count is the number of vertices (3 floats each), i_count the number of indices
     (3 per triangle). volume_ml is the voxel count x voxel volume (not the mesh volume).
-The cache is current while its stamp equals the label file's [mtime_ns, size].
+The cache is current while its stamp equals [mtime_ns, size] of the label NIfTI followed by
+those of its names JSON. build_id is a hash of the .bin's bytes: the client fetches
+meshes/{map}.bin?v=<build_id> (the route answers 409 if a rebuild replaced it meanwhile, so the
+offsets never get applied to the wrong bytes) and the .bin is also sent with ETag "<build_id>".
 """
 import json
 import logging
@@ -80,9 +83,16 @@ def _stamp(path):
     return [st.st_mtime_ns, st.st_size]
 
 
+def _source_stamp(uid, label_map):
+    """[nii mtime_ns, nii size, names-json mtime_ns, names-json size]: a new label map OR new
+    names (and so colours) both invalidate the cache."""
+    lab, names = source_paths(uid, label_map)
+    return _stamp(lab) + _stamp(names)
+
+
 def _current_stamp(uid, label_map):
     try:
-        return _stamp(source_paths(uid, label_map)[0])
+        return _source_stamp(uid, label_map)
     except OSError:
         return None
 
@@ -174,12 +184,12 @@ def _decimate(v, f, budget):
     budget = max(int(budget), 1)
     # a closed surface clustered at cell size h keeps roughly 2 * area / h^2 triangles
     h = max(np.sqrt(2.0 * _area(v, f) / budget), 1e-3)
-    for _ in range(60):
+    # always ends: once h exceeds the mesh's size every vertex falls in one cell (0 triangles)
+    while True:
         nv, nf = _cluster_once(v, f, h)
         if len(nf) <= budget:
             return nv, nf
         h *= 1.15
-    return nv, nf[:budget]
 
 
 def _label_mesh(mask, spacing, origin, direction, start_xyz):
@@ -206,6 +216,16 @@ def _label_mesh(mask, spacing, origin, direction, start_xyz):
     if np.einsum("ij,ij->i", p[faces[:, 0]], np.cross(p[faces[:, 1]], p[faces[:, 2]])).sum() < 0:
         faces = faces[:, [0, 2, 1]]
     return lps, faces
+
+
+def voxel_counts(arr, ids, boxes):
+    """{label id: voxel count}, counted inside each label's find_objects box - no full-volume
+    temporary (np.bincount would cast a 512x512x600 uint8 map to a 1.26 GB int64 copy)."""
+    out = {}
+    for lid in ids:
+        box = boxes[lid - 1] if lid - 1 < len(boxes) else None
+        out[lid] = 0 if box is None else int(np.count_nonzero(arr[box] == lid))
+    return out
 
 
 def _names_colors(label_map, names):
@@ -247,32 +267,32 @@ def _build(uid, label_map, progress):
     with volume3d.lock(uid):
         if not (lab_path.exists() and names_path.exists()):
             raise MeshUnavailable("this series has no structure map of that kind yet")
-        stamp = _stamp(lab_path)
+        stamp = _source_stamp(uid, label_map)
         img = sitk.ReadImage(str(lab_path))
         names = {str(int(k)): v for k, v in json.loads(names_path.read_text()).items()}
     if img.GetDimension() != 3:
         raise MeshUnavailable("the structure map is not 3D")
-    arr = sitk.GetArrayFromImage(img)  # z, y, x
+    spacing = np.array(img.GetSpacing(), float)  # x, y, z
+    origin = np.array(img.GetOrigin(), float)
+    direction = np.array(img.GetDirection(), float).reshape(3, 3)
+    arr = sitk.GetArrayFromImage(img)  # z, y, x (a copy)
+    del img  # don't hold the image twice through the build
     if arr.dtype.kind not in "iu":
         arr = np.rint(arr).astype(np.int32)
     if arr.size and arr.min() < 0:
         arr = np.where(arr < 0, 0, arr)
-    spacing = np.array(img.GetSpacing(), float)  # x, y, z
-    origin = np.array(img.GetOrigin(), float)
-    direction = np.array(img.GetDirection(), float).reshape(3, 3)
     voxel_ml = float(np.prod(spacing)) / 1000.0
-    counts = np.bincount(arr.ravel())
     names, colors = _names_colors(label_map, names)
-    ids = sorted(int(k) for k in names if 0 < int(k) < len(counts) and counts[int(k)] >= MIN_VOXELS)
-    boxes = ndimage.find_objects(arr, max_label=max(ids)) if ids else []
+    wanted = sorted(int(k) for k in names if int(k) > 0)
+    boxes = ndimage.find_objects(arr, max_label=max(wanted)) if wanted else []
+    counts = voxel_counts(arr, wanted, boxes)
+    ids = [lid for lid in wanted if counts[lid] >= MIN_VOXELS]
 
     meshes = []  # (id, verts, faces)
     for n, lid in enumerate(ids):
         if progress:
             progress(0.9 * n / len(ids), f"Building 3D surface {n + 1} of {len(ids)}: {names[str(lid)]}")
         box = boxes[lid - 1]
-        if box is None:
-            continue
         mask = arr[box] == lid
         start_xyz = (box[2].start, box[1].start, box[0].start)
         got = _label_mesh(mask, spacing, origin, direction, start_xyz)
@@ -305,7 +325,9 @@ def _build(uid, label_map, progress):
         chunks += [pos, ind]
         offset += len(pos) + len(ind)
     data = b"".join(chunks)
+    import hashlib
     index = {"version": MESH_VERSION, "map": label_map, "stamp": stamp, "units": "LPS mm",
+             "build_id": hashlib.sha1(data).hexdigest()[:16],
              "triangles": int(sum(len(f) for _, _, f in meshes)), "bin_bytes": len(data),
              "labels": labels}
     with volume3d.lock(uid):

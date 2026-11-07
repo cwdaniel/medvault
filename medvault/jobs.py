@@ -297,6 +297,7 @@ def _compare_worker():
 # (series_uid, label map) -> job id of a queued / running mesh build (GET .../meshes/{map}.json
 # answers 202 with this id instead of queueing a second build)
 _mesh_pending = {}
+_mesh_lock = threading.Lock()  # serialises enqueue_meshes (check + job row + claim)
 
 
 def meshes_pending(series_uid, label_map):
@@ -307,23 +308,20 @@ def meshes_pending(series_uid, label_map):
 
 def enqueue_meshes(series_uid, label_map):
     """Queue a smooth-surface build (medvault/meshes.py) for one series and label map; returns
-    the job id, or the id of the build already queued/running for it."""
+    the job id, or the id of the build already queued/running for it. Check, job row and
+    claim happen under one lock, so two first requests at once share one job."""
     key = (series_uid, label_map)
-    with _mr_lock:
-        if _mesh_pending.get(key):
-            return _mesh_pending[key]
-        _mesh_pending[key] = 0  # reserved while the job row is created
-    try:
+    with _mesh_lock:
+        with _mr_lock:
+            jid = _mesh_pending.get(key)
+        if jid:
+            return jid
         row = db.one("SELECT description FROM series WHERE series_uid=?", (series_uid,)) or {}
         what = "brain" if label_map == "brain" else "organ"
         jid = db.new_job("meshes", f"{row.get('description') or series_uid} ({what} surfaces)",
                          "Waiting to build the 3D surfaces")
-    except Exception:
         with _mr_lock:
-            _mesh_pending.pop(key, None)
-        raise
-    with _mr_lock:
-        _mesh_pending[key] = jid
+            _mesh_pending[key] = jid
     _mesh_q.put((jid, series_uid, label_map))
     return jid
 

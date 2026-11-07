@@ -228,3 +228,68 @@ def test_brain_meshes_ventricles_in_lps(mapped, client):
         assert by[fs_id]["name"].endswith("lateral ventricle")
         v, _ = got[fs_id]
         assert v.mean(0) == pytest.approx(STRUCTURES[fs_id][0], abs=1.5), fs_id
+
+
+def test_voxel_counts_match_bincount_without_big_temporary():
+    import tracemalloc
+    from scipy import ndimage
+    rng = np.random.default_rng(1)
+    arr = np.zeros((120, 160, 160), np.uint8)
+    for lid in (1, 2, 5, 9):
+        c = rng.integers(20, 100, 3)
+        arr[c[0] - 15:c[0] + 15, c[1] - 20:c[1] + 20, c[2] - 10:c[2] + 10] = lid
+    arr[0, 0, :7] = 7  # a speck
+    ids = [1, 2, 3, 5, 7, 9]  # 3 is named but absent
+    boxes = ndimage.find_objects(arr, max_label=max(ids))
+    tracemalloc.start()
+    got = meshes.voxel_counts(arr, ids, boxes)
+    peak = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    old = np.bincount(arr.ravel(), minlength=10)
+    assert got == {i: int(old[i]) for i in ids}
+    assert peak < arr.nbytes  # the old bincount made an 8x int64 copy of the whole map
+
+
+def test_mesh_names_json_change_invalidates(mv):
+    _write_labels(_ball((40, 40, 40), (1, 1, 1), (20, 20, 20), 8), np.eye(4), {"1": "ball"})
+    meshes.build(UID, "body")
+    volume3d.labels_json_path(UID).write_text(json.dumps({"1": "renamed ball"}))
+    assert meshes.cached(UID, "body") is None
+    meshes.build(UID, "body")
+    assert meshes.cached(UID, "body")["labels"][0]["name"] == "renamed ball"
+
+
+def test_decimate_always_meets_budget():
+    v = np.random.default_rng(0).normal(size=(3000, 3)) * 50
+    f = np.random.default_rng(1).integers(0, 3000, (6000, 3))
+    for budget in (1, 10, 500):
+        nv, nf = meshes._decimate(v, f, budget)
+        assert len(nf) <= budget and (len(nf) == 0 or int(nf.max()) < len(nv))
+
+
+def test_mesh_bin_version_and_etag(analysed_ct, client):
+    uid = analysed_ct
+    meshes.build(uid, "body")
+    idx = client.get(f"/api/series/{uid}/meshes/body.json").json()
+    bid = idx["build_id"]
+    r = client.get(f"/api/series/{uid}/meshes/body.bin?v={bid}")
+    assert r.status_code == 200 and r.headers["etag"] == f'"{bid}"'
+    import hashlib
+    assert hashlib.sha1(r.content).hexdigest()[:16] == bid
+    assert client.get(f"/api/series/{uid}/meshes/body.bin?v=stale").status_code == 409
+
+
+def test_enqueue_meshes_race_one_job(analysed_ct, monkeypatch):
+    import threading
+    import time as _t
+    from medvault import db
+    real = db.new_job
+    monkeypatch.setattr(db, "new_job", lambda *a, **k: (_t.sleep(0.2), real(*a, **k))[1])
+    got = []
+    ts = [threading.Thread(target=lambda: got.append(jobs.enqueue_meshes(analysed_ct, "body")))
+          for _ in range(4)]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join()
+    assert len(set(got)) == 1 and got[0] and jobs._mesh_q.qsize() == 1
