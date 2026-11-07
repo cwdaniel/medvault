@@ -143,7 +143,7 @@ CREATE TABLE IF NOT EXISTS measurements (    -- rulers, diameters, angles, areas
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     study_uid     TEXT,
     series_uid    TEXT,
-    kind          TEXT,          -- ruler | diameters | angle | area
+    kind          TEXT,          -- ruler | diameters | angle | area | volume_outlines | volume_grow
     label         TEXT,
     color         TEXT,
     points_lps    TEXT,          -- JSON [[3], ...], DICOM LPS mm
@@ -161,6 +161,30 @@ CREATE TABLE IF NOT EXISTS measurements (    -- rulers, diameters, angles, areas
 );
 CREATE INDEX IF NOT EXISTS ix_measurements_study ON measurements(study_uid);
 CREATE INDEX IF NOT EXISTS ix_measurements_series ON measurements(series_uid);
+CREATE TABLE IF NOT EXISTS saved_views (     -- named fly-view cameras
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    study_uid     TEXT,
+    series_uid    TEXT,
+    name          TEXT,
+    camera_json   TEXT,          -- JSON {position_lps, target_lps, up_lps, fov_deg}
+    layout_json   TEXT,          -- JSON viewport layout
+    state_json    TEXT,          -- JSON shared state (show only, cuts, structure map ...)
+    created_at    REAL,
+    updated_at    REAL
+);
+CREATE INDEX IF NOT EXISTS ix_views_study ON saved_views(study_uid);
+CREATE TABLE IF NOT EXISTS captures (        -- full-size PNG pictures of a viewport
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    study_uid     TEXT,
+    series_uid    TEXT,
+    view_id       INTEGER,
+    measurement_id INTEGER,
+    path          TEXT,          -- relative to the data dir: captures/<id>.png
+    width         INTEGER,
+    height        INTEGER,
+    created_at    REAL
+);
+CREATE INDEX IF NOT EXISTS ix_captures_study ON captures(study_uid);
 CREATE INDEX IF NOT EXISTS ix_chat_conv ON chat_messages(conv_id);
 CREATE INDEX IF NOT EXISTS ix_series_study ON series(study_uid);
 CREATE INDEX IF NOT EXISTS ix_findings_series ON findings(series_uid);
@@ -170,8 +194,11 @@ CREATE INDEX IF NOT EXISTS ix_findings_study ON findings(study_uid);
 
 # patient_age/sex/birth come from the DICOM headers; reason/clinical_notes are typed in by the user.
 STUDY_EXTRA_COLS = ("patient_age", "patient_sex", "patient_birth", "reason", "clinical_notes")
-# Report items are either a comparison ('compare') or a scan tag ('tag', live-linked by tag_id).
-REPORT_ITEM_EXTRA_COLS = (("kind", "TEXT DEFAULT 'compare'"), ("tag_id", "INTEGER"))
+# Report items: a comparison ('compare'), a scan tag ('tag', live-linked by tag_id), a
+# measurement / saved view (live-linked; optional capture_id picture) or a capture.
+REPORT_ITEM_EXTRA_COLS = (("kind", "TEXT DEFAULT 'compare'"), ("tag_id", "INTEGER"),
+                          ("measurement_id", "INTEGER"), ("view_id", "INTEGER"),
+                          ("capture_id", "INTEGER"))
 
 
 @contextmanager

@@ -1,0 +1,336 @@
+"""FastAPI router for saved views (/api/views*) and captures (/api/captures*).
+
+A saved view is a named fly-view camera {position_lps, target_lps, up_lps, fov_deg} in DICOM
+LPS mm, with the viewport layout and the shared state (show only, cuts, structure map ...) as
+opaque JSON for the web app. GET /views/{id}/mapped?series= moves the camera onto another date
+of a compare set through tags.mapping: position and target as points, up as a direction; the
+result is always approximate.
+
+A capture is a full-size PNG of a viewport, uploaded as multipart/form-data (field "file", plus
+series_uid and optional view_id / measurement_id), checked by its magic bytes and limited to
+MAX_CAPTURE_BYTES. Files live at DATA_DIR/captures/<id>.png. Errors are JSON {"error": "..."}.
+"""
+import json
+import math
+import re
+import struct
+
+import numpy as np
+from fastapi import APIRouter, Body, Request
+from fastapi.responses import FileResponse
+
+from .. import db
+from ..measure import store as measure_store
+from ..tags import mapping, validate
+from ..tags.images import Bad as _Bad
+from . import store
+
+router = APIRouter(prefix="/api")
+
+MAX_NAME = 120
+MAX_STATE_BYTES = 64 * 1024
+MAX_CAPTURE_BYTES = 20 * 1024 * 1024
+MAX_CAPTURE_SIDE = 16384
+PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+FORM_SLACK = 64 * 1024  # multipart headers and the small form fields around the file
+EDITABLE = ("name", "camera", "layout", "state")
+_guard, _vec = validate._guard, validate._vec
+
+
+# ---- saved views ---------------------------------------------------------------------------
+
+def _name(v):
+    if not isinstance(v, str) or not v.strip():
+        raise _Bad("A view needs a name")
+    v = v.strip()
+    if len(v) > MAX_NAME:
+        raise _Bad(f"name is too long (at most {MAX_NAME} characters)")
+    return v
+
+
+def _camera(v):
+    if not isinstance(v, dict):
+        raise _Bad("camera must be {position_lps, target_lps, up_lps, fov_deg}")
+    bad = set(v) - {"position_lps", "target_lps", "up_lps", "fov_deg"}
+    if bad:
+        raise _Bad(f"unknown camera field(s): {', '.join(sorted(bad))}")
+    pos = _vec(v.get("position_lps"), 3, "position_lps")
+    tgt = _vec(v.get("target_lps"), 3, "target_lps")
+    up = _vec(v.get("up_lps"), 3, "up_lps")
+    if np.linalg.norm(np.subtract(tgt, pos)) < 1e-6:
+        raise _Bad("The camera's position and target must differ")
+    if np.linalg.norm(up) < 1e-9:
+        raise _Bad("up_lps must not be zero")
+    fov = v.get("fov_deg", 50.0)
+    if isinstance(fov, bool) or not isinstance(fov, (int, float)) or not math.isfinite(fov) \
+            or not 1.0 <= fov <= 179.0:
+        raise _Bad("fov_deg must be a number from 1 to 179")
+    return {"position_lps": pos, "target_lps": tgt,
+            "up_lps": (np.asarray(up) / np.linalg.norm(up)).tolist(), "fov_deg": float(fov)}
+
+
+def _blob(v, what):
+    if v is None:
+        return None
+    if not isinstance(v, dict):
+        raise _Bad(f"{what} must be an object")
+    if len(json.dumps(v)) > MAX_STATE_BYTES:
+        raise _Bad(f"{what} is too large")
+    return v
+
+
+def _view(vid):
+    v = store.get_view(vid)
+    if not v:
+        raise _Bad("view not found", 404)
+    return v
+
+
+def _create_view(body):
+    uid = body.get("series_uid")
+    s = db.one("SELECT * FROM series WHERE series_uid=?", (uid,)) if isinstance(uid, str) else None
+    if not s:
+        raise _Bad("series not found", 404)
+    vid = store.create_view(study_uid=s["study_uid"], series_uid=uid, name=_name(body.get("name")),
+                            camera_json=_camera(body.get("camera")),
+                            layout_json=_blob(body.get("layout"), "layout"),
+                            state_json=_blob(body.get("state"), "state"))
+    return store.get_view(vid)
+
+
+def _update_view(vid, body):
+    _view(vid)
+    bad = set(body) - set(EDITABLE)
+    if bad:
+        raise _Bad(f"can't change: {', '.join(sorted(bad))}")
+    f = {}
+    if "name" in body:
+        f["name"] = _name(body["name"])
+    if "camera" in body:
+        f["camera_json"] = _camera(body["camera"])
+    for k in ("layout", "state"):
+        if k in body:
+            f[f"{k}_json"] = _blob(body[k], k)
+    store.update_view(vid, **f)
+    return store.get_view(vid)
+
+
+def map_camera(cam, source_uid, target_uid, sets=None):
+    """(camera on target_uid, quality_state, set id) or None when no ready set links them."""
+    pos, tgt, up = (np.asarray(cam[k], float) for k in ("position_lps", "target_lps", "up_lps"))
+    hit = mapping._map_points([pos.tolist(), tgt.tolist(), (pos + up).tolist()],
+                              source_uid, target_uid, sets)
+    if hit is None:
+        return None
+    (p2, t2, tip), quality, s = hit
+    up2 = mapping.unit_between(p2, tip) or cam["up_lps"]
+    return ({"position_lps": p2, "target_lps": t2, "up_lps": up2,
+             "fov_deg": cam.get("fov_deg", 50.0)}, quality, s["id"])
+
+
+def _mapped(vid, series):
+    v = _view(vid)
+    if not isinstance(series, str) or not series:
+        raise _Bad("series is required")
+    if not db.one("SELECT 1 x FROM series WHERE series_uid=?", (series,)):
+        raise _Bad("series not found", 404)
+    if series == v["series_uid"]:
+        return {"view": v, "series_uid": series, "camera": v["camera"], "approximate": False,
+                "quality_state": None, "set_id": None}
+    hit = map_camera(v["camera"] or {}, v["series_uid"], series) if v.get("camera") else None
+    if hit is None:
+        raise _Bad("This view can't be opened on that scan: no ready comparison with good "
+                   "alignment links them.", 404)
+    cam, quality, sid = hit
+    return {"view": v, "series_uid": series, "camera": cam, "approximate": True,
+            "quality_state": quality, "set_id": sid}
+
+
+@router.get("/views")
+def list_views(study_uid: str | None = None, series_uid: str | None = None):
+    return _guard(lambda: store.list_views(study_uid, series_uid))
+
+
+@router.post("/views")
+def create_view(body: dict = Body(...)):
+    return _guard(lambda: _create_view(body))
+
+
+@router.get("/views/{vid}")
+def get_view(vid: int):
+    return _guard(lambda: _view(vid))
+
+
+@router.put("/views/{vid}")
+def update_view(vid: int, body: dict = Body(...)):
+    return _guard(lambda: _update_view(vid, body))
+
+
+@router.delete("/views/{vid}")
+def delete_view(vid: int):
+    def go():
+        _view(vid)
+        store.delete_view(vid)
+        return {"ok": True}
+    return _guard(go)
+
+
+@router.get("/views/{vid}/mapped")
+def mapped_view(vid: int, series: str | None = None):
+    return _guard(lambda: _mapped(vid, series))
+
+
+# ---- captures ------------------------------------------------------------------------------
+
+_DISPO_NAME = re.compile(r'(?:^|;)\s*name="([^"]*)"', re.I)
+
+
+def parse_multipart(content_type, body):
+    """{field name: bytes} of a multipart/form-data body (no python-multipart dependency)."""
+    m = re.search(r'boundary="?([^";]+)"?', content_type or "", re.I)
+    if not m or not (content_type or "").lower().startswith("multipart/form-data"):
+        raise _Bad("Send the picture as multipart/form-data")
+    delim = b"--" + m.group(1).encode("latin-1")
+    out = {}
+    for part in body.split(delim)[1:]:
+        if part.startswith(b"--"):
+            break
+        part = part[2:] if part.startswith(b"\r\n") else part
+        head, sep, data = part.partition(b"\r\n\r\n")
+        if not sep:
+            continue
+        if data.endswith(b"\r\n"):
+            data = data[:-2]
+        name = None
+        for line in head.decode("latin-1").split("\r\n"):
+            k, _, v = line.partition(":")
+            if k.strip().lower() == "content-disposition":
+                n = _DISPO_NAME.search(v)
+                name = n.group(1) if n else None
+        if name is not None:
+            out.setdefault(name, data)
+    return out
+
+
+def png_size(data):
+    """(width, height) from a PNG's IHDR; _Bad when the bytes aren't a PNG."""
+    if not data.startswith(PNG_MAGIC) or len(data) < 24 or data[12:16] != b"IHDR":
+        raise _Bad("That file is not a PNG picture")
+    w, h = struct.unpack(">II", data[16:24])
+    if not (0 < w <= MAX_CAPTURE_SIDE and 0 < h <= MAX_CAPTURE_SIDE):
+        raise _Bad("That picture's size is not usable")
+    return w, h
+
+
+def _too_big():
+    return _Bad(f"The picture is too big (at most {MAX_CAPTURE_BYTES // (1024 * 1024)} MB)", 413)
+
+
+async def _read_capped(request, cap):
+    try:
+        n = int(request.headers.get("content-length") or 0)
+    except ValueError:
+        n = 0
+    if n > cap:
+        raise _too_big()
+    buf = bytearray()
+    async for chunk in request.stream():
+        buf += chunk
+        if len(buf) > cap:
+            raise _too_big()
+    return bytes(buf)
+
+
+def _opt_id(form, key, exists, what):
+    raw = form.get(key)
+    if raw is None or raw.strip() == b"":
+        return None
+    try:
+        v = int(raw.decode("ascii").strip())
+    except (UnicodeDecodeError, ValueError):
+        raise _Bad(f"{key} must be a number")
+    if not exists(v):
+        raise _Bad(f"{what} not found", 404)
+    return v
+
+
+def _capture_out(c):
+    c = dict(c)
+    c["url"] = f"/api/captures/{c['id']}.png"
+    return c
+
+
+async def _create_capture(request):
+    body = await _read_capped(request, MAX_CAPTURE_BYTES + FORM_SLACK)
+    form = parse_multipart(request.headers.get("content-type"), body)
+    data = form.get("file")
+    if data is None:
+        raise _Bad("No picture was sent (field 'file')")
+    if len(data) > MAX_CAPTURE_BYTES:
+        raise _too_big()
+    w, h = png_size(data)
+    uid = (form.get("series_uid") or b"").decode("utf-8", "replace").strip()
+    s = db.one("SELECT * FROM series WHERE series_uid=?", (uid,)) if uid else None
+    if not s:
+        raise _Bad("series not found", 404)
+    view_id = _opt_id(form, "view_id", store.get_view, "view")
+    mid = _opt_id(form, "measurement_id", measure_store.get, "measurement")
+    cid = store.create_capture(study_uid=s["study_uid"], series_uid=uid, view_id=view_id,
+                               measurement_id=mid, width=w, height=h)
+    path = store.capture_file(cid)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_bytes(data)
+        tmp.replace(path)
+    except OSError:
+        store.delete_capture(cid)
+        raise _Bad("The picture could not be saved (is the disk full?)", 500)
+    store.update_capture(cid, path=f"captures/{cid}.png")
+    return _capture_out(store.get_capture(cid))
+
+
+def _capture(cid):
+    c = store.get_capture(cid)
+    if not c:
+        raise _Bad("picture not found", 404)
+    return c
+
+
+@router.post("/captures")
+async def create_capture(request: Request):
+    try:
+        return validate._ok(await _create_capture(request))
+    except _Bad as e:
+        return validate._err(str(e), e.status)
+
+
+@router.get("/captures")
+def list_captures(study_uid: str | None = None):
+    return _guard(lambda: [_capture_out(c) for c in store.list_captures(study_uid)])
+
+
+@router.get("/captures/{cid}.png")
+def capture_png(cid: int):
+    try:
+        _capture(cid)
+    except _Bad as e:
+        return validate._err(str(e), e.status)
+    path = store.capture_file(cid)
+    if not path.is_file():
+        return validate._err("picture not found", 404)
+    return FileResponse(path, media_type="image/png", headers={"Cache-Control": "no-store"})
+
+
+@router.get("/captures/{cid}")
+def get_capture(cid: int):
+    return _guard(lambda: _capture_out(_capture(cid)))
+
+
+@router.delete("/captures/{cid}")
+def delete_capture(cid: int):
+    def go():
+        _capture(cid)
+        store.delete_capture(cid)
+        return {"ok": True}
+    return _guard(go)

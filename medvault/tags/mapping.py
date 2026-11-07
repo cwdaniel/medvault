@@ -113,26 +113,52 @@ def _apply(txs, p):
     return [float(v) for v in q]
 
 
-def map_tag(tag, target_series_uid, sets=None):
-    """{"point_lps", "outline_lps", "plane_normal", "set_id", "quality_state"} of the tag on
-    target_series_uid (sets: optional pre-fetched compare sets), or None when no ready set with usable quality links the two series, the
-    tag has no LPS geometry, or the target is the tag's own series."""
-    if not tag or tag.get("point_lps") is None:
+def _map_points(points, source_series, target_series, sets=None):
+    """(mapped points, quality_state, set) through the newest ready set linking the two series,
+    or None when none does (or source == target)."""
+    if not source_series or source_series == target_series:
         return None
-    source = tag.get("series_uid")
-    if not source or source == target_series_uid:
-        return None
-    chains = _chain(source, target_series_uid, sets)
+    chains = _chain(source_series, target_series, sets)
     if not chains:
         return None
     s, txs, quality = chains[0]  # newest set first (list_sets orders by id DESC)
-    point = _apply(txs, tag["point_lps"])
-    outline = [_apply(txs, v) for v in tag.get("outline_lps") or []] or None
+    return [_apply(txs, p) for p in points], quality, s
+
+
+def map_points_lps(points, source_series, target_series, sets=None):
+    """(points, quality_state): LPS points of source_series mapped onto target_series in full
+    3D, or (None, None) when no ready set with usable quality links the two series."""
+    hit = _map_points(points, source_series, target_series, sets)
+    return (None, None) if hit is None else (hit[0], hit[1])
+
+
+def unit_between(base, tip):
+    """Unit vector from base to tip (a direction mapped as base and base + direction); None
+    when degenerate."""
+    n = np.asarray(tip, float) - np.asarray(base, float)
+    return (n / np.linalg.norm(n)).tolist() if np.linalg.norm(n) > 1e-9 else None
+
+
+def map_tag(tag, target_series_uid, sets=None):
+    """{"point_lps", "outline_lps", "plane_normal", "set_id", "quality_state"} of the tag on
+    target_series_uid (sets: optional pre-fetched compare sets), or None when no ready set with
+    usable quality links the two series, the tag has no LPS geometry, or the target is the
+    tag's own series."""
+    if not tag or tag.get("point_lps") is None:
+        return None
+    outline = tag.get("outline_lps") or []
     normal = tag.get("plane_normal")
-    if normal is not None and np.linalg.norm(normal) > 1e-9:
+    has_normal = normal is not None and np.linalg.norm(normal) > 1e-9
+    pts = [tag["point_lps"], *outline]
+    if has_normal:
         base = np.asarray(tag["point_lps"], float)
-        tip = _apply(txs, base + np.asarray(normal, float) / np.linalg.norm(normal))
-        n = np.asarray(tip) - np.asarray(point)
-        normal = (n / np.linalg.norm(n)).tolist() if np.linalg.norm(n) > 1e-9 else None
-    return {"point_lps": point, "outline_lps": outline, "plane_normal": normal,
+        pts.append((base + np.asarray(normal, float) / np.linalg.norm(normal)).tolist())
+    hit = _map_points(pts, tag.get("series_uid"), target_series_uid, sets)
+    if hit is None:
+        return None
+    mapped, quality, s = hit
+    point = mapped[0]
+    out_outline = mapped[1:1 + len(outline)] or None
+    normal = unit_between(point, mapped[-1]) if has_normal else None
+    return {"point_lps": point, "outline_lps": out_outline, "plane_normal": normal,
             "set_id": s["id"], "quality_state": quality}

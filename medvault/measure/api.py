@@ -6,15 +6,27 @@ or from the 3D view (points_ras in NiiVue world RAS mm, plane_normal_ras for an 
 On images with DICOM geometry the points are stored in LPS mm; on images without (X-ray,
 fluoro) they stay pixels beside the image's SOP Instance UID and frame, and the scale comes
 from the header (measure.spacing). The server computes the values and their precision.
+
+Volumes: kind volume_outlines (outlines on two or more parallel slices: outlines_ras +
+plane_normal_ras, or outlines [{image_index, pixel_points}]) and volume_grow (one seed point:
+points_ras or image_index + pixel_points, plus tolerance in the scan's brightness units).
+
+"Same spot on another date" (POST /measurements/{id}/same-spot) maps the points through the
+compare transform (tags.mapping) into a new row with source_measurement_id; such rows are
+approximate. GET /measurements/{id}/chain lists every linked row, oldest date first.
 """
+import math
+import re
+
 import numpy as np
 import pydicom
 from fastapi import APIRouter, Body
+from fastapi.responses import Response
 
 from .. import db, imaging
-from ..tags import geometry, validate
+from ..tags import geometry, mapping, validate
 from ..tags.images import Bad as _Bad, entry as _entry, geoms as _geoms
-from . import compute, spacing, store
+from . import compute, spacing, store, volume
 
 router = APIRouter(prefix="/api")
 
@@ -25,12 +37,19 @@ MAX_OUTLINE = 200
 PX_SIMPLIFY_TOL = 0.25   # px: freehand jitter below this is dropped before the 200-point cap
 MM_SIMPLIFY_TOL = 0.1    # mm, for outlines drawn in the 3D view
 EDITABLE = ("label", "color")
+MAX_OUTLINES = 200
+NO_GEOMETRY = "This image has no 3D position, so it can't be matched to another date."
+NOT_LINKED = ("These two scans aren't linked by a ready comparison with good alignment, so the "
+              "spot can't be matched.")
+NOT_REACHED = "The other scan doesn't reach this spot."
+ALL_KINDS = (*compute.KINDS, *compute.VOLUME_KINDS)
 
 
 def _out(m):
     m = dict(m)
     m["text"] = compute.format_values(m["kind"], m["values"])
     m["precision_text"] = compute.format_precision(m["precision"])
+    m["approximate"] = m.get("source_measurement_id") is not None
     return m
 
 
@@ -138,6 +157,286 @@ def _from_pixels(uid, kind, body, fields):
         fields["_calc"] = dict(pixel_points=pts, scale=scale)
 
 
+# ---- volumes ------------------------------------------------------------------------------
+
+def _tolerance(body):
+    t = body.get("tolerance")
+    if isinstance(t, bool) or not isinstance(t, (int, float)) or not math.isfinite(t) or t <= 0:
+        raise _Bad("tolerance must be a positive number")
+    return float(t)
+
+
+def _count_outlines(raw):
+    if not isinstance(raw, list) or len(raw) < 2:
+        raise _Bad("A volume needs outlines on at least two slices")
+    if len(raw) > MAX_OUTLINES:
+        raise _Bad(f"Too many outlines (at most {MAX_OUTLINES})")
+
+
+def _outlines_from_ras(uid, body):
+    geoms = _geoms(uid)
+    raw = body.get("outlines_ras")
+    _count_outlines(raw)
+    outs = []
+    for o in raw:
+        pts = _outline(o, 3, "outlines_ras")
+        if pts is None:
+            raise _Bad("An outline needs at least three points")
+        pts = [geometry.ras_to_lps(p) for p in pts]
+        for p in pts:
+            validate._check_in_volume(geoms, p)
+        outs.append(geometry.simplify(pts, MAX_OUTLINE, MM_SIMPLIFY_TOL))
+    if body.get("plane_normal_ras") is None:
+        raise _Bad("plane_normal_ras is required for a volume")
+    n = np.asarray(geometry.ras_to_lps(_vec(body["plane_normal_ras"], 3, "plane_normal_ras")))
+    if np.linalg.norm(n) < 1e-9:
+        raise _Bad("plane_normal_ras must not be zero")
+    return outs, (n / np.linalg.norm(n)).tolist()
+
+
+def _index(i):
+    return int(i) if isinstance(i, float) and i.is_integer() else i
+
+
+def _outlines_from_pixels(uid, body):
+    raw = body.get("outlines")
+    _count_outlines(raw)
+    outs, normal = [], None
+    for o in raw:
+        if not isinstance(o, dict):
+            raise _Bad("each outline must be {image_index, pixel_points}")
+        i = _index(o.get("image_index"))
+        _entry(uid, i)
+        g = geometry.image_geometry(uid, i)
+        if g is None:
+            raise _Bad("A volume needs a scan with 3D positions")
+        if normal is None:
+            normal = list(g["normal"])
+        elif abs(float(np.dot(normal, g["normal"]))) < math.cos(math.radians(10)):
+            raise _Bad("Draw every outline on parallel slices")
+        pts = _outline(o.get("pixel_points"), 2, "pixel_points")
+        if pts is None:
+            raise _Bad("An outline needs at least three points")
+        for x, y in pts:
+            if not _inside(x, y, g["rows"], g["cols"]):
+                raise _Bad("That spot is outside the image")
+        pts = geometry.simplify(pts, MAX_OUTLINE, PX_SIMPLIFY_TOL)
+        outs.append([geometry.pixel_to_lps(g, *p) for p in pts])
+    return outs, normal
+
+
+def _seed(uid, body):
+    """(seed LPS, sop, frame) of a volume_grow request."""
+    if body.get("points_ras") is not None:
+        pts = body["points_ras"]
+        if not isinstance(pts, list) or len(pts) != 1:
+            raise _Bad("A grown volume needs exactly 1 point")
+        p = geometry.ras_to_lps(_vec(pts[0], 3, "points_ras"))
+        validate._check_in_volume(_geoms(uid), p)
+        return p, None, None
+    i = _index(body.get("image_index"))
+    sop, frame, _, _ = _entry(uid, i)
+    g = geometry.image_geometry(uid, i)
+    if g is None:
+        raise _Bad("A volume needs a scan with 3D positions")
+    pts = body.get("pixel_points")
+    if not isinstance(pts, list) or len(pts) != 1:
+        raise _Bad("A grown volume needs exactly 1 point")
+    x, y = _vec(pts[0], 2, "pixel_points")
+    if not _inside(x, y, g["rows"], g["cols"]):
+        raise _Bad("That spot is outside the image")
+    return geometry.pixel_to_lps(g, x, y), sop, frame
+
+
+def _voxel_near(uid, p):
+    geoms = _geoms(uid)
+    hit = validate._nearest_image(geoms, p)
+    return None if hit is None else _voxel(geoms[hit[0]])[0]
+
+
+def _save_mask(mid, mask):
+    path = store.mask_path(mid)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    np.savez_compressed(path, mask=mask.astype(np.uint8))
+
+
+def _grow_fields(uid, seed, tol):
+    try:
+        g = volume.grow(uid, seed, tol)
+    except volume.GrowTooBig as e:
+        raise _Bad(str(e))
+    values = {"volume_ml": round(g["volume_ml"], 4), "voxels": g["voxels"], "tolerance": tol,
+              "mask_bbox": g["mask_bbox"]}
+    note = volume.REACHED_LIMIT if g.get("limited") else None
+    return values, {"ml": round(g["precision_ml"], 4)}, note, g["mask"]
+
+
+def _outline_fields(outs, normal, voxel):
+    r = volume.from_outlines(outs, normal, voxel)
+    return {"volume_ml": round(r["volume_ml"], 4)}, {"ml": round(r["precision_ml"], 4)}
+
+
+def _create_volume(uid, kind, body, fields):
+    if not any(_geoms(uid)):
+        raise _Bad("A volume needs a scan with 3D positions")
+    mask = None
+    if kind == "volume_outlines":
+        if body.get("outlines_ras") is not None:
+            outs, normal = _outlines_from_ras(uid, body)
+        elif body.get("outlines") is not None:
+            outs, normal = _outlines_from_pixels(uid, body)
+        else:
+            raise _Bad("Draw the outlines on the slices first")
+        values, prec = _outline_fields(outs, normal, _voxel_near(uid, outs[0][0]))
+        fields.update(points_lps=outs, plane_normal=normal, values_json=values,
+                      precision_json=prec, note=None)
+    else:
+        tol = _tolerance(body)
+        seed, sop, frame = _seed(uid, body)
+        values, prec, note, mask = _grow_fields(uid, seed, tol)
+        fields.update(points_lps=[seed], sop_instance_uid=sop, frame=frame, values_json=values,
+                      precision_json=prec, note=note)
+    mid = store.create(**fields)
+    if mask is not None:
+        _save_mask(mid, mask)
+    return mid
+
+
+def _mask_bytes(mid):
+    m = _get(mid)
+    if m["kind"] != "volume_grow":
+        raise _Bad("This measurement has no grown region", 404)
+    try:
+        with np.load(store.mask_path(mid)) as z:
+            mask = z["mask"]
+    except (OSError, KeyError, ValueError):  # missing or damaged: grow it again
+        g = volume.grow(m["series_uid"], m["points_lps"][0], (m["values"] or {})["tolerance"])
+        mask = g["mask"]
+        _save_mask(mid, mask)
+    return mask.astype(np.uint8)
+
+
+# ---- same spot on another date ------------------------------------------------------------
+
+def _flat_points(m):
+    """(flat list of LPS points, rebuild(flat) -> points_lps in the measurement's shape)."""
+    pts = m["points_lps"]
+    if m["kind"] != "volume_outlines":
+        return list(pts), list
+    lens = [len(o) for o in pts]
+
+    def rebuild(f):
+        out, k = [], 0
+        for n in lens:
+            out.append(f[k:k + n])
+            k += n
+        return out
+    return [p for o in pts for p in o], rebuild
+
+
+def _same_spot(mid, body):
+    m = _get(mid)
+    target = body.get("target_series_uid") if isinstance(body, dict) else None
+    s = db.one("SELECT * FROM series WHERE series_uid=?", (target,)) \
+        if isinstance(target, str) else None
+    if not s:
+        raise _Bad("series not found", 404)
+    if m.get("points_lps") is None:
+        raise _Bad(NO_GEOMETRY)
+    if target == m["series_uid"]:
+        raise _Bad("That is this measurement's own scan")
+    geoms = _geoms(target)
+    if not any(geoms):
+        raise _Bad("That scan has no 3D position, so the spot can't be matched on it.")
+    flat, rebuild = _flat_points(m)
+    normal = m.get("plane_normal")
+    extra = []
+    if normal is not None and np.linalg.norm(normal) > 1e-9:
+        base = np.asarray(flat[0], float)
+        extra = [(base + np.asarray(normal, float) / np.linalg.norm(normal)).tolist()]
+    hit = mapping._map_points(flat + extra, m["series_uid"], target)
+    if hit is None:
+        raise _Bad(NOT_LINKED)
+    mapped, quality, cset = hit
+    new_normal = mapping.unit_between(mapped[0], mapped[-1]) if extra else None
+    mapped = mapped[:len(flat)]
+    try:
+        for p in mapped:
+            validate._check_in_volume(geoms, p)
+    except _Bad:
+        raise _Bad(NOT_REACHED)
+    pts = rebuild(mapped)
+    fields = {"study_uid": s["study_uid"], "series_uid": target, "kind": m["kind"],
+              "label": m.get("label"), "color": m.get("color"), "points_lps": pts,
+              "plane_normal": new_normal, "source_measurement_id": mid}
+    mask = None
+    if m["kind"] == "volume_outlines":
+        values, prec = _outline_fields(pts, new_normal or m["plane_normal"],
+                                       _voxel_near(target, pts[0][0]))
+        fields.update(values_json=values, precision_json=prec, note=None)
+    elif m["kind"] == "volume_grow":
+        values, prec, note, mask = _grow_fields(target, pts[0], (m["values"] or {})["tolerance"])
+        fields.update(values_json=values, precision_json=prec, note=note)
+    else:
+        g = geoms[validate._nearest_image(geoms, pts[0])[0]]
+        voxel, axes = _voxel(g)
+        res = compute.measure(m["kind"], points_lps=pts, voxel_mm=voxel, axes=axes,
+                              plane_normal=new_normal)
+        fields.update(values_json=res["values"], precision_json=res["precision"],
+                      note=res["note"])
+    nid = store.create(**fields)
+    if mask is not None:
+        _save_mask(nid, mask)
+    out = _out(store.get(nid))
+    out.update(quality_state=quality, set_id=cset["id"])
+    return out
+
+
+def fmt_date(d):
+    d = str(d or "").strip()
+    return f"{d[:4]}-{d[4:6]}-{d[6:]}" if re.fullmatch(r"\d{8}", d) else d
+
+
+def chain_entries(mid):
+    """Every measurement linked to mid through source_measurement_id (its source, the source's
+    source ..., and everything re-measured from any of them), oldest scan date first:
+    [{id, date, series_uid, values, text, approximate}]. [] when mid does not exist."""
+    m = store.get(mid)
+    if not m:
+        return []
+    seen, root = {m["id"]}, m
+    while root.get("source_measurement_id") is not None:
+        up = store.get(root["source_measurement_id"])
+        if not up or up["id"] in seen:
+            break
+        seen.add(up["id"])
+        root = up
+    todo, rows, done = [root], [], set()
+    while todo:
+        r = todo.pop()
+        if r["id"] in done:
+            continue
+        done.add(r["id"])
+        rows.append(r)
+        todo += [c for c in map(store.get, store.children(r["id"])) if c and c["id"] not in done]
+    out = []
+    for r in rows:
+        st = db.one("SELECT study_date FROM studies WHERE study_uid=?", (r["study_uid"],)) or {}
+        out.append(((str(st.get("study_date") or ""), r.get("created_at") or 0, r["id"]),
+                    {"id": r["id"], "date": fmt_date(st.get("study_date")),
+                     "series_uid": r["series_uid"], "values": r["values"],
+                     "text": compute.format_values(r["kind"], r["values"]),
+                     "approximate": r.get("source_measurement_id") is not None}))
+    return [e for _, e in sorted(out, key=lambda t: t[0])]
+
+
+def chain_text(entries):
+    """'2024-02-06: 12 × 8 mm → 2026-01-30: 14 × 9 mm' ('' for fewer than two entries)."""
+    if len(entries) < 2:
+        return ""
+    return " → ".join(f"{e['date'] or 'date unknown'}: {e['text']}" for e in entries)
+
+
 # ---- display ------------------------------------------------------------------------------
 
 _SEGMENTS = {"ruler": [(0, 1)], "diameters": [(0, 1), (2, 3)], "angle": [(0, 1), (1, 2)]}
@@ -170,11 +469,30 @@ def _line_display(kind, pts, g):
     return {"mode": "none", "points": [], "segments": [], "point": None, "dist_mm": dist}
 
 
+def _focus(d):
+    return (0 if d["mode"] in ("full", "intersection") else 1, d["dist_mm"] or 0.0)
+
+
+def _volume_display(m, g):
+    if m["kind"] == "volume_grow":
+        return geometry.display_on_image({"point_lps": m["points_lps"][0]}, g)
+    best = None
+    for o in m["points_lps"]:
+        tag = {"point_lps": np.mean(np.asarray(o, float), axis=0).tolist(), "outline_lps": o,
+               "plane_normal": m.get("plane_normal")}
+        d = geometry.display_on_image(tag, g)
+        if d["mode"] != "none" and (best is None or _focus(d) < _focus(best)):
+            best = d
+    return best
+
+
 def _display(m, uid, i, g):
     """How measurement m appears on image i (geometry g) of series uid, or None."""
     if m.get("points_lps") is not None:
         if g is None:
             return None
+        if m["kind"] in compute.VOLUME_KINDS:
+            return _volume_display(m, g)
         pts = m["points_lps"]
         if m["kind"] == "area":
             tag = {"point_lps": np.mean(np.asarray(pts, float), axis=0).tolist(),
@@ -223,11 +541,13 @@ def create_measurement(body: dict = Body(...)):
         s = db.one("SELECT * FROM series WHERE series_uid=?", (uid,)) if isinstance(uid, str) else None
         if not s:
             raise _Bad("series not found", 404)
-        if kind not in compute.KINDS:
-            raise _Bad(f"kind must be one of {', '.join(compute.KINDS)}")
+        if kind not in ALL_KINDS:
+            raise _Bad(f"kind must be one of {', '.join(ALL_KINDS)}")
         label, color = _label(body), _color(body)
         fields = {"study_uid": s["study_uid"], "series_uid": uid, "kind": kind, "label": label,
                   "color": color or PALETTE[store.count() % len(PALETTE)]}
+        if kind in compute.VOLUME_KINDS:
+            return _out(store.get(_create_volume(uid, kind, body, fields)))
         if body.get("points_ras") is not None:
             _from_ras(uid, kind, body, fields)
         elif body.get("pixel_points") is not None and body.get("image_index") is not None:
@@ -271,4 +591,32 @@ def delete_measurement(mid: int):
         _get(mid)
         store.delete(mid)
         return {"ok": True}
+    return _guard(go)
+
+
+@router.get("/measurements/{mid}/mask.bin")
+def measurement_mask(mid: int):
+    """The grown region as uint8 (1 inside) over values.mask_bbox, x fastest (z, y, x order).
+    Header X-Mask-Size: "x,y,z"."""
+    try:
+        mask = _mask_bytes(mid)
+    except _Bad as e:
+        return validate._err(str(e), e.status)
+    except ValueError as e:
+        return validate._err(str(e), 400)
+    z, y, x = mask.shape
+    return Response(mask.tobytes(order="C"), media_type="application/octet-stream",
+                    headers={"Cache-Control": "no-store", "X-Mask-Size": f"{x},{y},{z}"})
+
+
+@router.post("/measurements/{mid}/same-spot")
+def same_spot(mid: int, body: dict = Body(...)):
+    return _guard(lambda: _same_spot(mid, body))
+
+
+@router.get("/measurements/{mid}/chain")
+def measurement_chain(mid: int):
+    def go():
+        _get(mid)
+        return chain_entries(mid)
     return _guard(go)

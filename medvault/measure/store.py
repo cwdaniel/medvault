@@ -2,7 +2,7 @@
 import json
 import time
 
-from .. import db
+from .. import config, db
 
 JSON_FIELDS = ("points_lps", "plane_normal", "pixel_points", "values_json", "precision_json")
 FIELDS = {"study_uid", "series_uid", "kind", "label", "color", "points_lps", "plane_normal",
@@ -85,11 +85,35 @@ def count():
     return db.one("SELECT COUNT(*) AS n FROM measurements")["n"]
 
 
+def mask_path(mid):
+    """Where a grown volume's mask is kept (compact, regenerable from the seed + tolerance)."""
+    return config.DATA_DIR / "measure_masks" / f"{int(mid)}.npz"
+
+
+def _drop_mask(mid):
+    try:
+        mask_path(mid).unlink()
+    except OSError:
+        pass
+
+
 def delete(mid):
     db.execute("DELETE FROM measurements WHERE id=?", (mid,))
+    _drop_mask(mid)
+
+
+def children(mid):
+    """Ids of the measurements re-measured from this one ("same spot on another date")."""
+    return [r["id"] for r in db.rows(
+        "SELECT id FROM measurements WHERE source_measurement_id=? ORDER BY id", (mid,))]
 
 
 def delete_for_study(study_uid):
-    """Delete every measurement of the study; returns how many went."""
+    """Delete every measurement of the study (and grown masks); returns how many went."""
+    ids = [r["id"] for r in db.rows("SELECT id FROM measurements WHERE study_uid=?",
+                                    (study_uid,))]
     with db.conn() as c:
-        return c.execute("DELETE FROM measurements WHERE study_uid=?", (study_uid,)).rowcount
+        n = c.execute("DELETE FROM measurements WHERE study_uid=?", (study_uid,)).rowcount
+    for mid in ids:
+        _drop_mask(mid)
+    return n

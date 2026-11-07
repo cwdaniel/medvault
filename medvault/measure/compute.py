@@ -9,6 +9,7 @@ import math
 import numpy as np
 
 KINDS = {"ruler": (2, 2), "diameters": (4, 4), "angle": (3, 3), "area": (3, None)}
+VOLUME_KINDS = ("volume_outlines", "volume_grow")  # measure.volume; values {"volume_ml", ...}
 PERP_TOL_DEG = 10.0
 MR_UNITS = "relative brightness (no units on MRI)"
 
@@ -91,6 +92,8 @@ def _measure(kind, p, s, u, note):
         return {"values": {f"length_{u}": _r(np.linalg.norm(v))},
                 "precision": {u: _r(_err(v, s))}, "note": note}
     if kind == "diameters":
+        # p is in mm (frame coordinates scaled by the voxel / pixel size), so right angles are
+        # judged in real space even on anisotropic pixels; px only when the image has no scale
         va, vb = p[1] - p[0], p[3] - p[2]
         na, nb = np.linalg.norm(va), np.linalg.norm(vb)
         if na > 1e-9 and nb > 1e-9 and abs(float(np.dot(va, vb))) / (na * nb) >                 math.sin(math.radians(PERP_TOL_DEG)):
@@ -132,15 +135,20 @@ def format_precision(precision) -> str:
     if ip is not None and bs is not None and abs(ip - bs) > 1e-9:
         return f"± {_num(ip)} mm in-plane, ± {_num(bs)} mm between slices"
     for k, unit in (("mm", " mm"), ("px", " px"), ("deg", "°"), ("mm2", " mm²"),
-                    ("px2", " px²")):
+                    ("px2", " px²"), ("ml", " mL")):
         if pr.get(k) is not None:
             return f"± {_num(pr[k])}{unit}"
     return ""
 
 
 def format_values(kind, values) -> str:
-    """Label text for a measurement: '30 mm', '12 × 8 mm', '90°', '100 mm²'."""
+    """Label text for a measurement: '30 mm', '12 × 8 mm', '90°', '100 mm²', '1.4 mL'."""
     v = values or {}
+    if kind in VOLUME_KINDS:
+        ml = v.get("volume_ml")
+        if ml is None:
+            return ""
+        return f"{ml:.2f} mL" if ml < 1 else f"{_num(ml)} mL"
     if kind == "angle":
         return f"{_num(v['angle_deg'])}°"
     for u in ("mm", "px"):

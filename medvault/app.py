@@ -11,6 +11,7 @@ from . import analysis, config, db, imaging, jobs, ollama_client, synthseg, volu
 from .compare import api as compare_api, store as compare_store
 from .measure import api as measure_api, store as measure_store
 from .tags import api as tags_api, store as tags_store
+from .views import api as views_api, store as views_store
 
 log = logging.getLogger("medvault.app")
 STATIC = Path(__file__).parent / "static"
@@ -151,6 +152,8 @@ def delete_study(uid: str):
         compare_store.delete_set(sid)
     tags_store.delete_tags_for_study(uid)
     measure_store.delete_for_study(uid)
+    views_store.delete_views_for_study(uid)
+    views_store.delete_captures_for_study(uid)
     for se in db.rows("SELECT * FROM series WHERE study_uid=?", (uid,)):
         shutil.rmtree(se["path"], ignore_errors=True)
         shutil.rmtree(config.RESULTS_DIR / Path(se["path"]).name, ignore_errors=True)
@@ -321,6 +324,7 @@ app.include_router(compare_api.router)  # before the static mount, which catches
 app.include_router(volume3d_api.router)
 app.include_router(tags_api.router)
 app.include_router(measure_api.router)
+app.include_router(views_api.router)
 
 # Static files of the built dashboard (JS/CSS under /_next, favicon...). Mounted last so the
 # API routes above always win.

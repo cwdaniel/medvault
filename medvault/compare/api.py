@@ -6,7 +6,9 @@ from fastapi import APIRouter, Body
 from fastapi.responses import JSONResponse, Response
 
 from .. import db, imaging, jobs, ollama_client
+from ..measure import api as measure_api, store as measure_store
 from ..tags import store as tag_store
+from ..views import api as views_api, store as views_store
 from . import ai, pairing, render, report_pdf, store
 
 log = logging.getLogger(__name__)
@@ -258,10 +260,41 @@ def create_report(body: dict = Body(...)):
     return {"id": store.create_report(title.strip())}
 
 
+def _live(item):
+    """Measurement / view / capture items carry the current row (live-linked like tags), or the
+    deleted text when it is gone."""
+    kind = item.get("kind")
+    if kind == "measurement":
+        m = measure_store.get(item["measurement_id"]) if item.get("measurement_id") else None
+        item["measurement"] = measure_api._out(m) if m else None
+        if m:
+            item["chain"] = measure_api.chain_entries(m["id"])
+            item["chain_text"] = measure_api.chain_text(item["chain"])
+        else:
+            item["deleted_text"] = report_pdf.MEASUREMENT_DELETED
+    elif kind == "view":
+        v = views_store.get_view(item["view_id"]) if item.get("view_id") else None
+        item["view"] = v
+        if not v:
+            item["deleted_text"] = report_pdf.VIEW_DELETED
+    if kind in ("measurement", "view", "capture"):
+        c = views_store.get_capture(item["capture_id"]) if item.get("capture_id") else None
+        item["capture"] = views_api._capture_out(c) if c else None
+        if item.get("capture_id") and not c:
+            if kind == "capture":
+                item["deleted_text"] = report_pdf.PICTURE_DELETED
+            else:
+                item["capture_deleted_text"] = report_pdf.PICTURE_DELETED
+    return item
+
+
 @router.get("/reports/{rid}")
 def get_report(rid: int):
     r, bad = _report_or_404(rid)
-    return bad or JSONResponse(r, headers=_NO_STORE)
+    if bad:
+        return bad
+    r["items"] = [_live(i) for i in r["items"]]
+    return JSONResponse(r, headers=_NO_STORE)
 
 
 @router.put("/reports/{rid}")
@@ -287,6 +320,25 @@ def delete_report(rid: int):
     return {"ok": True}
 
 
+# Report item kinds that link to a row: (id field, lookup, "not found" text).
+LINKS = {
+    "tag": ("tag_id", lambda i: tag_store.get_tag(i), "tag not found"),
+    "measurement": ("measurement_id", lambda i: measure_store.get(i), "measurement not found"),
+    "view": ("view_id", lambda i: views_store.get_view(i), "view not found"),
+    "capture": ("capture_id", lambda i: views_store.get_capture(i), "picture not found"),
+}
+ITEM_KINDS = ("compare", *LINKS)
+# the id fields each kind may carry (measurement and view items: an optional picture)
+ALLOWED_IDS = {"compare": (), "tag": ("tag_id",), "measurement": ("measurement_id", "capture_id"),
+               "view": ("view_id", "capture_id"), "capture": ("capture_id",)}
+ID_OWNERS = {"tag_id": "tag", "measurement_id": "measurement", "view_id": "view",
+             "capture_id": "measurement, view and capture"}
+
+
+class _NotFound(Exception):
+    """A linked row being set does not exist (404); str(e) says which."""
+
+
 def _item_fields(body):
     f = {k: v for k, v in body.items() if k not in ("id", "report_id", "position")}
     bad = set(f) - store.ITEM_FIELDS
@@ -297,12 +349,26 @@ def _item_fields(body):
         raise ValueError("earlier_series_uids must be a list of series uids")
     if f.get("mode") not in (None, "side", "overlay", "diff"):
         raise ValueError("mode must be side, overlay or diff")
-    if f.get("kind") not in (None, "compare", "tag"):
-        raise ValueError("kind must be compare or tag")
-    t = f.get("tag_id")
-    if "tag_id" in f and (isinstance(t, bool) or not isinstance(t, int)):
-        raise ValueError("tag_id must be a tag id")
+    if f.get("kind") not in (None, *ITEM_KINDS):
+        raise ValueError(f"kind must be one of {', '.join(ITEM_KINDS)}")
+    for key in ID_OWNERS:
+        v = f.get(key)
+        if v is not None and (isinstance(v, bool) or not isinstance(v, int)):
+            raise ValueError(f"{key} must be a {key[:-3]} id")
     return f
+
+
+def _check_links(kind, merged, changed):
+    """The item's id fields fit its kind (ValueError), and every id being set exists
+    (_NotFound)."""
+    for key, owner in ID_OWNERS.items():
+        if merged.get(key) is not None and key not in ALLOWED_IDS[kind]:
+            raise ValueError(f"{key} is only for {owner} items")
+    if kind in LINKS and merged.get(LINKS[kind][0]) is None:
+        raise ValueError(f"{LINKS[kind][0]} is required for a {kind} item")
+    for key, get, missing in LINKS.values():
+        if changed.get(key) is not None and not get(changed[key]):
+            raise _NotFound(missing)
 
 
 @router.post("/reports/{rid}/items")
@@ -312,21 +378,20 @@ def add_item(rid: int, body: dict = Body(...)):
         return bad
     try:
         f = _item_fields(body)
-        if f.get("kind") == "tag":
-            if "tag_id" not in f:
-                raise ValueError("tag_id is required for a tag item")
-            if not tag_store.get_tag(f["tag_id"]):
-                return _err("tag not found", 404)
-            for i in r["items"]:  # a tag is listed once per report
-                if i.get("kind") == "tag" and i.get("tag_id") == f["tag_id"]:
+        kind = f.get("kind") or "compare"
+        _check_links(kind, f, f)
+        if kind in LINKS:
+            key = LINKS[kind][0]
+            for i in r["items"]:  # a tag / measurement / view / picture is listed once
+                if i.get("kind") == kind and i.get(key) == f[key]:
                     return {"id": i["id"], "already": True}
-            return {"id": store.add_item(rid, kind="tag", tag_id=f["tag_id"],
-                                         **{k: f[k] for k in ("note", "position") if k in f})}
-        if f.get("tag_id") is not None:
-            raise ValueError("tag_id is only for tag items")
+            keep = ("note", "position", *ALLOWED_IDS[kind])
+            return {"id": store.add_item(rid, kind=kind, **{k: f[k] for k in keep if k in f})}
         if "set_id" not in f or "earlier_series_uids" not in f:
             raise ValueError("set_id and earlier_series_uids are required")
         return {"id": store.add_item(rid, **f)}
+    except _NotFound as e:
+        return _err(str(e), 404)
     except ValueError as e:
         return _err(str(e))
 
@@ -359,19 +424,12 @@ def update_item(rid: int, iid: int, body: dict = Body(...)):
         return _err("report item not found", 404)
     try:
         f = _item_fields(body)
-        row = db.one("SELECT kind FROM report_items WHERE id=?", (iid,))
-        kind = f.get("kind") or (row or {}).get("kind") or "compare"
-        if kind == "tag":
-            if "tag_id" in f and not tag_store.get_tag(f["tag_id"]):
-                return _err("tag not found", 404)
-            if f.get("tag_id") is None and "tag_id" in f:
-                raise ValueError("tag_id is required for a tag item")
-            if f.get("kind") == "tag" and "tag_id" not in f and not (
-                    db.one("SELECT tag_id FROM report_items WHERE id=?", (iid,)) or {}).get("tag_id"):
-                raise ValueError("tag_id is required for a tag item")
-        elif f.get("tag_id") is not None:
-            raise ValueError("tag_id is only for tag items")
+        row = db.one("SELECT * FROM report_items WHERE id=?", (iid,)) or {}
+        merged = {**row, **f}
+        _check_links(merged.get("kind") or "compare", merged, f)
         store.update_item(iid, **f)
+    except _NotFound as e:
+        return _err(str(e), 404)
     except ValueError as e:
         return _err(str(e))
     return {"ok": True}

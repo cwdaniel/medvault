@@ -21,7 +21,9 @@ from reportlab.platypus import (BaseDocTemplate, Frame, Image, KeepTogether, Pag
                                 Paragraph, Spacer, Table, TableStyle)
 
 from .. import db
+from ..measure import api as measure_api, render as measure_render, store as measure_store
 from ..tags import mapping as tag_mapping, render as tag_render, store as tag_store
+from ..views import store as views_store
 from . import render, store
 
 log = logging.getLogger(__name__)
@@ -115,10 +117,32 @@ def _scanner_for(s, uid, is_ref):
     return ""
 
 
+def _linked_series(it):
+    """Series a measurement / view / capture block shows (its own and its chain's)."""
+    kind, out = it.get("kind"), []
+    if kind == "measurement":
+        m = measure_store.get(it["measurement_id"]) if it.get("measurement_id") else None
+        if m:
+            out += [e["series_uid"] for e in measure_api.chain_entries(m["id"])]
+    elif kind == "view":
+        v = views_store.get_view(it["view_id"]) if it.get("view_id") else None
+        out += [v["series_uid"]] if v else []
+    c = views_store.get_capture(it["capture_id"]) if it.get("capture_id") else None
+    out += [c["series_uid"]] if c else []
+    return list(dict.fromkeys(out))
+
+
 def _studies(items, tagctx=None):
     """Distinct studies of every reference/earlier series in the report, oldest first."""
     seen = {}
     for it in items:
+        if it.get("kind") in ("measurement", "view", "capture"):
+            for uid in _linked_series(it):
+                st = _series_study(uid)
+                if st:
+                    e = seen.setdefault(st["study_uid"], {"study": st, "scanner": ""})
+                    e["scanner"] = e["scanner"] or tag_render.scanner(uid)
+            continue
         if it.get("kind") == "tag":
             tag = tag_store.get_tag(it["tag_id"]) if it.get("tag_id") is not None else None
             for uid in _tag_series(tag, tagctx):
@@ -327,9 +351,133 @@ def _tag_flowables(item, tagctx=None):
     return [KeepTogether(out)] + _text_parts(item, with_ai=False)
 
 
+MEASUREMENT_DELETED = "This measurement was deleted."
+VIEW_DELETED = "This view was deleted."
+PICTURE_DELETED = "This picture was deleted."
+APPROX = "(approx.)"
+KIND_NAME = {"ruler": "Distance", "diameters": "Two diameters", "angle": "Angle", "area": "Area",
+             "volume_outlines": "Volume (outlines)", "volume_grow": "Volume (grown region)"}
+
+
+def _arrow_p(text, style=BODY):
+    """Paragraph from untrusted text whose arrows print (the base fonts have no arrow glyph,
+    so it is set in Symbol)."""
+    return Paragraph(escape(str(text or "")).replace("\u2192", '<font face="Symbol">\u2192</font>'),
+                     style)
+
+
+def _capture_png(cid):
+    """(png bytes, capture row) of a capture whose file is still there, else (None, None)."""
+    c = views_store.get_capture(cid) if cid else None
+    if not c:
+        return None, None
+    try:
+        return views_store.capture_file(c["id"]).read_bytes(), c
+    except OSError:
+        return None, None
+
+
+def _picture(png, caption):
+    cw = WIDTH * 0.62
+    t = Table([[[_flow_image(png, cw - 4, MAX_IMG_H + 0.3 * inch), Spacer(1, 2),
+                 _p(caption, CAP)]]], colWidths=[cw], hAlign="LEFT")
+    t.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"),
+                           ("LEFTPADDING", (0, 0), (-1, -1), 2),
+                           ("RIGHTPADDING", (0, 0), (-1, -1), 2)]))
+    return [t, Spacer(1, 4)]
+
+
+def _series_caption(uid, approx=False):
+    return _tag_caption(uid, _series_study(uid)) + (f" {APPROX}" if approx else "")
+
+
+def _measurement_flowables(item):
+    m = measure_store.get(item["measurement_id"]) if item.get("measurement_id") else None
+    if not m:
+        return [KeepTogether([Paragraph("Deleted measurement", H2),
+                              _p(MEASUREMENT_DELETED)])] + _text_parts(item, with_ai=False)
+    m = measure_api._out(m)
+    head = m.get("label") or KIND_NAME.get(m["kind"], "Measurement")
+    out = [Paragraph(escape(head), H2)]
+    line = " ".join(x for x in (m["text"], m["precision_text"],
+                                APPROX if m["approximate"] else "") if x)
+    out.append(_p(line or "No value", KIND))
+    if m.get("note"):
+        out.append(_p(m["note"], SMALL))
+    chain = measure_api.chain_text(measure_api.chain_entries(m["id"]))
+    if chain:
+        out.append(_arrow_p("Over time: " + chain))
+    png, cap = _capture_png(item.get("capture_id"))
+    if item.get("capture_id") and png is None:
+        out.append(_p(PICTURE_DELETED, SMALL))
+    if png is None:
+        try:
+            png = measure_render.measurement_snapshot(m, MAX_PX)
+        except ValueError:  # 3D-only, or its image is gone: numbers only
+            pass
+        except Exception as e:  # unreadable image ...
+            log.warning("measurement %s snapshot unavailable: %s", m["id"], e)
+    if png is not None:
+        uid = cap["series_uid"] if cap else m["series_uid"]
+        out += _picture(png, _series_caption(uid, m["approximate"]))
+    else:
+        out.append(_p(_series_caption(m["series_uid"], m["approximate"]), SMALL))
+    return [KeepTogether(out)] + _text_parts(item, with_ai=False)
+
+
+def _capture_mapped(c):
+    """True when the capture shows a saved view or measurement mapped onto another date."""
+    v = views_store.get_view(c["view_id"]) if c.get("view_id") else None
+    if v and v["series_uid"] != c["series_uid"]:
+        return True
+    m = measure_store.get(c["measurement_id"]) if c.get("measurement_id") else None
+    return bool(m and (m["series_uid"] != c["series_uid"]
+                       or m.get("source_measurement_id") is not None))
+
+
+def _view_flowables(item):
+    v = views_store.get_view(item["view_id"]) if item.get("view_id") else None
+    if not v:
+        return [KeepTogether([Paragraph("Deleted view", H2), _p(VIEW_DELETED)])] + _text_parts(
+            item, with_ai=False)
+    png, c = _capture_png(item.get("capture_id"))
+    approx = bool(c and _capture_mapped(c))
+    out = [Paragraph(escape((v.get("name") or "Saved view") + (f" {APPROX}" if approx else "")),
+                     H2)]
+    if png is not None:
+        out += _picture(png, _series_caption(c["series_uid"], approx))
+    else:
+        if item.get("capture_id"):
+            out.append(_p(PICTURE_DELETED, SMALL))
+        out.append(_p("Saved view on " + _series_caption(v["series_uid"]), SMALL))
+    return [KeepTogether(out)] + _text_parts(item, with_ai=False)
+
+
+def _capture_flowables(item):
+    png, c = _capture_png(item.get("capture_id"))
+    if png is None:
+        return ([KeepTogether([Paragraph("Deleted picture", H2), _p(PICTURE_DELETED)])]
+                + _text_parts(item, with_ai=False))
+    approx = _capture_mapped(c)
+    v = views_store.get_view(c["view_id"]) if c.get("view_id") else None
+    m = measure_store.get(c["measurement_id"]) if c.get("measurement_id") else None
+    name = ((v or {}).get("name") or (m and (m.get("label") or KIND_NAME.get(m["kind"])))
+            or "Picture")
+    out = [Paragraph(escape(name + (f" {APPROX}" if approx else "")), H2)]
+    out += _picture(png, _series_caption(c["series_uid"], approx))
+    return [KeepTogether(out)] + _text_parts(item, with_ai=False)
+
+
 def _item_flowables(item, tagctx=None):
-    if item.get("kind") == "tag":
+    kind = item.get("kind")
+    if kind == "tag":
         return _tag_flowables(item, tagctx)
+    if kind == "measurement":
+        return _measurement_flowables(item)
+    if kind == "view":
+        return _view_flowables(item)
+    if kind == "capture":
+        return _capture_flowables(item)
     set_id = item.get("set_id")
     s = store.get_set(set_id) if set_id is not None else None
     head = [Paragraph(escape(_heading(item, s)), H2)]
@@ -437,7 +585,7 @@ def _render_item(item, s):
 # ---- cover -------------------------------------------------------------------------------------
 
 def _cover(report, studies):
-    compare_items = any(i.get("kind") != "tag" for i in report["items"])
+    compare_items = any(i.get("kind") in (None, "compare") for i in report["items"])
     scanners = {e["scanner"] for e in studies if e["scanner"]}
     profile = db.get_profile()
     newest = studies[-1]["study"] if studies else {}
