@@ -182,6 +182,34 @@
 .tags g.chip:focus-visible rect { stroke-width:3 }
 .tags g.chip:focus { outline:none }
 
+/* measurements (measure-layer.tsx), drawn above the tags; colour from the measurement */
+.measures { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; overflow:visible }
+.measures.drawing { pointer-events:auto; cursor:crosshair; touch-action:none }
+.measures .halo, .measures .line, .measures .guide { fill:none; vector-effect:non-scaling-stroke; stroke-linejoin:round; stroke-linecap:round }
+.measures .halo { stroke:#000; stroke-opacity:.65; stroke-width:4 }
+.measures .line { stroke:currentColor; stroke-width:2 }
+.measures .line.dashed { stroke-dasharray:7 4 }
+.measures .line.dotted { stroke-dasharray:2 4 }
+.measures polygon.line { fill:color-mix(in oklch, currentColor 10%, transparent) }
+.measures .guide { stroke:currentColor; stroke-width:1.25; stroke-dasharray:3 4; opacity:.8 }
+.measures .end, .measures .cut, .measures .handle { fill:currentColor; stroke:#000; stroke-width:1.25; vector-effect:non-scaling-stroke }
+.measures .handle { fill:#fff }
+.measures .ring { fill:none; stroke:currentColor; stroke-width:2.5; vector-effect:non-scaling-stroke }
+.measures text { fill:currentColor; paint-order:stroke; stroke:#000; stroke-linejoin:round }
+.measures g.measure { pointer-events:none; cursor:pointer }
+.measures g.measure .halo, .measures g.measure .line { pointer-events:visibleStroke }
+.measures g.measure text, .measures g.measure .end, .measures g.measure .ring { pointer-events:visiblePainted }
+.measures.drawing g.measure, .measures.drawing g.measure * { pointer-events:none }
+.measures g.measure.approx { opacity:.8 }
+.measures g.measure.hot .line { stroke-width:3.5 }
+.measures g.draft { color:var(--info); pointer-events:none }
+.measures g.chip { pointer-events:visiblePainted; cursor:pointer }
+.measures g.chip rect { fill:#000; fill-opacity:.75; stroke:currentColor; stroke-width:1.5; vector-effect:non-scaling-stroke }
+.measures g.chip circle { fill:currentColor }
+.measures g.chip text { fill:#fff; font-weight:600; stroke:none }
+.measures g.chip:hover rect, .measures g.chip:focus-visible rect { fill-opacity:.95 }
+.measures g.chip:focus { outline:none }
+
 @media print {
   .no-print { display:none !important }
 }

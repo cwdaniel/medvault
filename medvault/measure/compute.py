@@ -129,13 +129,16 @@ def _num(v):
 
 def format_precision(precision) -> str:
     """'± 0.5 mm in-plane, ± 2.5 mm between slices' when the two differ, else a
-    single '± x mm' (or px, °, mm²); '' when unknown."""
+    single '± x mm' (or px); an angle, area or volume states its own figure ('± 1.2°',
+    '± 30 mm²', '± 0.1 mL'), not the voxel size; '' when unknown."""
     pr = precision or {}
+    for k, unit in (("deg", "°"), ("mm2", " mm²"), ("px2", " px²"), ("ml", " mL")):
+        if pr.get(k) is not None:
+            return f"± {_num(pr[k])}{unit}"
     ip, bs = pr.get("in_plane_mm"), pr.get("between_slices_mm")
     if ip is not None and bs is not None and abs(ip - bs) > 1e-9:
         return f"± {_num(ip)} mm in-plane, ± {_num(bs)} mm between slices"
-    for k, unit in (("mm", " mm"), ("px", " px"), ("deg", "°"), ("mm2", " mm²"),
-                    ("px2", " px²"), ("ml", " mL")):
+    for k, unit in (("mm", " mm"), ("px", " px")):
         if pr.get(k) is not None:
             return f"± {_num(pr[k])}{unit}"
     return ""
@@ -174,3 +177,17 @@ def brightness(pixels, mask, modality) -> dict:
     units = "HU" if mod == "CT" else MR_UNITS if mod == "MR" else "pixel value"
     return {"mean": float(vals.mean()), "sd": float(vals.std()), "min": float(vals.min()),
             "max": float(vals.max()), "units": units}
+
+
+def format_brightness(values) -> str:
+    """'mean 40 HU, SD 5 HU, range 20 to 60 HU' (CT); MR and other images give the plain numbers
+    followed by their units text. '' when the measurement has no brightness."""
+    b = (values or {}).get("brightness")
+    if not b:
+        return ""
+    u = b.get("units") or ""
+    if u == "HU":
+        return (f"mean {_num(b['mean'])} HU, SD {_num(b['sd'])} HU, "
+                f"range {_num(b['min'])} to {_num(b['max'])} HU")
+    return (f"mean {_num(b['mean'])}, SD {_num(b['sd'])}, range {_num(b['min'])} to "
+            f"{_num(b['max'])} — {u}")

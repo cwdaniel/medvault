@@ -1,0 +1,103 @@
+// Types and helpers for the measurements API (medvault/measure/api.py, under /api).
+// Pixel convention as for tags (tags-api.ts): x = column, y = row of the image's DICOM pixel
+// grid, pixel centres at integers. Errors come back as ApiError (lib/api.ts).
+
+import { api, post, seriesUrl } from "@/lib/api"
+import type { Pt, TagDisplay } from "@/lib/tags-api"
+
+export type MeasureKind = "ruler" | "diameters" | "angle" | "area" | "volume_outlines" | "volume_grow"
+/** what the 2D viewer's Measure menu draws (brightness = an area that also measures brightness;
+ * volume = outlines on two or more slices) */
+export type MeasureTool = "ruler" | "diameters" | "angle" | "area" | "brightness" | "volume"
+
+export type Brightness = { mean: number; sd: number; min: number; max: number; units: string; pixels: number }
+
+export type Measurement = {
+  id: number
+  study_uid: string
+  series_uid: string
+  kind: MeasureKind
+  label: string | null
+  color: string | null
+  /** LPS mm (volume_outlines: one outline per slice); null on images without 3D position */
+  points_lps: number[][] | number[][][] | null
+  plane_normal: number[] | null
+  sop_instance_uid: string | null
+  frame: number | null
+  /** images without 3D position (X-ray, fluoro): the points in pixels */
+  pixel_points: Pt[] | null
+  values: Record<string, number> & { brightness?: Brightness }
+  precision: { mm?: number; in_plane_mm?: number; between_slices_mm?: number; [k: string]: number | undefined }
+  /** "12 × 8 mm", "1.4 mL" */
+  text: string
+  /** "± 0.5 mm in-plane, ± 2.5 mm between slices" */
+  precision_text: string
+  /** "mean 40 HU, SD 5 HU, range 20 to 60 HU" ("" when not a brightness measurement) */
+  brightness_text: string
+  /** the X-ray scale note ("measured at the detector — …", "no scale on this image" …) */
+  note: string | null
+  /** mapped from another date ("Measure the same spot"): shown "(approx.)" */
+  approximate: boolean
+  source_measurement_id: number | null
+  position: number
+  created_at: number
+  updated_at: number
+}
+
+export type MeasureDisplay = TagDisplay
+export type ImageMeasurement = { measurement: Measurement; display: MeasureDisplay; mapped: boolean }
+export type ChainEntry = { id: number; date: string; series_uid: string; values: Measurement["values"]; text: string; approximate: boolean }
+export type Target = { series_uid: string; study_uid: string; date: string; description: string | null; measurement_id: number | null }
+
+export type NewMeasurement = {
+  series_uid: string
+  kind: MeasureKind
+  image_index?: number
+  pixel_points?: Pt[]
+  /** volume_outlines drawn in 2D: one outline per slice */
+  outlines?: { image_index: number; pixel_points: Pt[] }[]
+  brightness?: boolean
+  label?: string
+  color?: string
+}
+
+export const KIND_NAME: Record<MeasureKind, string> = {
+  ruler: "Ruler", diameters: "Diameters", angle: "Angle", area: "Area", volume_outlines: "Volume", volume_grow: "Volume (grown)",
+}
+export const TOOL_NAME: Record<MeasureTool, string> = {
+  ruler: "Ruler", diameters: "Diameters", angle: "Angle", area: "Area", brightness: "Brightness", volume: "Volume (outlines)",
+}
+export const MAX_LABEL = 120
+
+export const measureName = (m: Pick<Measurement, "kind" | "label" | "values">) =>
+  m.label || (m.kind === "area" && m.values?.brightness ? "Brightness" : KIND_NAME[m.kind])
+
+/** the server's default palette (medvault/measure/api.py PALETTE, the same as tags') */
+export const measureColor = (m: Pick<Measurement, "color" | "id">) =>
+  m.color || ["#ef4444", "#f59e0b", "#22c55e", "#06b6d4", "#3b82f6", "#a855f7", "#ec4899"][m.id % 7]
+
+/** "12 × 8 mm ± 1 mm (approx.)" */
+export const valueLine = (m: Pick<Measurement, "text" | "precision_text" | "approximate">) =>
+  [m.text, m.precision_text, m.approximate ? "(approx.)" : ""].filter(Boolean).join(" ")
+
+const url = (id: number) => `/api/measurements/${id}`
+
+export const listMeasurements = (studyUid?: string) =>
+  api<Measurement[]>(`/api/measurements${studyUid ? `?study_uid=${encodeURIComponent(studyUid)}` : ""}`)
+export const getMeasurement = (id: number) => api<Measurement>(url(id))
+export const createMeasurement = (m: NewMeasurement) => post<Measurement>("/api/measurements", m)
+export const updateMeasurement = (id: number, f: { label?: string | null; color?: string }) => post<Measurement>(url(id), f, "PUT")
+export const deleteMeasurement = (id: number) => api(url(id), { method: "DELETE" })
+/** re-measure on another date's scan: the points mapped through the comparison (approximate) */
+export const sameSpot = (id: number, targetSeriesUid: string) =>
+  post<Measurement & { quality_state: string; set_id: number }>(`${url(id)}/same-spot`, { target_series_uid: targetSeriesUid })
+/** every linked measurement across dates, oldest first */
+export const chain = (id: number) => api<ChainEntry[]>(`${url(id)}/chain`)
+/** "2024-02-06: 12 × 8 mm → 2026-01-30: 14 × 9 mm" ("" for fewer than two) */
+export const chainText = (c: ChainEntry[]) => (c.length < 2 ? "" : c.map((e) => `${e.date || "date unknown"}: ${e.text}`).join(" → "))
+export const measureTargets = (id: number) => api<Target[]>(`${url(id)}/targets`)
+export const locateMeasurement = (id: number) => api<{ image_index: number }>(`${url(id)}/locate`)
+export const imageMeasurements = (uid: string, i: number) => api<ImageMeasurement[]>(`${seriesUrl(uid)}/image/${i}/measurements`)
+/** the measurement drawn on its image; `v` busts the cache after edits */
+export const measureSnapshotUrl = (m: Pick<Measurement, "id" | "updated_at">, size = 512) =>
+  `${url(m.id)}/snapshot.png?size=${size}&v=${Math.round(m.updated_at * 1000)}`

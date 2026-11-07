@@ -2,20 +2,36 @@
 
 // The image viewer: window presets, AI highlight boxes, organ overlay, scrolling through
 // slices/frames, right-drag brightness/contrast, click-to-name a structure, scan tags (Tag tool:
-// click = point, drag = outline; see tag-layer.tsx).
+// click = point, drag = outline; see tag-layer.tsx), measuring (Measure menu: ruler, diameters, angle,
+// area, brightness, volume from outlines; see measure-layer.tsx).
 
 import * as React from "react"
 import dynamic from "next/dynamic"
-import { BoxIcon, ImageIcon, ChevronLeftIcon, ChevronRightIcon, EyeOffIcon, EyeIcon, PauseIcon, PlayIcon, SquareDashedIcon, LayersIcon, TagIcon } from "lucide-react"
+import { BoxIcon, ImageIcon, ChevronLeftIcon, ChevronRightIcon, EyeOffIcon, EyeIcon, PauseIcon, PlayIcon, SquareDashedIcon, LayersIcon, TagIcon, RulerIcon, ChevronDownIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Separator } from "@/components/ui/separator"
 import { Slider } from "@/components/ui/slider"
+import {
+  DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu"
 import { api, post, seriesUrl, type Highlight } from "@/lib/api"
 import { parseNote, type Box } from "@/lib/notes"
 import { cn } from "@/lib/utils"
 import { locateTag, type Draft, type Tag } from "@/lib/tags-api"
 import { hasOverlay, segResult, useMV, visionNotes } from "./store"
 import { TagLayer } from "./tag-layer"
+import { MeasureLayer } from "./measure-layer"
+import { TOOL_NAME, type Measurement, type MeasureTool } from "@/lib/measure-api"
+
+const TOOLS: MeasureTool[] = ["ruler", "diameters", "angle", "area", "brightness", "volume"]
+const TOOL_HINT: Record<MeasureTool, string> = {
+  ruler: "Ruler: drag from end to end",
+  diameters: "Diameters: drag the long axis, then drag (or click) across it",
+  angle: "Angle: click an arm, the corner, the other arm",
+  area: "Area: drag around it, or click the corners and press Enter",
+  brightness: "Brightness: drag around it, or click the corners and press Enter",
+  volume: "Volume: outline it on 2+ slices (scroll between), then Finish volume",
+}
 
 const CT_PRESETS = ["soft", "liver", "bone", "lung", "brain", "auto"]
 const label = (p: string) => (p === "auto" ? "Auto" : p[0].toUpperCase() + p.slice(1))
@@ -45,12 +61,16 @@ export function Viewer() {
   // Tag tool (T): left click / drag on the image makes a tag; the draft (drawn, not saved yet)
   // gets its card in the side panel's Tags tab
   const { tagTool: tool, setTagTool: setTool, tagDraft: draft, setTagDraft: setDraft, want3d, setWant3d, setTab } = mv
+  // the measuring tools (Measure menu; M = the last one used): left click / drag measures
+  const { measureTool: mtool, setMeasureTool: setMtool, measureFocus, setMeasureFocus, measureTick, bumpMeasures, openMeasurement } = mv
+  const [lastTool, setLastTool] = React.useState<MeasureTool>("ruler")
   const stageRef = React.useRef<HTMLDivElement>(null)
   const imgRef = React.useRef<HTMLImageElement>(null)
   const [nat, setNat] = React.useState<{ w: number; h: number } | null>(null)
   const [segFor, setSegFor] = React.useState<{ key: string; items: Highlight[] }>({ key: "", items: [] })
   const [tip, setTip] = React.useState<{ x: number; y: number; text: string } | null>(null)
   const [playing, setPlaying] = React.useState(false)
+  const pickTool = React.useCallback((t: MeasureTool | null) => { setMtool(t); if (t) setLastTool(t); setPlaying(false) }, [setMtool])
   // the viewer is keyed by series, so switching series unmounts View3D (disposing NiiVue)
   const [from3dHash] = React.useState(() => hash3d(series?.series_uid))
   const [show3d, setShow3d] = React.useState(from3dHash !== null)
@@ -158,15 +178,18 @@ export function Viewer() {
       else if (e.key === "o" && ov) setOverlay(!overlay)
       else if (e.key === "h") setMarks(!marks)
       else if (e.key === "t" && !e.ctrlKey && !e.metaKey && !e.altKey) { setTool(!tool); setPlaying(false) }
+      else if (e.key === "m" && !e.ctrlKey && !e.metaKey && !e.altKey) pickTool(mtool ? null : lastTool)
       else if (e.key === "Escape") {
         if (draft) setDraft(null)
         else if (tagFocus != null) setTagFocus(null)
         else if (tool) setTool(false)
+        else if (measureFocus != null) setMeasureFocus(null)
+        else if (mtool) pickTool(null)
       }
     }
     window.addEventListener("keydown", h)
     return () => window.removeEventListener("keydown", h)
-  }, [uid, setIdx, nextFlag, ov, overlay, setOverlay, marks, setMarks, in3d, draft, setDraft, tagFocus, setTagFocus, tool, setTool])
+  }, [uid, setIdx, nextFlag, ov, overlay, setOverlay, marks, setMarks, in3d, draft, setDraft, tagFocus, setTagFocus, tool, setTool, mtool, lastTool, pickTool, measureFocus, setMeasureFocus])
 
   // ---- right-drag = brightness / contrast -------------------------------------------------
   const drag = React.useRef<{ x: number; y: number; wc: number; ww: number } | null>(null)
@@ -196,7 +219,7 @@ export function Viewer() {
   // ---- click = name the structure under the cursor (organ map) ----------------------------
   const tipTimer = React.useRef<ReturnType<typeof setTimeout>>(undefined)
   const onClick = async (e: React.MouseEvent) => {
-    if (tool) return // the Tag tool owns left clicks
+    if (tool || mtool) return // the Tag tool / a measuring tool owns left clicks
     const img = imgRef.current, stage = stageRef.current
     if (!ov || !img?.naturalWidth || !stage || !uid) { setTip(null); return }
     // account for object-fit: contain letterboxing
@@ -218,6 +241,11 @@ export function Viewer() {
     if (!uid) return
     locateTag(t.id, uid).then((l) => { setIdx(l.image_index); openCard(t) }).catch(() => {})
   }
+
+  // ---- measurements --------------------------------------------------------------------------
+  const onMeasured = (m: Measurement) => { bumpMeasures(); setMeasureFocus(m.id); setTagFocus(null); setDraft(null); setTab("measure") }
+  const openMeasure = (m: Measurement) => { setMeasureFocus(m.id); setTab("measure") }
+  const jumpToMeasure = (m: Measurement) => { openMeasurement(m).catch(() => {}) }
 
   if (!series) return <div className="flex h-full items-center justify-center text-sm text-muted-foreground">Pick a series above.</div>
 
@@ -257,6 +285,28 @@ export function Viewer() {
           title="Tag a spot: click for a point, press and drag to outline it (T)">
           <TagIcon /> Tag
         </Button>
+        <DropdownMenu>
+          <DropdownMenuTrigger render={
+            <Button size="xs" variant={mtool ? "secondary" : "ghost"} aria-pressed={!!mtool}
+              title="Measure on the image: ruler, diameters, angle, area, brightness, volume (M)" />
+          }>
+            <RulerIcon /> {mtool ? TOOL_NAME[mtool] : "Measure"} <ChevronDownIcon />
+          </DropdownMenuTrigger>
+          {/* focus is not handed back to the button: the arrow keys must keep stepping through the images */}
+          <DropdownMenuContent className="w-56" finalFocus={false}>
+            <DropdownMenuGroup>
+              <DropdownMenuLabel>Measure</DropdownMenuLabel>
+              <DropdownMenuRadioGroup value={mtool ?? ""} onValueChange={(v) => pickTool((v as MeasureTool) || null)}>
+                {TOOLS.map((t) => (
+                  <DropdownMenuRadioItem key={t} value={t} closeOnClick disabled={t === "volume" && !series.has_3d}>
+                    {TOOL_NAME[t]}
+                  </DropdownMenuRadioItem>
+                ))}
+              </DropdownMenuRadioGroup>
+            </DropdownMenuGroup>
+            {mtool && <><DropdownMenuSeparator /><DropdownMenuItem onClick={() => pickTool(null)}>Stop measuring (Esc)</DropdownMenuItem></>}
+          </DropdownMenuContent>
+        </DropdownMenu>
         <Button size="xs" variant="ghost" onClick={() => nextFlag(-1)} disabled={!flagIdx.length} title="Previous flagged image"><ChevronLeftIcon /> flag</Button>
         <Button size="xs" variant="ghost" onClick={() => nextFlag(1)} disabled={!flagIdx.length} title="Next flagged image (F)">flag <ChevronRightIcon /></Button>
         <Separator orientation="vertical" className="mx-1 h-4 data-vertical:self-auto" />
@@ -269,7 +319,7 @@ export function Viewer() {
         </Button>
         {!in3d && (
           <span className="ml-auto hidden text-[11px] text-muted-foreground xl:inline">
-            {tool ? "Tag tool: click = point · drag = outline · Esc = cancel" : "Scroll = images · Right-drag = brightness/contrast · Click = name structure"}
+            {tool ? "Tag tool: click = point · drag = outline · Esc = cancel" : mtool ? `${TOOL_HINT[mtool]} · Esc = cancel` : "Scroll = images · Right-drag = brightness/contrast · Click = name structure"}
           </span>
         )}
       </div>
@@ -310,6 +360,8 @@ export function Viewer() {
             )}
             <TagLayer uid={series.series_uid} idx={idx} imgRef={imgRef} nat={nat} tool={tool} draft={draft}
               focus={tagFocus} tick={tagTick} onDraw={onDraw} onOpen={openCard} onJump={jumpTo} onDrawing={onDrawing} />
+            <MeasureLayer uid={series.series_uid} idx={idx} imgRef={imgRef} nat={nat} tool={mtool} focus={measureFocus}
+              tick={measureTick} onCreated={onMeasured} onOpen={openMeasure} onJump={jumpToMeasure} onDrawing={onDrawing} />
           </>
         )}
         <div className="pointer-events-none absolute top-2 left-3 text-xs leading-relaxed text-white/85 [text-shadow:0_1px_2px_#000]">

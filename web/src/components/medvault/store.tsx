@@ -10,13 +10,14 @@ import {
   type Finding, type Job, type SegResult, type SeriesDetail, type Status, type Study, type StudySummary,
 } from "@/lib/api"
 import { locateTag, type Draft } from "@/lib/tags-api"
+import { locateMeasurement, type MeasureTool } from "@/lib/measure-api"
 
 export type View =
   | { kind: "empty" } | { kind: "study" } | { kind: "chat" }
   | { kind: "compare"; setId?: number } | { kind: "report"; reportId?: number } | { kind: "questions" }
   | { kind: "appointment"; reportId: number }
 export type Dialogs = "profile" | "details" | "import" | null
-export type Tab = "notes" | "organs" | "ask" | "tags" | "info"
+export type Tab = "notes" | "organs" | "ask" | "tags" | "measure" | "info"
 
 type MV = {
   status: Status | null
@@ -70,6 +71,17 @@ type MV = {
   bumpTags: () => void
   /** open the tag's study and series, jump to the image showing it, open its card */
   openTag: (t: { id: number; study_uid: string; series_uid: string }) => Promise<void>
+  /** the 2D viewer's measuring tool (null = off); turning one on turns the Tag tool off and back */
+  measureTool: MeasureTool | null
+  setMeasureTool: (t: MeasureTool | null) => void
+  /** the measurement whose card is open (top of the Measurements tab) */
+  measureFocus: number | null
+  setMeasureFocus: (id: number | null) => void
+  /** bumps whenever a measurement is created, edited or deleted */
+  measureTick: number
+  bumpMeasures: () => void
+  /** open the measurement's study and series, jump to its image, open its card */
+  openMeasurement: (m: { id: number; study_uid: string; series_uid: string }) => Promise<void>
   /** bumps whenever a comparison job changes, so the Compare view can refresh its set */
   compareTick: number
   reloadSeries: () => Promise<void>
@@ -116,10 +128,17 @@ export function MVProvider({ children }: { children: React.ReactNode }) {
   const [tagFocus, setTagFocus] = React.useState<number | null>(null)
   const [tagDraft, setTagDraft] = React.useState<Draft | null>(null)
   const [want3d, setWant3d] = React.useState<string | null>(null)
-  const [tagTool, setTagTool] = React.useState(false)
+  const [tagTool, setTagToolRaw] = React.useState(false)
   const [tagTick, setTagTick] = React.useState(0)
   const [apptReturn, setApptReturn] = React.useState<number | null>(null)
   const bumpTags = React.useCallback(() => setTagTick((t) => t + 1), [])
+  const [measureTool, setMeasureToolRaw] = React.useState<MeasureTool | null>(null)
+  const [measureFocus, setMeasureFocus] = React.useState<number | null>(null)
+  const [measureTick, setMeasureTick] = React.useState(0)
+  const bumpMeasures = React.useCallback(() => setMeasureTick((t) => t + 1), [])
+  // one drawing tool at a time: the Tag tool and the measuring tools both own left clicks
+  const setTagTool = React.useCallback((b: boolean) => { setTagToolRaw(b); if (b) setMeasureToolRaw(null) }, [])
+  const setMeasureTool = React.useCallback((t: MeasureTool | null) => { setMeasureToolRaw(t); if (t) setTagToolRaw(false) }, [])
 
   // refs so polling callbacks see current values without re-subscribing
   const seriesRef = React.useRef(series)
@@ -140,7 +159,7 @@ export function MVProvider({ children }: { children: React.ReactNode }) {
   const openSeries = React.useCallback(async (uid: string, keepIdx = false) => {
     const prev = seriesRef.current?.series_uid === uid ? idxRef.current : null
     const s = await api<SeriesDetail>(seriesUrl(uid))
-    if (seriesRef.current?.series_uid !== uid) { setTagFocus(null); setTagDraft(null); setWant3d(null) } // they belong to the old series
+    if (seriesRef.current?.series_uid !== uid) { setTagFocus(null); setTagDraft(null); setWant3d(null); setMeasureFocus(null) } // they belong to the old series
     seriesRef.current = s // setIdx clamps against it before the next render
     setSeries(s)
     setPresetRaw(s.default_preset); setWl(null)
@@ -187,7 +206,7 @@ export function MVProvider({ children }: { children: React.ReactNode }) {
     // keep the address in step (replaceState: no hashchange), so a reload stays in the walkthrough
     history.replaceState(null, "", `${location.pathname}${location.search}#appointment/${reportId}`)
   }, [])
-  const closeStudy = React.useCallback(() => { dropApptHash(); setApptReturn(null); setStudy(null); setSeries(null); setTagFocus(null); setTagDraft(null); setView({ kind: "empty" }) }, [])
+  const closeStudy = React.useCallback(() => { dropApptHash(); setApptReturn(null); setStudy(null); setSeries(null); setTagFocus(null); setTagDraft(null); setMeasureFocus(null); setView({ kind: "empty" }) }, [])
 
   // each openTag call takes a number; an older call that finishes late stops at its next step
   const openTagSeq = React.useRef(0)
@@ -208,6 +227,26 @@ export function MVProvider({ children }: { children: React.ReactNode }) {
     } catch (e) { if (stale()) return; toast.error((e as Error).message) }
     setTab("tags")
     setTagFocus(t.id)
+  }, [openStudy, openSeries, setIdx])
+
+  // the same steps for a measurement (shares the sequence number: the newest open wins)
+  const openMeasurement = React.useCallback(async (m: { id: number; study_uid: string; series_uid: string }) => {
+    const seq = ++openTagSeq.current
+    const stale = () => seq !== openTagSeq.current
+    if (studyRef.current?.study_uid !== m.study_uid) await openStudy(m.study_uid, false, m.series_uid)
+    else setView({ kind: "study" })
+    if (stale() || studyRef.current?.study_uid !== m.study_uid) return
+    if (seriesRef.current?.series_uid !== m.series_uid) {
+      try { await openSeries(m.series_uid) } catch (e) { if (!stale()) toast.error(`Couldn't open the series: ${(e as Error).message}`); return }
+      if (stale()) return
+    }
+    try {
+      const at = await locateMeasurement(m.id)
+      if (stale()) return
+      setIdx(at.image_index)
+    } catch (e) { if (stale()) return; toast.error((e as Error).message) }
+    setTab("measure")
+    setMeasureFocus(m.id)
   }, [openStudy, openSeries, setIdx])
 
   // ---- polling ----------------------------------------------------------------
@@ -274,6 +313,7 @@ export function MVProvider({ children }: { children: React.ReactNode }) {
     setIdx, setPreset, setWl, setOverlay, setMarks, setFocusFid, setTab, setDialog,
     openStudy, openSeries, openChat, openCompare, openReport, openQuestions, openAppointment, apptReturn, setApptReturn, compareTick, reloadSeries, reloadStudies, closeStudy,
     tagFocus, setTagFocus, tagDraft, setTagDraft, want3d, setWant3d, tagTool, setTagTool, tagTick, bumpTags, openTag,
+    measureTool, setMeasureTool, measureFocus, setMeasureFocus, measureTick, bumpMeasures, openMeasurement,
   }
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>
 }

@@ -11,6 +11,14 @@ Volumes: kind volume_outlines (outlines on two or more parallel slices: outlines
 plane_normal_ras, or outlines [{image_index, pixel_points}]) and volume_grow (one seed point:
 points_ras or image_index + pixel_points, plus tolerance in the scan's brightness units).
 
+Brightness: an area drawn on a 2D image with "brightness": true also stores values.brightness
+{mean, sd, min, max, units, pixels} over the pixels whose centres lie inside the outline (HU on
+CT, "relative brightness (no units on MRI)" on MR); rows carry it as brightness_text.
+
+The 2D viewer also uses GET /measurements/{id}/locate (the image to show it on),
+/measurements/{id}/targets (the other dates it can be re-measured on) and
+/measurements/{id}/snapshot.png (it drawn on its image, for report cards).
+
 "Same spot on another date" (POST /measurements/{id}/same-spot) maps the points through the
 compare transform (tags.mapping) into a new row with source_measurement_id; such rows are
 approximate. GET /measurements/{id}/chain lists every linked row, oldest date first.
@@ -49,6 +57,7 @@ def _out(m):
     m = dict(m)
     m["text"] = compute.format_values(m["kind"], m["values"])
     m["precision_text"] = compute.format_precision(m["precision"])
+    m["brightness_text"] = compute.format_brightness(m["values"])
     m["approximate"] = bool(m.get("approximate"))
     return m
 
@@ -144,7 +153,7 @@ def _from_pixels(uid, kind, body, fields):
             raise _Bad("That spot is outside the image")
     if kind == "area":
         pts = geometry.simplify(pts, MAX_OUTLINE, PX_SIMPLIFY_TOL)
-    fields.update(sop_instance_uid=sop, frame=frame)
+    fields.update(sop_instance_uid=sop, frame=frame, _px=pts)
     if g is not None:
         lps = [geometry.pixel_to_lps(g, *p) for p in pts]
         voxel, axes = _voxel(g)
@@ -155,6 +164,23 @@ def _from_pixels(uid, kind, body, fields):
         scale = spacing.image_scale(_header(uid, i))
         fields.update(pixel_points=pts)
         fields["_calc"] = dict(pixel_points=pts, scale=scale)
+
+
+def _brightness(uid, i, pts, modality):
+    """values.brightness of an outline (pixel points) on image i."""
+    from skimage.draw import polygon
+    arr, _ = imaging.get_image(uid, i)
+    arr = np.asarray(arr)
+    if arr.ndim != 2:
+        raise _Bad("Brightness can only be measured on a greyscale image")
+    rr, cc = polygon([p[1] for p in pts], [p[0] for p in pts], shape=arr.shape)
+    mask = np.zeros(arr.shape, bool)
+    mask[rr, cc] = True
+    if not mask.any():
+        raise _Bad("The outline is too small to measure brightness — draw it a little bigger")
+    b = compute.brightness(arr, mask, modality)
+    return {**{k: round(float(b[k]), 2) for k in ("mean", "sd", "min", "max")},
+            "units": b["units"], "pixels": int(mask.sum())}
 
 
 # ---- volumes ------------------------------------------------------------------------------
@@ -554,7 +580,16 @@ def create_measurement(body: dict = Body(...)):
             _from_pixels(uid, kind, body, fields)
         else:
             raise _Bad("Pick the points on an image first")
+        bright = body.get("brightness", False)
+        if not isinstance(bright, bool):
+            raise _Bad("brightness must be true or false")
+        if bright and (kind != "area" or "_px" not in fields):
+            raise _Bad("Brightness is measured inside an outline drawn on a 2D image")
         res = compute.measure(kind, **fields.pop("_calc"))
+        px = fields.pop("_px", None)
+        if bright:
+            res["values"]["brightness"] = _brightness(uid, _index(body.get("image_index")), px,
+                                                      s["modality"])
         fields.update(values_json=res["values"], precision_json=res["precision"],
                       note=res["note"])
         return _out(store.get(store.create(**fields)))
@@ -620,3 +655,78 @@ def measurement_chain(mid: int):
         _get(mid)
         return chain_entries(mid)
     return _guard(go)
+
+
+# ---- what the 2D viewer needs ------------------------------------------------------------
+
+def _locate(mid):
+    from . import render
+    m = _get(mid)
+    hit = render.pick_image(m)
+    if hit is not None:
+        return {"image_index": hit[0]}
+    flat = _flat_points(m)[0] if m.get("points_lps") is not None else []
+    if flat:
+        geoms = _geoms(m["series_uid"])
+        near = validate._nearest_image(geoms, flat[0]) if any(geoms) else None
+        if near is not None:
+            return {"image_index": near[0]}
+    raise _Bad("This measurement isn't on an image of its series", 404)
+
+
+def _targets(mid):
+    """Scans of other dates this measurement can be re-measured on (linked by a ready
+    comparison with good alignment), oldest first: [{series_uid, study_uid, date, description,
+    measurement_id}] (measurement_id: the linked measurement already there, else None).
+    [] for measurements without 3D positions."""
+    m = _get(mid)
+    if m.get("points_lps") is None:
+        return []
+    sets = mapping.compare_store.list_sets()
+    have = {}
+    for e in chain_entries(mid):
+        have.setdefault(e["series_uid"], e["id"])
+    out = []
+    for uid in mapping.linked_series(m["series_uid"], sets):
+        if not mapping._chain(m["series_uid"], uid, sets):
+            continue
+        s = db.one("SELECT s.series_uid, s.study_uid, s.description, st.study_date FROM series s "
+                   "JOIN studies st USING(study_uid) WHERE s.series_uid=?", (uid,))
+        if not s or s["study_uid"] == m["study_uid"]:
+            continue
+        out.append({"series_uid": uid, "study_uid": s["study_uid"],
+                    "date": fmt_date(s["study_date"]), "description": s["description"],
+                    "measurement_id": have.get(uid), "_d": str(s["study_date"] or "")})
+    out.sort(key=lambda t: t.pop("_d"))
+    return out
+
+
+@router.get("/measurements/{mid}/locate")
+def locate_measurement(mid: int):
+    return _guard(lambda: _locate(mid))
+
+
+@router.get("/measurements/{mid}/targets")
+def measurement_targets(mid: int):
+    return _guard(lambda: _targets(mid))
+
+
+@router.get("/measurements/{mid}/snapshot.png")
+def measurement_snapshot(mid: int, size: str = "1024"):
+    """The measurement drawn on the image it lies on (measure.render); 404 when it lies on no
+    single image (3D-only). Bad query values answer in the API's {"error"} shape."""
+    from . import render
+    try:
+        m = _get(mid)
+        try:
+            size = max(64, min(int(size), 1024))
+        except ValueError:
+            raise _Bad("size must be a whole number of pixels")
+        png = render.measurement_snapshot(m, size)
+    except _Bad as e:
+        return validate._err(str(e), e.status)
+    except (ValueError, OSError) as e:
+        return validate._err(str(e) or "image unavailable", 404)
+    except Exception:  # unreadable DICOM ...
+        return validate._err("image unavailable", 404)
+    return Response(png, media_type="image/png", headers={"Cache-Control": "no-cache"})

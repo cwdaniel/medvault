@@ -1,6 +1,7 @@
 // Types and URL helpers for the scan-comparison API (medvault/compare/api.py, under /api).
 
 import { enc } from "@/lib/api"
+import type { ChainEntry, Measurement } from "@/lib/measure-api"
 
 export type CompareKind = "adc" | "related" | "manual" | string
 export type Plane = "axial" | "coronal" | "sagittal" | "image"
@@ -76,9 +77,21 @@ export type ReportItem = {
   ai_text: string | null
   note: string | null
   position: number
-  /** "tag": a scan tag (tag_id; the compare fields are null); absent / "compare": a comparison slice */
-  kind?: "compare" | "tag"
+  /** "tag": a scan tag (tag_id; the compare fields are null); "measurement": a measurement
+   * (measurement_id, live-linked: the server sends the current row, its chain across dates, or
+   * deleted_text); absent / "compare": a comparison slice */
+  kind?: "compare" | "tag" | "measurement" | "view" | "capture"
   tag_id?: number | null
+  measurement_id?: number | null
+  capture_id?: number | null
+  measurement?: Measurement | null
+  chain?: ChainEntry[]
+  chain_text?: string
+  /** "This measurement was deleted." (the row is gone) */
+  deleted_text?: string
+  capture?: { id: number; url: string; series_uid: string; approximate: boolean } | null
+  /** the item's picture was deleted (the measurement is still there) */
+  capture_deleted_text?: string
 }
 
 export type Report = {
@@ -91,7 +104,7 @@ export type Report = {
   n_items?: number
 }
 
-export type NewReportItem = Omit<ReportItem, "id" | "report_id" | "position" | "kind" | "tag_id">
+export type NewReportItem = Omit<ReportItem, "id" | "report_id" | "position" | "kind" | "tag_id" | "measurement_id" | "capture_id" | "measurement" | "chain" | "chain_text" | "deleted_text" | "capture" | "capture_deleted_text">
 
 export const setUrl = (id: number) => `/api/compare/sets/${id}`
 

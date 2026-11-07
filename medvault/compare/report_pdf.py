@@ -402,6 +402,8 @@ def _measurement_flowables(item):
     line = " ".join(x for x in (m["text"], m["precision_text"],
                                 APPROX if m["approximate"] else "") if x)
     out.append(_p(line or "No value", KIND))
+    if m.get("brightness_text"):
+        out.append(_p("Brightness inside: " + m["brightness_text"], SMALL))
     if m.get("note"):
         out.append(_p(m["note"], SMALL))
     chain = measure_api.chain_text(measure_api.chain_entries(m["id"]))

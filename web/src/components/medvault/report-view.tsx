@@ -1,17 +1,17 @@
 "use client"
 
-// Reports: the slices and scan tags the patient collects for a doctor's appointment, exported as
+// Reports: the slices, scan tags and measurements the patient collects for a doctor's appointment, exported as
 // a PDF, and walked through full screen (appointment-view.tsx).
 //   left:  the list of reports (new / delete, item counts)
 //   right: the selected report: title, "about this appointment", the item cards (comparison slices
-//          and tags, in one order), Download PDF, Add all open questions, Walk through
+//          tags and measurements, in one order), Download PDF, Add all open questions, Walk through
 // Panel sizes are remembered in this browser (useDefaultLayout).
 
 import * as React from "react"
 import { useDefaultLayout } from "react-resizable-panels"
 import {
   ArrowDownIcon, ArrowUpIcon, CalendarClockIcon, CalendarOffIcon, CircleAlertIcon, DownloadIcon, FilePlusIcon, ListPlusIcon, LoaderIcon,
-  MapPinIcon, MessageCircleQuestionMarkIcon, PresentationIcon, RotateCcwIcon, Trash2Icon,
+  MapPinIcon, MessageCircleQuestionMarkIcon, PresentationIcon, RotateCcwIcon, RulerIcon, Trash2Icon,
 } from "lucide-react"
 import { toast } from "sonner"
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable"
@@ -30,7 +30,9 @@ import {
   MAX_TEXT, MAX_TITLE, STATUSES, getTag, mappedInfo, snapshotUrl, tagColor, updateTag,
   type MappedInfo, type Tag, type TagStatus,
 } from "@/lib/tags-api"
+import { KIND_NAME, measureColor, measureName, measureSnapshotUrl, type ChainEntry } from "@/lib/measure-api"
 import { cn } from "@/lib/utils"
+import { ChainLine } from "./measure-card"
 import { RichText } from "./rich-text"
 import { useMV } from "./store"
 
@@ -357,6 +359,84 @@ function TagItemCard({ item, index, count, onMove, onRemove }: {
   )
 }
 
+// ---- one measurement item ------------------------------------------------------------------------
+
+/** A measurement in the report: live-linked (the server sends the current row with each report
+ * load), like the PDF block — its picture (the item's capture, else the measurement drawn on its
+ * image), the value with ± precision, brightness, the X-ray note, "(approx.)", and the chain
+ * across dates. A deleted measurement says so. */
+function MeasureItemCard({ item, index, count, onMove, onRemove, onSave }: {
+  item: ReportItem; index: number; count: number
+  onMove: (d: -1 | 1) => void; onRemove: () => void; onSave: (note: string | null) => Promise<void>
+}) {
+  const { studies, openMeasurement } = useMV()
+  const [note, setNote] = React.useState(item.note || "")
+  const [imgGone, setImgGone] = React.useState<string | null>(null)
+  const m = item.measurement
+  const head = (title: React.ReactNode) => (
+    <div className="flex items-start gap-2">
+      <div className="grid flex-1 gap-1">{title}</div>
+      <Button size="icon-xs" variant="ghost" title="Move up" disabled={index === 0} onClick={() => onMove(-1)}><ArrowUpIcon /></Button>
+      <Button size="icon-xs" variant="ghost" title="Move down" disabled={index === count - 1} onClick={() => onMove(1)}><ArrowDownIcon /></Button>
+      <Button size="icon-xs" variant="ghost" title="Remove from report (the measurement itself is kept)" onClick={onRemove}><Trash2Icon /></Button>
+    </div>
+  )
+  if (!m) {
+    return (
+      <article className="grid gap-2 rounded-lg border border-dashed bg-card p-3">
+        {head(<h3 className="text-sm font-semibold text-muted-foreground">Deleted measurement</h3>)}
+        <p className="text-sm text-muted-foreground">{item.deleted_text || "This measurement was deleted."}</p>
+      </article>
+    )
+  }
+  const date = fmtDate(studies.find((s) => s.study_uid === m.study_uid)?.study_date)
+  const src = item.capture ? item.capture.url : measureSnapshotUrl(m, 320)
+  const entries: ChainEntry[] = item.chain ?? []
+  return (
+    <article className="grid gap-3 rounded-lg border bg-card p-3">
+      {head(
+        <div className="flex items-center gap-2">
+          <span className="size-3 shrink-0 rounded-full" style={{ background: measureColor(m) }} />
+          <h3 className="min-w-0 flex-1 text-sm font-semibold break-words">{measureName(m)}</h3>
+          <Badge variant="outline" className="shrink-0 text-[10px]"><RulerIcon className="size-3" /> Measurement</Badge>
+        </div>,
+      )}
+      <div className="flex flex-wrap gap-3">
+        <figure className="w-40 shrink-0">
+          <div className="relative aspect-square overflow-hidden rounded-md bg-black">
+            {imgGone !== src ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img src={src} alt={`${measureName(m)} on the ${date || ""} scan`} loading="lazy" className="absolute inset-0 size-full object-contain"
+                onError={() => setImgGone(src)} />
+            ) : (
+              <div className="absolute inset-0 flex items-center justify-center p-2 text-center text-[11px] text-white/70">No picture (measured in 3D only)</div>
+            )}
+          </div>
+          <figcaption className="mt-1 text-[11px] leading-snug">
+            <div className="font-medium tabular-nums">{date || "Scan"}{m.approximate ? " · (approx.)" : ""}</div>
+            <div className="text-muted-foreground">{KIND_NAME[m.kind]}</div>
+            {item.capture_deleted_text && <div className="text-muted-foreground">{item.capture_deleted_text}</div>}
+          </figcaption>
+        </figure>
+        <div className="grid min-w-56 flex-1 content-start gap-1.5">
+          <div className="text-lg font-semibold tabular-nums">{m.text || "—"}{m.approximate && <span className="ml-1.5 text-sm font-normal text-flag">(approx.)</span>}</div>
+          {m.precision_text && <div className="text-xs text-muted-foreground">{m.precision_text}</div>}
+          {m.brightness_text && <div className="text-[13px]"><span className="text-muted-foreground">Brightness inside: </span>{m.brightness_text}</div>}
+          {m.note && <div className="text-xs text-flag">{m.note}</div>}
+          <ChainLine entries={entries} current={m.id} className="mt-1" />
+          <Button size="xs" variant="ghost" className="justify-self-start px-1 text-info" onClick={() => openMeasurement(m)}><MapPinIcon /> Open on the scan</Button>
+        </div>
+      </div>
+      <div className="grid gap-1">
+        <Label htmlFor={`mv-item-note-${item.id}`} className="text-xs text-muted-foreground">My note</Label>
+        <Textarea id={`mv-item-note-${item.id}`} rows={2} value={note} placeholder="e.g. Has this grown since 2024?"
+          onChange={(e) => setNote(e.target.value)}
+          onBlur={() => { if (note.trim() !== (item.note || "").trim()) onSave(note.trim() || null) }} />
+      </div>
+    </article>
+  )
+}
+
 // ---- the selected report --------------------------------------------------------------------------
 
 function ReportEditor({ report, reload }: { report: Report; reload: () => void }) {
@@ -385,6 +465,7 @@ function ReportEditor({ report, reload }: { report: Report; reload: () => void }
   }
   const remove = async (id: number, kind?: string) => {
     if (!confirm(kind === "tag" ? "Remove this tag from the report? The tag itself is kept."
+      : kind === "measurement" ? "Remove this measurement from the report? The measurement itself is kept."
       : "Remove this slice from the report? The comparison itself is not affected.")) return
     try { await api(`/api/reports/${report.id}/items/${id}`, { method: "DELETE" }); reload() }
     catch (e) { toast.error((e as Error).message) }
@@ -399,6 +480,9 @@ function ReportEditor({ report, reload }: { report: Report; reload: () => void }
     } catch (e) { toast.error((e as Error).message) } finally { setAdding(false) }
   }
   const nTags = items.filter((x) => x.kind === "tag").length
+  const nMeasures = items.filter((x) => x.kind === "measurement").length
+  const nWalk = nTags + nMeasures
+  const walkWhat = [nTags ? `${nTags} tag${nTags === 1 ? "" : "s"}` : "", nMeasures ? `${nMeasures} measurement${nMeasures === 1 ? "" : "s"}` : ""].filter(Boolean).join(", ")
 
   return (
     <div className="h-full overflow-auto">
@@ -419,9 +503,9 @@ function ReportEditor({ report, reload }: { report: Report; reload: () => void }
           )}
         </div>
         <div className="-mt-1 flex flex-wrap items-center gap-2">
-          <Button size="sm" variant="secondary" disabled={!nTags} onClick={() => openAppointment(report.id)}
-            title={nTags ? "Go through this report's tags full screen, one at a time, with your doctor" : "Add tags to this report first"}>
-            <PresentationIcon /> Walk through with my doctor{nTags ? ` (${nTags} tag${nTags === 1 ? "" : "s"})` : ""}
+          <Button size="sm" variant="secondary" disabled={!nWalk} onClick={() => openAppointment(report.id)}
+            title={nWalk ? "Go through this report's tags and measurements full screen, one at a time, with your doctor" : "Add tags or measurements to this report first"}>
+            <PresentationIcon /> Walk through with my doctor{nWalk ? ` (${walkWhat})` : ""}
           </Button>
           <Button size="sm" variant="outline" disabled={adding} onClick={addOpen}
             title="Add every tag that is still open and has a question (tags already here are skipped)">
@@ -446,7 +530,10 @@ function ReportEditor({ report, reload }: { report: Report; reload: () => void }
             {items.map((it, k) => it.kind === "tag" ? (
               <TagItemCard key={it.id} item={it} index={k} count={items.length}
                 onMove={(d) => move(k, d)} onRemove={() => remove(it.id, "tag")} />
-            ) : (
+            ) : it.kind === "measurement" ? (
+              <MeasureItemCard key={it.id} item={it} index={k} count={items.length}
+                onMove={(d) => move(k, d)} onRemove={() => remove(it.id, "measurement")} onSave={(n) => saveItem(it.id, n)} />
+            ) : it.kind === "view" || it.kind === "capture" ? null : (
               <ItemCard key={it.id} item={it} index={k} count={items.length}
                 onMove={(d) => move(k, d)} onRemove={() => remove(it.id)} onSave={(n) => saveItem(it.id, n)} />
             ))}
@@ -459,6 +546,7 @@ function ReportEditor({ report, reload }: { report: Report; reload: () => void }
 }
 
 function Selected({ id, onChanged }: { id: number; onChanged: () => void }) {
+  const { measureTick } = useMV()
   const [got, setGot] = React.useState<{ id: number; r: Report | null; err?: string } | null>(null)
   const [nonce, setNonce] = React.useState(0)
   React.useEffect(() => {
@@ -467,7 +555,7 @@ function Selected({ id, onChanged }: { id: number; onChanged: () => void }) {
       .then((r) => alive && setGot({ id, r }))
       .catch((e) => alive && setGot({ id, r: null, err: (e as Error).message }))
     return () => { alive = false }
-  }, [id, nonce])
+  }, [id, nonce, measureTick])
   const reload = React.useCallback(() => { setNonce((x) => x + 1); onChanged() }, [onChanged])
   if (!got || got.id !== id) {
     return <div className="flex items-center gap-2 p-6 text-sm text-muted-foreground"><LoaderIcon className="size-4 animate-spin" /> Loading…</div>

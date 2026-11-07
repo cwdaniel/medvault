@@ -1,8 +1,8 @@
 "use client"
 
 // "Add to report…": a button that opens a dialog to pick an existing report or name a new one,
-// then hands the report id to `send` (which posts the item(s)). Used by Compare, the tag card and
-// the Questions view.
+// then hands the report id to `send` (which posts the item(s)). Used by Compare, the tag card, the
+// measurement card (kind "measurement") and the Questions view.
 
 import * as React from "react"
 import { FilePlusIcon, LoaderIcon } from "lucide-react"

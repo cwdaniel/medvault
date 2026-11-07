@@ -311,3 +311,8 @@ def test_precision_text():
     assert compute.format_precision({"mm": 2, "in_plane_mm": 0.5, "between_slices_mm": 2.5}) \
         == "± 0.5 mm in-plane, ± 2.5 mm between slices"
     assert compute.format_precision({"px": 1.0}) == "± 1 px"
+    # an angle or area gives its own figure, not the voxel size it came from
+    assert compute.format_precision({"deg": 1.25, "in_plane_mm": 0.5,
+                                     "between_slices_mm": 2.5}) == "± 1.2°"
+    assert compute.format_precision({"mm2": 30.0, "in_plane_mm": 0.5,
+                                     "between_slices_mm": 2.5}) == "± 30 mm²"

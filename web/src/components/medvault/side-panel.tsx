@@ -14,6 +14,7 @@ import { brainHint, fmtMl, groupVolumes } from "./brain-map"
 import { RichText } from "./rich-text"
 import { prettyName } from "./show-only"
 import { TagsPanel } from "./tags-panel"
+import { MeasurementsPanel } from "./measure-card"
 
 function NoteText({ parts, q }: { parts: NotePart[]; q?: boolean }) {
   return (
@@ -206,6 +207,7 @@ export function SidePanel() {
         <TabsTrigger value="organs">Organs</TabsTrigger>
         <TabsTrigger value="ask">Ask</TabsTrigger>
         <TabsTrigger value="tags">Tags</TabsTrigger>
+        <TabsTrigger value="measure">Measurements</TabsTrigger>
         <TabsTrigger value="info">Info</TabsTrigger>
       </TabsList>
       <div className="min-h-0 flex-1 overflow-auto p-3">
@@ -213,6 +215,7 @@ export function SidePanel() {
         <TabsContent value="organs"><Organs s={series} /></TabsContent>
         <TabsContent value="ask"><Ask s={series} /></TabsContent>
         <TabsContent value="tags"><TagsPanel /></TabsContent>
+        <TabsContent value="measure"><MeasurementsPanel /></TabsContent>
         <TabsContent value="info"><Info s={series} /></TabsContent>
       </div>
     </Tabs>
