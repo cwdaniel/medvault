@@ -42,6 +42,8 @@ export type Study = StudySummary & {
   clinical_notes: string | null
   patient_line: string
   series: SeriesRow[]
+  /** scan tags on this study (deleted with it) */
+  tag_count?: number
 }
 
 export type SegResult = {

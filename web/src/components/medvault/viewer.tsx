@@ -1,18 +1,21 @@
 "use client"
 
 // The image viewer: window presets, AI highlight boxes, organ overlay, scrolling through
-// slices/frames, right-drag brightness/contrast, click-to-name a structure.
+// slices/frames, right-drag brightness/contrast, click-to-name a structure, scan tags (Tag tool:
+// click = point, drag = outline; see tag-layer.tsx).
 
 import * as React from "react"
 import dynamic from "next/dynamic"
-import { BoxIcon, ImageIcon, ChevronLeftIcon, ChevronRightIcon, EyeOffIcon, EyeIcon, PauseIcon, PlayIcon, SquareDashedIcon, LayersIcon } from "lucide-react"
+import { BoxIcon, ImageIcon, ChevronLeftIcon, ChevronRightIcon, EyeOffIcon, EyeIcon, PauseIcon, PlayIcon, SquareDashedIcon, LayersIcon, TagIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Separator } from "@/components/ui/separator"
 import { Slider } from "@/components/ui/slider"
 import { api, post, seriesUrl, type Highlight } from "@/lib/api"
 import { parseNote, type Box } from "@/lib/notes"
 import { cn } from "@/lib/utils"
+import { locateTag, type Draft, type Tag } from "@/lib/tags-api"
 import { hasOverlay, segResult, useMV, visionNotes } from "./store"
+import { TagLayer } from "./tag-layer"
 
 const CT_PRESETS = ["soft", "liver", "bone", "lung", "brain", "auto"]
 const label = (p: string) => (p === "auto" ? "Auto" : p[0].toUpperCase() + p.slice(1))
@@ -38,7 +41,10 @@ type Mark ={ cls: "vision" | "question" | "seg"; fid: string; tag: string; box: 
 
 export function Viewer() {
   const mv = useMV()
-  const { series, idx, setIdx, preset, setPreset, wl, setWl, overlay, setOverlay, marks, setMarks, focusFid, study } = mv
+  const { series, idx, setIdx, preset, setPreset, wl, setWl, overlay, setOverlay, marks, setMarks, focusFid, study, tagFocus, setTagFocus, tagTick } = mv
+  // Tag tool (T): left click / drag on the image makes a tag; the draft (drawn, not saved yet)
+  // gets its card in the side panel's Tags tab
+  const { tagTool: tool, setTagTool: setTool, tagDraft: draft, setTagDraft: setDraft, want3d, setWant3d, setTab } = mv
   const stageRef = React.useRef<HTMLDivElement>(null)
   const imgRef = React.useRef<HTMLImageElement>(null)
   const [nat, setNat] = React.useState<{ w: number; h: number } | null>(null)
@@ -48,7 +54,8 @@ export function Viewer() {
   // the viewer is keyed by series, so switching series unmounts View3D (disposing NiiVue)
   const [from3dHash] = React.useState(() => hash3d(series?.series_uid))
   const [show3d, setShow3d] = React.useState(from3dHash !== null)
-  const in3d = show3d && !!series?.has_3d
+  // the tag card's "Show in 3D" asks via want3d
+  const in3d = (show3d || (!!want3d && want3d === series?.series_uid)) && !!series?.has_3d
   // the /3d address is consumed once: clear it so picking this series again opens it in 2D
   React.useEffect(() => {
     if (from3dHash) history.replaceState(null, "", location.pathname + location.search)
@@ -133,6 +140,7 @@ export function Viewer() {
   const ov = hasOverlay(series)
   React.useEffect(() => {
     const h = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return // e.g. Esc already cancelled an outline being drawn
       const t = document.activeElement?.tagName
       if (!uid || t === "INPUT" || t === "TEXTAREA" || (document.activeElement as HTMLElement)?.isContentEditable) return
       if (in3d || t === "CANVAS") return // 3D view open: NiiVue handles keys on its own canvas
@@ -142,10 +150,16 @@ export function Viewer() {
       else if (e.key === "f") nextFlag(1)
       else if (e.key === "o" && ov) setOverlay(!overlay)
       else if (e.key === "h") setMarks(!marks)
+      else if (e.key === "t" && !e.ctrlKey && !e.metaKey && !e.altKey) { setTool(!tool); setPlaying(false) }
+      else if (e.key === "Escape") {
+        if (draft) setDraft(null)
+        else if (tagFocus != null) setTagFocus(null)
+        else if (tool) setTool(false)
+      }
     }
     window.addEventListener("keydown", h)
     return () => window.removeEventListener("keydown", h)
-  }, [uid, setIdx, nextFlag, ov, overlay, setOverlay, marks, setMarks, in3d])
+  }, [uid, setIdx, nextFlag, ov, overlay, setOverlay, marks, setMarks, in3d, draft, setDraft, tagFocus, setTagFocus, tool, setTool])
 
   // ---- right-drag = brightness / contrast -------------------------------------------------
   const drag = React.useRef<{ x: number; y: number; wc: number; ww: number } | null>(null)
@@ -175,6 +189,7 @@ export function Viewer() {
   // ---- click = name the structure under the cursor (organ map) ----------------------------
   const tipTimer = React.useRef<ReturnType<typeof setTimeout>>(undefined)
   const onClick = async (e: React.MouseEvent) => {
+    if (tool) return // the Tag tool owns left clicks
     const img = imgRef.current, stage = stageRef.current
     if (!ov || !img?.naturalWidth || !stage || !uid) { setTip(null); return }
     // account for object-fit: contain letterboxing
@@ -187,6 +202,14 @@ export function Viewer() {
     setTip({ x: e.clientX - sr.left + 12, y: e.clientY - sr.top + 12, text: j.name ? j.name.replace(/_/g, " ") : "no labelled structure here" })
     clearTimeout(tipTimer.current)
     tipTimer.current = setTimeout(() => setTip(null), 2500)
+  }
+
+  // ---- tags -----------------------------------------------------------------------------
+  const onDraw = (d: Draft) => { setDraft(d); setTagFocus(null); setPlaying(false); setTab("tags") }
+  const openCard = (t: Tag) => { setDraft(null); setTagFocus(t.id); setTab("tags") }
+  const jumpTo = (t: Tag) => {
+    if (!uid) return
+    locateTag(t.id, uid).then((l) => { setIdx(l.image_index); openCard(t) }).catch(() => {})
   }
 
   if (!series) return <div className="flex h-full items-center justify-center text-sm text-muted-foreground">Pick a series above.</div>
@@ -203,7 +226,7 @@ export function Viewer() {
         {series.has_3d && (
           <>
             <Button size="xs" variant={in3d ? "secondary" : "ghost"} aria-pressed={in3d}
-              onClick={() => { setShow3d(!in3d); setPlaying(false) }}
+              onClick={() => { setShow3d(!in3d); if (in3d) setWant3d(null); setPlaying(false) }}
               title={in3d ? "Back to the 2D images" : "Rotatable 3D view of this series"}>
               {in3d ? <><ImageIcon /> Back to 2D</> : <><BoxIcon /> 3D view</>}
             </Button>
@@ -223,6 +246,10 @@ export function Viewer() {
             <LayersIcon /> Organ overlay
           </Button>
         )}
+        <Button size="xs" variant={tool ? "secondary" : "ghost"} aria-pressed={tool} onClick={() => { setTool(!tool); setPlaying(false) }}
+          title="Tag a spot: click for a point, press and drag to outline it (T)">
+          <TagIcon /> Tag
+        </Button>
         <Button size="xs" variant="ghost" onClick={() => nextFlag(-1)} disabled={!flagIdx.length} title="Previous flagged image"><ChevronLeftIcon /> flag</Button>
         <Button size="xs" variant="ghost" onClick={() => nextFlag(1)} disabled={!flagIdx.length} title="Next flagged image (F)">flag <ChevronRightIcon /></Button>
         <Separator orientation="vertical" className="mx-1 h-4 data-vertical:self-auto" />
@@ -235,7 +262,7 @@ export function Viewer() {
         </Button>
         {!in3d && (
           <span className="ml-auto hidden text-[11px] text-muted-foreground xl:inline">
-            Scroll = images · Right-drag = brightness/contrast · Click = name structure
+            {tool ? "Tag tool: click = point · drag = outline · Esc = cancel" : "Scroll = images · Right-drag = brightness/contrast · Click = name structure"}
           </span>
         )}
       </div>
@@ -274,6 +301,8 @@ export function Viewer() {
                 })}
               </svg>
             )}
+            <TagLayer uid={series.series_uid} idx={idx} imgRef={imgRef} nat={nat} tool={tool} draft={draft}
+              focus={tagFocus} tick={tagTick} onDraw={onDraw} onOpen={openCard} onJump={jumpTo} />
           </>
         )}
         <div className="pointer-events-none absolute top-2 left-3 text-xs leading-relaxed text-white/85 [text-shadow:0_1px_2px_#000]">

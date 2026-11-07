@@ -10,7 +10,7 @@
 import * as React from "react"
 import { useDefaultLayout } from "react-resizable-panels"
 import {
-  CheckIcon, CircleAlertIcon, FilePlusIcon, GitCompareArrowsIcon, LayersIcon, LoaderIcon, RotateCcwIcon, SparklesIcon,
+  CheckIcon, CircleAlertIcon, GitCompareArrowsIcon, LayersIcon, LoaderIcon, RotateCcwIcon, SparklesIcon,
   ThumbsDownIcon, ThumbsUpIcon, Trash2Icon, XIcon, ZapIcon,
 } from "lucide-react"
 import { toast } from "sonner"
@@ -18,7 +18,6 @@ import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/componen
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
-import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Separator } from "@/components/ui/separator"
 import { Slider } from "@/components/ui/slider"
@@ -29,9 +28,10 @@ import { api, enc, fmtDate, post, type Job, type Study } from "@/lib/api"
 import {
   DISCLAIMER, KIND_BADGE, PLANE_LABEL, QUALITY, diffUrl, imageUrl, needsPrepareAgain, pickSlices, setUrl, sliceUrl, windowUrl,
   type AiReply, type Candidate, type CompareSet, type Member, type Mode, type NewReportItem, type Plane,
-  type Report, type SliceInfo, type Window,
+  type SliceInfo, type Window,
 } from "@/lib/compare-api"
 import { cn } from "@/lib/utils"
+import { AddToReportButton } from "./add-to-report"
 import { ComparePane, type Layer, type PaneLabel } from "./compare-pane"
 import { RichText } from "./rich-text"
 import { useMV } from "./store"
@@ -272,65 +272,11 @@ function PairingDialog({ studies, onClose, onCreated }: {
 // ---- add to report -----------------------------------------------------------------------------
 
 function AddToReport({ build, disabled, compact }: { build: () => NewReportItem; disabled?: boolean; compact?: boolean }) {
-  const { openReport } = useMV()
-  const [open, setOpen] = React.useState(false)
-  const [reports, setReports] = React.useState<Report[] | null>(null)
-  const [pick, setPick] = React.useState<number | "new">("new")
-  const [title, setTitle] = React.useState("")
-  const [saving, setSaving] = React.useState(false)
-  const start = () => {
-    setOpen(true); setReports(null)
-    api<Report[]>("/api/reports").then((r) => { setReports(r); setPick(r.length ? r[0].id : "new") })
-      .catch((e) => { setReports([]); toast.error((e as Error).message) })
-    setTitle(`For my appointment — ${new Date().toISOString().slice(0, 10)}`)
-  }
-  const save = async () => {
-    setSaving(true)
-    try {
-      const item = build()
-      const id = pick === "new" ? (await post<{ id: number }>("/api/reports", { title })).id : pick
-      await post(`/api/reports/${id}/items`, item)
-      const name = pick === "new" ? title : reports?.find((r) => r.id === pick)?.title
-      setOpen(false)
-      toast.success(`Added to “${name}”`, { action: { label: "Open report", onClick: () => openReport(id) } })
-    } catch (e) { toast.error((e as Error).message) } finally { setSaving(false) }
-  }
   return (
-    <>
-      <Button className={compact ? undefined : "w-full"} size={compact ? "xs" : "default"} variant="outline" disabled={disabled} onClick={start}><FilePlusIcon /> Add to report</Button>
-      <Dialog open={open} onOpenChange={(o) => !o && setOpen(false)}>
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle>Add this view to a report</DialogTitle>
-            <DialogDescription>The report collects the slices you want to show your doctor, with your notes, as a PDF.</DialogDescription>
-          </DialogHeader>
-          <div className="grid gap-1.5">
-            {reports === null && <div className="flex items-center gap-1.5 text-muted-foreground"><LoaderIcon className="size-3.5 animate-spin" /> Loading reports…</div>}
-            {reports?.map((r) => (
-              <button key={r.id} onClick={() => setPick(r.id)} aria-pressed={pick === r.id}
-                className={cn("rounded-lg border px-3 py-2 text-left hover:bg-muted", pick === r.id && "border-info bg-info/10")}>
-                <div className="font-medium">{r.title}</div>
-                {r.appointment && <div className="text-xs text-muted-foreground">Appointment {r.appointment}</div>}
-              </button>
-            ))}
-            {reports !== null && (
-              <div role="button" tabIndex={-1} aria-pressed={pick === "new"}
-                className={cn("grid gap-1.5 rounded-lg border px-3 py-2", pick === "new" && "border-info bg-info/10")}
-                onClick={() => setPick("new")}>
-                <Label htmlFor="mv-new-report" className="font-medium">New report</Label>
-                <Input id="mv-new-report" value={title} onChange={(e) => setTitle(e.target.value)} onFocus={() => setPick("new")} />
-              </div>
-            )}
-          </div>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setOpen(false)}>Cancel</Button>
-            <Button onClick={save} disabled={saving || reports === null || (pick === "new" && !title.trim())}>
-              {saving && <LoaderIcon className="animate-spin" />} Add
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-    </>
+    <AddToReportButton disabled={disabled} compact={compact}
+      heading="Add this view to a report"
+      description="The report collects the slices you want to show your doctor, with your notes, as a PDF."
+      send={async (id) => { await post(`/api/reports/${id}/items`, build()) }} />
   )
 }
 

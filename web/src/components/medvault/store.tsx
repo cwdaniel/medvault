@@ -9,12 +9,13 @@ import {
   api, enc, seriesUrl,
   type Finding, type Job, type SegResult, type SeriesDetail, type Status, type Study, type StudySummary,
 } from "@/lib/api"
+import { locateTag, type Draft } from "@/lib/tags-api"
 
 export type View =
   | { kind: "empty" } | { kind: "study" } | { kind: "chat" }
-  | { kind: "compare"; setId?: number } | { kind: "report"; reportId?: number }
+  | { kind: "compare"; setId?: number } | { kind: "report"; reportId?: number } | { kind: "questions" }
 export type Dialogs = "profile" | "details" | "import" | null
-export type Tab = "notes" | "organs" | "ask" | "info"
+export type Tab = "notes" | "organs" | "ask" | "tags" | "info"
 
 type MV = {
   status: Status | null
@@ -39,11 +40,30 @@ type MV = {
   setFocusFid: (f: string | null) => void
   setTab: (t: Tab) => void
   setDialog: (d: Dialogs) => void
-  openStudy: (uid: string, keepSeries?: boolean) => Promise<void>
+  /** open a study; `series` = open that series rather than the first visible one */
+  openStudy: (uid: string, keepSeries?: boolean, series?: string) => Promise<void>
   openSeries: (uid: string, keepIdx?: boolean) => Promise<void>
   openChat: () => void
   openCompare: (setId?: number) => void
   openReport: (reportId?: number) => void
+  openQuestions: () => void
+  /** the tag whose card is open (top of the side panel's Tags tab; null = none) */
+  tagFocus: number | null
+  setTagFocus: (id: number | null) => void
+  /** a spot just drawn with the Tag tool; its card (in the Tags tab) asks for the title */
+  tagDraft: Draft | null
+  setTagDraft: (d: Draft | null) => void
+  /** series uid the tag card asked to show in 3D (the viewer opens its 3D view for it) */
+  want3d: string | null
+  setWant3d: (uid: string | null) => void
+  /** the 2D viewer's Tag tool is on (left click/drag draws a tag) */
+  tagTool: boolean
+  setTagTool: (b: boolean) => void
+  /** bumps whenever a tag is created, edited, reordered or deleted, so lists and overlays refetch */
+  tagTick: number
+  bumpTags: () => void
+  /** open the tag's study and series, jump to the image showing it, open its card */
+  openTag: (t: { id: number; study_uid: string; series_uid: string }) => Promise<void>
   /** bumps whenever a comparison job changes, so the Compare view can refresh its set */
   compareTick: number
   reloadSeries: () => Promise<void>
@@ -80,6 +100,12 @@ export function MVProvider({ children }: { children: React.ReactNode }) {
   const [tab, setTab] = React.useState<Tab>("notes")
   const [dialog, setDialog] = React.useState<Dialogs>(null)
   const [compareTick, setCompareTick] = React.useState(0)
+  const [tagFocus, setTagFocus] = React.useState<number | null>(null)
+  const [tagDraft, setTagDraft] = React.useState<Draft | null>(null)
+  const [want3d, setWant3d] = React.useState<string | null>(null)
+  const [tagTool, setTagTool] = React.useState(false)
+  const [tagTick, setTagTick] = React.useState(0)
+  const bumpTags = React.useCallback(() => setTagTick((t) => t + 1), [])
 
   // refs so polling callbacks see current values without re-subscribing
   const seriesRef = React.useRef(series)
@@ -100,6 +126,7 @@ export function MVProvider({ children }: { children: React.ReactNode }) {
   const openSeries = React.useCallback(async (uid: string, keepIdx = false) => {
     const prev = seriesRef.current?.series_uid === uid ? idxRef.current : null
     const s = await api<SeriesDetail>(seriesUrl(uid))
+    if (seriesRef.current?.series_uid !== uid) { setTagFocus(null); setTagDraft(null); setWant3d(null) } // they belong to the old series
     seriesRef.current = s // setIdx clamps against it before the next render
     setSeries(s)
     setPresetRaw(s.default_preset); setWl(null)
@@ -109,15 +136,16 @@ export function MVProvider({ children }: { children: React.ReactNode }) {
     setOverlay((o) => o && hasOverlay(s))
   }, [])
 
-  const openStudy = React.useCallback(async (uid: string, keepSeries = false) => {
+  const openStudy = React.useCallback(async (uid: string, keepSeries = false, want?: string) => {
     try {
       const st = await api<Study>(`/api/studies/${enc(uid)}`)
       const prevSeries = keepSeries ? seriesRef.current?.series_uid : null
+      studyRef.current = st // openTag checks it before the next render
       setStudy(st)
       setView({ kind: "study" })
       const visible = st.series.filter((s) => !s.hidden && s.num_files > 0)
-      const first = prevSeries && st.series.some((s) => s.series_uid === prevSeries)
-        ? prevSeries : (visible[0] || st.series[0])?.series_uid
+      const has = (u?: string | null) => !!u && st.series.some((s) => s.series_uid === u)
+      const first = has(want) ? want : has(prevSeries) ? prevSeries : (visible[0] || st.series[0])?.series_uid
       if (first) await openSeries(first, keepSeries)
       else setSeries(null)
     } catch (e) { toast.error(`Couldn't open study: ${(e as Error).message}`) }
@@ -135,7 +163,21 @@ export function MVProvider({ children }: { children: React.ReactNode }) {
   const openChat = React.useCallback(() => { setView({ kind: "chat" }) }, [])
   const openCompare = React.useCallback((setId?: number) => { setView({ kind: "compare", setId }) }, [])
   const openReport = React.useCallback((reportId?: number) => { setView({ kind: "report", reportId }) }, [])
-  const closeStudy = React.useCallback(() => { setStudy(null); setSeries(null); setView({ kind: "empty" }) }, [])
+  const openQuestions = React.useCallback(() => { setView({ kind: "questions" }) }, [])
+  const closeStudy = React.useCallback(() => { setStudy(null); setSeries(null); setTagFocus(null); setTagDraft(null); setView({ kind: "empty" }) }, [])
+
+  const openTag = React.useCallback(async (t: { id: number; study_uid: string; series_uid: string }) => {
+    if (studyRef.current?.study_uid !== t.study_uid) await openStudy(t.study_uid, false, t.series_uid)
+    else setView({ kind: "study" })
+    if (studyRef.current?.study_uid !== t.study_uid) return // couldn't open it (openStudy toasted)
+    if (seriesRef.current?.series_uid !== t.series_uid) {
+      try { await openSeries(t.series_uid) } catch (e) { toast.error(`Couldn't open the series: ${(e as Error).message}`); return }
+    }
+    try { setIdx((await locateTag(t.id, t.series_uid)).image_index) }
+    catch (e) { toast.error((e as Error).message) }
+    setTab("tags")
+    setTagFocus(t.id)
+  }, [openStudy, openSeries, setIdx])
 
   // ---- polling ----------------------------------------------------------------
   const lastSig = React.useRef("")
@@ -164,8 +206,8 @@ export function MVProvider({ children }: { children: React.ReactNode }) {
 
   // an address ending in #chat opens the chat (on load, or when typed later); #study/<uid>[/<series>[/3d]]
   // opens a study (and series, optionally straight in 3D); #compare[/<set id>]
-  // opens the Compare view (the view itself reads an optional /<mode>/<plane>/<slice> tail) and
-  // #report[s][/<id>] the Reports view
+  // opens the Compare view (the view itself reads an optional /<mode>/<plane>/<slice> tail),
+  // #report[s][/<id>] the Reports view and #questions the Questions view
   const started = React.useRef(false)
   React.useEffect(() => {
     const fromHash = () => {
@@ -173,6 +215,7 @@ export function MVProvider({ children }: { children: React.ReactNode }) {
       const num = (s?: string) => (s && /^\d+$/.test(s) ? Number(s) : undefined)
       const [head, id] = h.slice(1).split("/")
       if (h === "#chat") { started.current = true; openChat() }
+      else if (h === "#questions") { started.current = true; openQuestions() }
       else if (head === "compare") { started.current = true; openCompare(num(id)) }
       else if (head === "report" || head === "reports") { started.current = true; openReport(num(id)) }
       else if (head === "study" && id) {
@@ -185,7 +228,7 @@ export function MVProvider({ children }: { children: React.ReactNode }) {
     window.addEventListener("hashchange", fromHash)
     queueMicrotask(fromHash)
     return () => window.removeEventListener("hashchange", fromHash)
-  }, [openChat, openCompare, openReport, openStudy, openSeries])
+  }, [openChat, openCompare, openReport, openQuestions, openStudy, openSeries])
   // otherwise open the newest study on first load
   React.useEffect(() => {
     if (started.current || view.kind !== "empty" || !studies.length) return
@@ -196,7 +239,8 @@ export function MVProvider({ children }: { children: React.ReactNode }) {
   const value: MV = {
     status, studies, jobs, view, study, series, idx, preset, wl, overlay, marks, focusFid, tab, dialog,
     setIdx, setPreset, setWl, setOverlay, setMarks, setFocusFid, setTab, setDialog,
-    openStudy, openSeries, openChat, openCompare, openReport, compareTick, reloadSeries, reloadStudies, closeStudy,
+    openStudy, openSeries, openChat, openCompare, openReport, openQuestions, compareTick, reloadSeries, reloadStudies, closeStudy,
+    tagFocus, setTagFocus, tagDraft, setTagDraft, want3d, setWant3d, tagTool, setTagTool, tagTick, bumpTags, openTag,
   }
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>
 }

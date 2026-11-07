@@ -33,7 +33,7 @@ function Chip({ tone, label, tip }: { tone: "ok" | "warn" | "bad" | "plain"; lab
 export function SiteHeader() {
   const { view, study, status } = useMV()
   const title = view.kind === "chat" ? "Ask the AI" : view.kind === "study" ? study?.description || "Untitled study"
-    : view.kind === "compare" ? "Compare over time" : view.kind === "report" ? "Reports" : "MedVault"
+    : view.kind === "compare" ? "Compare over time" : view.kind === "report" ? "Reports" : view.kind === "questions" ? "Questions" : "MedVault"
   const o = status?.ollama
   return (
     <header className="no-print flex h-(--header-height) shrink-0 items-center gap-2 border-b">

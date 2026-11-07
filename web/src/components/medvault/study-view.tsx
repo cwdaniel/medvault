@@ -6,13 +6,13 @@
 // Panel sizes are remembered in this browser (useDefaultLayout + localStorage).
 
 import * as React from "react"
-import { useDefaultLayout } from "react-resizable-panels"
+import { useDefaultLayout, usePanelRef } from "react-resizable-panels"
 import { Columns2Icon, PrinterIcon, SparklesIcon, Trash2Icon, PencilIcon } from "lucide-react"
 import { toast } from "sonner"
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable"
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
-import { api, enc, fmtDate, post } from "@/lib/api"
+import { api, enc, fmtDate, post, type Study } from "@/lib/api"
 import type { Candidate } from "@/lib/compare-api"
 import { cn } from "@/lib/utils"
 import { useMV } from "./store"
@@ -27,7 +27,7 @@ function useLayout(id: string) {
 }
 
 function StudyHeader() {
-  const { study, series, setDialog, closeStudy, reloadStudies, openCompare } = useMV()
+  const { study, series, setDialog, closeStudy, reloadStudies, openCompare, bumpTags } = useMV()
   // pairs of same-type scans across dates; the button shows when one includes a series of this study
   const [cands, setCands] = React.useState<{ study: string; list: Candidate[] } | null>(null)
   const studyUid = study?.study_uid
@@ -47,9 +47,12 @@ function StudyHeader() {
     catch (e) { toast.error((e as Error).message) }
   }
   const remove = async () => {
-    if (!confirm("Remove this study and its copied images from MedVault? (Your CD is not affected.)")) return
+    // fresh count: tags may have been added since the study was opened
+    const n = await api<Study>(`/api/studies/${enc(study.study_uid)}`).then((s) => s.tag_count ?? 0).catch(() => study.tag_count ?? 0)
+    const tags = n ? ` Its ${n} tag${n === 1 ? "" : "s"} (notes and questions for your doctor) will be deleted too.` : ""
+    if (!confirm(`Remove this study and its copied images from MedVault?${tags} (Your CD is not affected.)`)) return
     await api(`/api/studies/${enc(study.study_uid)}`, { method: "DELETE" })
-    closeStudy(); reloadStudies()
+    closeStudy(); reloadStudies(); bumpTags()
   }
   return (
     <div className="no-print flex flex-wrap items-start gap-3 border-b px-4 py-3 lg:px-6">
@@ -120,7 +123,14 @@ function SeriesStrip() {
 }
 
 export function StudyView() {
-  const { series } = useMV()
+  const { series, tagDraft, tagFocus } = useMV()
+  // a tag card (Tags tab) opening must be visible: re-open the side panel if it was collapsed
+  const sideRef = usePanelRef()
+  const card = !!tagDraft || tagFocus != null
+  React.useEffect(() => {
+    if (!card) return
+    if (sideRef.current?.isCollapsed()) sideRef.current.expand()
+  }, [card, sideRef])
   const v = useLayout("mv-study-v"), top = useLayout("mv-study-top"), work = useLayout("mv-study-work")
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -138,7 +148,7 @@ export function StudyView() {
           <ResizablePanelGroup orientation="horizontal" id="mv-study-work" {...work}>
             <ResizablePanel id="viewer" minSize="30%"><Viewer key={series?.series_uid ?? "none"} /></ResizablePanel>
             <ResizableHandle withHandle />
-            <ResizablePanel id="side" defaultSize="30%" minSize="15%" collapsible><SidePanel /></ResizablePanel>
+            <ResizablePanel id="side" defaultSize="30%" minSize="15%" collapsible panelRef={sideRef}><SidePanel /></ResizablePanel>
           </ResizablePanelGroup>
         </ResizablePanel>
       </ResizablePanelGroup>

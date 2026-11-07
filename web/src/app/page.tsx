@@ -10,6 +10,7 @@ import { StudyView } from "@/components/medvault/study-view"
 import { ChatView } from "@/components/medvault/chat-view"
 import { ReportView } from "@/components/medvault/report-view"
 import { CompareView } from "@/components/medvault/compare-view"
+import { QuestionsView } from "@/components/medvault/questions-view"
 import { DetailsDialog, ImportDialog, ProfileDialog } from "@/components/medvault/dialogs"
 import { MVProvider, useMV } from "@/components/medvault/store"
 
@@ -19,6 +20,7 @@ function Main() {
   if (view.kind === "chat") return <ChatView />
   if (view.kind === "compare") return <CompareView />
   if (view.kind === "report") return <ReportView />
+  if (view.kind === "questions") return <QuestionsView />
   return (
     <div className="m-auto max-w-md p-6 text-center leading-relaxed text-muted-foreground">
       <h2 className="mb-2 text-xl font-semibold text-foreground">Insert an imaging CD</h2>

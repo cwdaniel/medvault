@@ -12,6 +12,7 @@ import { cn } from "@/lib/utils"
 import { segResult, useMV, visionNotes, type Tab } from "./store"
 import { RichText } from "./rich-text"
 import { prettyName } from "./show-only"
+import { TagsPanel } from "./tags-panel"
 
 function NoteText({ parts, q }: { parts: NotePart[]; q?: boolean }) {
   return (
@@ -159,12 +160,14 @@ export function SidePanel() {
         <TabsTrigger value="notes">AI notes</TabsTrigger>
         <TabsTrigger value="organs">Organs</TabsTrigger>
         <TabsTrigger value="ask">Ask</TabsTrigger>
+        <TabsTrigger value="tags">Tags</TabsTrigger>
         <TabsTrigger value="info">Info</TabsTrigger>
       </TabsList>
       <div className="min-h-0 flex-1 overflow-auto p-3">
         <TabsContent value="notes"><Notes s={series} /></TabsContent>
         <TabsContent value="organs"><Organs s={series} /></TabsContent>
         <TabsContent value="ask"><Ask s={series} /></TabsContent>
+        <TabsContent value="tags"><TagsPanel /></TabsContent>
         <TabsContent value="info"><Info s={series} /></TabsContent>
       </div>
     </Tabs>
