@@ -178,3 +178,65 @@ def test_geometry_none_without_position(mv):
                       modality="CR")
     assert geometry.image_geometry(xr, 0) is None
     assert geometry.display_on_image({"point_lps": [0, 0, 0]}, None)["mode"] == "none"
+
+
+def _ref_half_tols(geoms):
+    """The original O(n^2) definition, for checking the fast one."""
+    valid = [g for g in geoms if g is not None]
+    out = []
+    for g in valid:
+        n, o, best = np.asarray(g["normal"]), np.asarray(g["origin"]), None
+        for h in valid:
+            if h is g or abs(float(np.dot(n, h["normal"]))) < math.cos(math.radians(1.0)):
+                continue
+            d = abs(float(np.dot(n, np.asarray(h["origin"]) - o)))
+            if d > 1e-3 and (best is None or d < best):
+                best = d
+        out.append(best / 2 if best is not None else
+                   (g["_thick"] / 2 if len(valid) > 1 and g["_thick"] else 0.5))
+    return out
+
+
+def _fake_geoms(n, seed=0):
+    rng = np.random.default_rng(seed)
+    ax = [np.array([0.0, 0, 1]), _rot((1, 0, 0), 90) @ [0, 0, 1.0]]  # axial + a localizer
+    gs = []
+    z = np.cumsum(rng.choice([0.0, 1.0, 2.5, 4.0], n))  # uneven, with duplicates
+    for k in range(n):
+        nrm = ax[1] if k % 50 == 7 else ax[0]
+        o = rng.uniform(-5, 5, 3)
+        o = o - (o @ nrm) * nrm + z[k] * nrm
+        gs.append({"origin": o.tolist(), "normal": (-nrm if k % 3 == 0 else nrm).tolist(),
+                   "_thick": 3.0})
+    return gs
+
+
+def test_half_tols_matches_reference():
+    gs = _fake_geoms(400, seed=3)
+    want = _ref_half_tols(gs)
+    geometry._half_tols(gs)
+    assert np.allclose([g["half_tol"] for g in gs], want)
+
+
+def test_half_tols_fast():
+    import time
+    gs = _fake_geoms(3000)
+    t0 = time.perf_counter()
+    geometry._half_tols(gs)
+    assert time.perf_counter() - t0 < 0.25
+    assert all(g["half_tol"] > 0 for g in gs)
+
+
+def test_intersection_drops_vertex_sliver(mv):
+    # a triangle on a coronal plane whose top vertex just touches axial image 10
+    uid = _series(mv, "AX3", nz=20, spacing=(3.0, 1.0, 1.0))
+    g10 = geometry.image_geometry(uid, 10)
+    cz = g10["origin"][2]
+    tri = [[24.0, 30.0, cz], [19.0, 30.0, cz - 10], [29.0, 30.0, cz - 10]]
+    tag = {"plane_normal": [0, 1, 0], "point_lps": [24.0, 30.0, cz - 20 / 3], "outline_lps": tri}
+    d = geometry.display_on_image(tag, g10)
+    assert d["segments"] == []
+    assert d["mode"] == "chip"
+    # one image lower the triangle really is cut
+    d9 = geometry.display_on_image(tag, geometry.image_geometry(uid, 9))
+    assert d9["mode"] == "intersection" and len(d9["segments"]) == 1

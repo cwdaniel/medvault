@@ -24,6 +24,7 @@ from .. import imaging
 PARALLEL_DEG = 10.0   # drawing plane counts as parallel to an image within this angle
 CHIP_MM = 10.0        # "tag n mm away" edge chip within this distance
 SINGLE_HALF_TOL = 0.5  # single-image series: only the image the tag was drawn on
+MIN_SEGMENT_PX = 0.1  # intersection segments shorter than this are dropped (slivers)
 _DUP_MM = 1e-3        # positions closer than this along the normal are the same position
 _SAME_ORIENT_COS = math.cos(math.radians(1.0))  # neighbours must share the orientation
 
@@ -83,20 +84,44 @@ def _header_geometry(path):
 def _half_tols(geoms):
     """half_tol for each image: half the distance along its normal to the nearest other image
     position (same orientation, duplicates ignored); fallback SliceThickness / 2; a series with
-    a single geometric image gets SINGLE_HALF_TOL."""
+    a single geometric image gets SINGLE_HALF_TOL.
+
+    O(n log n): images are grouped by orientation (normals within 1 deg of the group's first
+    image, either sign), origins projected onto that normal and sorted; positions closer than
+    _DUP_MM chain into one position, and each image takes the nearer of the gaps to the
+    neighbouring positions on either side."""
     valid = [g for g in geoms if g is not None]
-    for g in valid:
-        n = np.asarray(g["normal"])
-        o = np.asarray(g["origin"])
-        best = None
-        for h in valid:
-            if h is g or abs(float(np.dot(n, h["normal"]))) < _SAME_ORIENT_COS:
-                continue
-            d = abs(float(np.dot(n, np.asarray(h["origin"]) - o)))
-            if d > _DUP_MM and (best is None or d < best):
-                best = d
-        if best is not None:
-            g["half_tol"] = best / 2.0
+    if not valid:
+        return
+    normals = np.array([g["normal"] for g in valid], float)
+    origins = np.array([g["origin"] for g in valid], float)
+    best = np.full(len(valid), np.inf)
+    todo = np.arange(len(valid))
+    while todo.size:
+        rep = normals[todo[0]]
+        same = np.abs(normals[todo] @ rep) >= _SAME_ORIENT_COS
+        grp, todo = todo[same], todo[~same]
+        pos = origins[grp] @ rep
+        order = np.argsort(pos, kind="stable")
+        sp = pos[order]
+        if sp.size < 2:
+            continue
+        cid = np.concatenate([[0], np.cumsum(np.diff(sp) > _DUP_MM)])  # position cluster ids
+        ncl = int(cid[-1]) + 1
+        if ncl < 2:
+            continue
+        first = np.searchsorted(cid, np.arange(ncl), side="left")    # first index of cluster
+        last = np.searchsorted(cid, np.arange(ncl), side="right") - 1  # last index of cluster
+        left = np.full(sp.size, np.inf)
+        right = np.full(sp.size, np.inf)
+        has_prev = cid > 0
+        left[has_prev] = sp[has_prev] - sp[last[cid[has_prev] - 1]]
+        has_next = cid < ncl - 1
+        right[has_next] = sp[first[cid[has_next] + 1]] - sp[has_next]
+        best[grp[order]] = np.minimum(left, right)
+    for g, b in zip(valid, best):
+        if np.isfinite(b):
+            g["half_tol"] = float(b) / 2.0
         elif len(valid) > 1 and g["_thick"]:
             g["half_tol"] = g["_thick"] / 2.0
         else:
@@ -255,6 +280,8 @@ def _plane_cut(g, outline):
     segs = []
     for k in range(0, len(hits) - 1, 2):
         pa, pb = lps_to_pixel(g, hits[k]), lps_to_pixel(g, hits[k + 1])
+        if math.hypot(pb[0] - pa[0], pb[1] - pa[1]) < MIN_SEGMENT_PX:
+            continue  # a vertex just touching the plane: a sliver, not a cut
         segs.append([[pa[0], pa[1]], [pb[0], pb[1]]])
     return segs
 
