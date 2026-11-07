@@ -230,3 +230,84 @@ def test_api_validation(mv, client):
     assert post(kind="angle", pixel_points=[[1, 1], [1, 1], [2, 2]]).status_code == 400
     assert post(kind="area", pixel_points=[[1, 1], [2, 2]]).status_code == 400
     assert post(image_index=99).status_code == 400
+
+
+# ---- review fixes -------------------------------------------------------------------------
+
+def _xr(**kw):
+    ds = Dataset()
+    ds.Modality = "CR"
+    for k, v in kw.items():
+        setattr(ds, k, v)
+    return ds
+
+
+def test_projection_pixelspacing_copy_of_imager_is_not_calibrated():
+    s = spacing.image_scale(_xr(PixelSpacing=[0.15, 0.15], ImagerPixelSpacing=[0.15, 0.15]))
+    assert s["kind"] == "detector" and s["note"].startswith("measured at the detector")
+    s = spacing.image_scale(_xr(PixelSpacing=[0.15, 0.15], ImagerPixelSpacing=[0.15, 0.15],
+                                EstimatedRadiographicMagnificationFactor=1.25))
+    assert s["kind"] == "calibrated" and s["corrected"] is True
+    assert s["mm_per_px"] == pytest.approx((0.12, 0.12))
+    s = spacing.image_scale(_xr(PixelSpacing=[0.1, 0.1], ImagerPixelSpacing=[0.15, 0.15]))
+    assert s["kind"] == "calibrated" and s["mm_per_px"] == (0.1, 0.1) and not s["corrected"]
+    s = spacing.image_scale(_xr(PixelSpacing=[0.15, 0.15], ImagerPixelSpacing=[0.15, 0.15],
+                                PixelSpacingCalibrationType="FIDUCIAL"))
+    assert s["kind"] == "calibrated"
+    mg = Dataset()
+    mg.Modality = "MG"
+    mg.PixelSpacing = mg.ImagerPixelSpacing = [0.07, 0.07]
+    assert spacing.image_scale(mg)["kind"] == "detector"
+
+
+def test_through_plane_ruler_display(mv, client):
+    _mr(mv)  # image k lies at z = -40 + 4k; half_tol 2
+    m = client.post("/api/measurements", json={"series_uid": "UA", "kind": "ruler",
+                                               "points_ras": [[0, 0, -12], [0, 0, 12]]}).json()
+    d10 = client.get("/api/series/UA/image/10/measurements").json()[0]["display"]
+    assert d10["mode"] == "intersection" and len(d10["points"]) == 1
+    d15 = client.get("/api/series/UA/image/15/measurements").json()[0]["display"]
+    assert d15["mode"] == "chip" and d15["dist_mm"] == pytest.approx(8.0)
+    assert client.get("/api/series/UA/image/20/measurements").json() == []
+    assert m["precision"]["between_slices_mm"] == pytest.approx(4.0)
+    assert m["precision"]["in_plane_mm"] == pytest.approx(1.0)
+    assert m["precision_text"] == "± 1 mm in-plane, ± 4 mm between slices"
+    # entirely inside one slice's half-thickness: drawn in full
+    client.post("/api/measurements", json={"series_uid": "UA", "kind": "ruler",
+                                           "points_ras": [[0, 0, 0], [-10, 0, 1]]})
+    shown = client.get("/api/series/UA/image/10/measurements").json()
+    assert [x["display"]["mode"] for x in shown] == ["intersection", "full"]
+
+
+def test_diameters_order_and_perpendicular():
+    sq = [[0, 0, 0], [8, 0, 0], [4, -6, 0], [4, 6, 0]]  # short pair given first
+    r = compute.measure("diameters", sq, None, None, (1, 1, 1), None)
+    assert r["values"]["long_mm"] == pytest.approx(12.0)
+    assert r["values"]["short_mm"] == pytest.approx(8.0)
+    with pytest.raises(ValueError, match="right angles"):
+        compute.measure("diameters", [[0, 0, 0], [12, 0, 0], [0, 0, 0], [6, 6, 0]],
+                        None, None, (1, 1, 1), None)
+
+
+def test_diameters_api_rejects_skew(mv, client):
+    _mr(mv)
+    r = client.post("/api/measurements", json={"series_uid": "UA", "kind": "diameters",
+                                               "image_index": 5,
+                                               "pixel_points": [[5, 5], [25, 5], [10, 10], [20, 18]]})
+    assert r.status_code == 400 and r.json()["error"] == "The two diameters must be at right angles."
+
+
+def test_points_ras_malformed_is_400(mv, client):
+    _mr(mv)
+    for pts in ([], [[0, 0, 0]], [[0, 0, 0]] * 3, "x", [[0, 0]] * 2):
+        r = client.post("/api/measurements", json={"series_uid": "UA", "kind": "ruler",
+                                                   "points_ras": pts})
+        assert r.status_code == 400, pts
+
+
+def test_precision_text():
+    assert compute.format_precision({"mm": 0.5, "in_plane_mm": 0.5, "between_slices_mm": 0.5}) \
+        == "± 0.5 mm"
+    assert compute.format_precision({"mm": 2, "in_plane_mm": 0.5, "between_slices_mm": 2.5}) \
+        == "± 0.5 mm in-plane, ± 2.5 mm between slices"
+    assert compute.format_precision({"px": 1.0}) == "± 1 px"

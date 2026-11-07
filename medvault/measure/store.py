@@ -81,6 +81,10 @@ def update(mid, **fields):
                (*[f[c] for c in cols], mid))
 
 
+def count():
+    return db.one("SELECT COUNT(*) AS n FROM measurements")["n"]
+
+
 def delete(mid):
     db.execute("DELETE FROM measurements WHERE id=?", (mid,))
 

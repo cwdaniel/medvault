@@ -12,21 +12,25 @@ import pydicom
 from fastapi import APIRouter, Body
 
 from .. import db, imaging
-from ..tags import api as tags_api, geometry
+from ..tags import geometry, validate
 from ..tags.images import Bad as _Bad, entry as _entry, geoms as _geoms
 from . import compute, spacing, store
 
 router = APIRouter(prefix="/api")
 
 MAX_LABEL = 120
-_guard, _vec, _outline, _inside = tags_api._guard, tags_api._vec, tags_api._outline, tags_api._inside
-PALETTE = tags_api.PALETTE
+_guard, _vec, _outline, _inside = validate._guard, validate._vec, validate._outline, validate._inside
+PALETTE = ("#ef4444", "#f59e0b", "#22c55e", "#06b6d4", "#3b82f6", "#a855f7", "#ec4899")
+MAX_OUTLINE = 200
+PX_SIMPLIFY_TOL = 0.25   # px: freehand jitter below this is dropped before the 200-point cap
+MM_SIMPLIFY_TOL = 0.1    # mm, for outlines drawn in the 3D view
 EDITABLE = ("label", "color")
 
 
 def _out(m):
     m = dict(m)
     m["text"] = compute.format_values(m["kind"], m["values"])
+    m["precision_text"] = compute.format_precision(m["precision"])
     return m
 
 
@@ -46,7 +50,7 @@ def _color(body):
     v = body.get("color")
     if v is None:
         return None
-    if not isinstance(v, str) or not tags_api._HEX.fullmatch(v.strip()):
+    if not isinstance(v, str) or not validate._HEX.fullmatch(v.strip()):
         raise _Bad("color must be like #ff0000")
     return v.strip().lower()
 
@@ -72,7 +76,10 @@ def _points(kind, v, n, what):
         if pts is None:
             raise _Bad("An area needs an outline of at least three points")
         return pts
-    return [_vec(p, n, what) for p in v] if isinstance(v, list) else _vec(v, n, what)
+    want = compute.KINDS[kind][0]
+    if not isinstance(v, list) or len(v) != want:
+        raise _Bad(f"A {kind} needs exactly {want} points")
+    return [_vec(p, n, what) for p in v]
 
 
 def _header(uid, i):
@@ -87,9 +94,9 @@ def _from_ras(uid, kind, body, fields):
                    "on its 2D images")
     pts = [geometry.ras_to_lps(p) for p in _points(kind, body.get("points_ras"), 3, "points_ras")]
     for p in pts:
-        tags_api._check_in_volume(geoms, p)
+        validate._check_in_volume(geoms, p)
     if kind == "area":
-        pts = geometry.simplify(pts, tags_api.MAX_OUTLINE, tags_api.MM_SIMPLIFY_TOL)
+        pts = geometry.simplify(pts, MAX_OUTLINE, MM_SIMPLIFY_TOL)
     normal = None
     if body.get("plane_normal_ras") is not None:
         n = np.asarray(geometry.ras_to_lps(_vec(body["plane_normal_ras"], 3, "plane_normal_ras")))
@@ -98,7 +105,7 @@ def _from_ras(uid, kind, body, fields):
         normal = (n / np.linalg.norm(n)).tolist()
     elif kind == "area":
         raise _Bad("plane_normal_ras is required for an area")
-    g = geoms[tags_api._nearest_image(geoms, pts[0])[0]]
+    g = geoms[validate._nearest_image(geoms, pts[0])[0]]
     voxel, axes = _voxel(g)
     fields.update(points_lps=pts, plane_normal=normal)
     fields["_calc"] = dict(points_lps=pts, voxel_mm=voxel, axes=axes, plane_normal=normal)
@@ -117,7 +124,7 @@ def _from_pixels(uid, kind, body, fields):
         if not _inside(x, y, rows, cols):
             raise _Bad("That spot is outside the image")
     if kind == "area":
-        pts = geometry.simplify(pts, tags_api.MAX_OUTLINE, tags_api.PX_SIMPLIFY_TOL)
+        pts = geometry.simplify(pts, MAX_OUTLINE, PX_SIMPLIFY_TOL)
     fields.update(sop_instance_uid=sop, frame=frame)
     if g is not None:
         lps = [geometry.pixel_to_lps(g, *p) for p in pts]
@@ -133,16 +140,47 @@ def _from_pixels(uid, kind, body, fields):
 
 # ---- display ------------------------------------------------------------------------------
 
+_SEGMENTS = {"ruler": [(0, 1)], "diameters": [(0, 1), (2, 3)], "angle": [(0, 1), (1, 2)]}
+
+
+def _line_display(kind, pts, g):
+    """Display rule for ruler / diameters / angle on an image with geometry g: drawn in full
+    when every point lies within half a slice of the plane; else where its segments cross the
+    plane; else an "n mm away" chip (nearest point) within CHIP_MM; else nothing."""
+    px = [geometry.lps_to_pixel(g, p) for p in pts]
+    d = [q[2] for q in px]
+    tol = float(g["half_tol"])
+    dist = min(abs(v) for v in d)
+    if all(abs(v) <= tol for v in d):
+        return {"mode": "full", "points": [[q[0], q[1]] for q in px], "segments": [],
+                "point": None, "dist_mm": max(abs(v) for v in d)}
+    hits = [[px[k][0], px[k][1]] for k in range(len(px)) if abs(d[k]) <= tol]
+    for a, b in _SEGMENTS[kind]:
+        if d[a] * d[b] < 0 and abs(d[a]) > tol and abs(d[b]) > tol:
+            t = d[a] / (d[a] - d[b])
+            hits.append([px[a][0] + t * (px[b][0] - px[a][0]),
+                         px[a][1] + t * (px[b][1] - px[a][1])])
+    if hits:
+        return {"mode": "intersection", "points": hits, "segments": [], "point": None,
+                "dist_mm": dist}
+    if dist <= geometry.CHIP_MM:
+        k = min(range(len(d)), key=lambda j: abs(d[j]))
+        return {"mode": "chip", "points": [], "segments": [], "point": [px[k][0], px[k][1]],
+                "dist_mm": dist}
+    return {"mode": "none", "points": [], "segments": [], "point": None, "dist_mm": dist}
+
+
 def _display(m, uid, i, g):
     """How measurement m appears on image i (geometry g) of series uid, or None."""
     if m.get("points_lps") is not None:
         if g is None:
             return None
         pts = m["points_lps"]
-        closed = m["kind"] == "area"
-        tag = {"point_lps": np.mean(np.asarray(pts, float), axis=0).tolist(),
-               "outline_lps": pts, "plane_normal": m.get("plane_normal") if closed else None}
-        return geometry.display_on_image(tag, g)
+        if m["kind"] == "area":
+            tag = {"point_lps": np.mean(np.asarray(pts, float), axis=0).tolist(),
+                   "outline_lps": pts, "plane_normal": m.get("plane_normal")}
+            return geometry.display_on_image(tag, g)
+        return _line_display(m["kind"], pts, g)
     if m.get("pixel_points") is None:
         return None
     sop, frame, _, _ = _entry(uid, i)
@@ -189,7 +227,7 @@ def create_measurement(body: dict = Body(...)):
             raise _Bad(f"kind must be one of {', '.join(compute.KINDS)}")
         label, color = _label(body), _color(body)
         fields = {"study_uid": s["study_uid"], "series_uid": uid, "kind": kind, "label": label,
-                  "color": color or PALETTE[len(store.list_for_study()) % len(PALETTE)]}
+                  "color": color or PALETTE[store.count() % len(PALETTE)]}
         if body.get("points_ras") is not None:
             _from_ras(uid, kind, body, fields)
         elif body.get("pixel_points") is not None and body.get("image_index") is not None:

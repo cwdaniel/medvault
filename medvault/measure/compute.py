@@ -9,6 +9,7 @@ import math
 import numpy as np
 
 KINDS = {"ruler": (2, 2), "diameters": (4, 4), "angle": (3, 3), "area": (3, None)}
+PERP_TOL_DEG = 10.0
 MR_UNITS = "relative brightness (no units on MRI)"
 
 
@@ -75,6 +76,15 @@ def measure(kind, points_lps=None, pixel_points=None, scale=None, voxel_mm=None,
         raise ValueError(f"A {kind} needs {need} points")
     p, s, u = _frame(points_lps, pixel_points, scale, voxel_mm, axes)
     note = (scale or {}).get("note") if points_lps is None else None
+    res = _measure(kind, p, s, u, note)
+    if u == "mm" and not np.isnan(s).any():
+        res["precision"]["in_plane_mm"] = _r(max(s[0], s[1]))
+        if s[2] > 0:
+            res["precision"]["between_slices_mm"] = _r(s[2])
+    return res
+
+
+def _measure(kind, p, s, u, note):
 
     if kind == "ruler":
         v = p[1] - p[0]
@@ -82,9 +92,13 @@ def measure(kind, points_lps=None, pixel_points=None, scale=None, voxel_mm=None,
                 "precision": {u: _r(_err(v, s))}, "note": note}
     if kind == "diameters":
         va, vb = p[1] - p[0], p[3] - p[2]
+        na, nb = np.linalg.norm(va), np.linalg.norm(vb)
+        if na > 1e-9 and nb > 1e-9 and abs(float(np.dot(va, vb))) / (na * nb) >                 math.sin(math.radians(PERP_TOL_DEG)):
+            raise ValueError("The two diameters must be at right angles.")
+        if nb > na:
+            va, vb, na, nb = vb, va, nb, na
         e = [_err(va, s), _err(vb, s)]
-        return {"values": {f"long_{u}": _r(np.linalg.norm(va)),
-                           f"short_{u}": _r(np.linalg.norm(vb))},
+        return {"values": {f"long_{u}": _r(na), f"short_{u}": _r(nb)},
                 "precision": {u: _r(None if None in e else max(e))}, "note": note}
     if kind == "angle":
         a, b = p[0] - p[1], p[2] - p[1]
@@ -108,6 +122,20 @@ def measure(kind, points_lps=None, pixel_points=None, scale=None, voxel_mm=None,
 def _num(v):
     t = f"{v:.1f}"
     return t[:-2] if t.endswith(".0") else t
+
+
+def format_precision(precision) -> str:
+    """'± 0.5 mm in-plane, ± 2.5 mm between slices' when the two differ, else a
+    single '± x mm' (or px, °, mm²); '' when unknown."""
+    pr = precision or {}
+    ip, bs = pr.get("in_plane_mm"), pr.get("between_slices_mm")
+    if ip is not None and bs is not None and abs(ip - bs) > 1e-9:
+        return f"± {_num(ip)} mm in-plane, ± {_num(bs)} mm between slices"
+    for k, unit in (("mm", " mm"), ("px", " px"), ("deg", "°"), ("mm2", " mm²"),
+                    ("px2", " px²")):
+        if pr.get(k) is not None:
+            return f"± {_num(pr[k])}{unit}"
+    return ""
 
 
 def format_values(kind, values) -> str:

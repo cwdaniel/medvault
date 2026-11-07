@@ -9,7 +9,8 @@ import math
 
 NOTE_DETECTOR = "measured at the detector — the real size is usually 5–15% smaller"
 NOTE_NONE = "no scale on this image"
-_TOMO_MODALITIES = {"CT", "MR", "PT", "NM", "US", "MG"}
+_TOMO_MODALITIES = {"CT", "MR", "PT", "NM", "US"}
+_PROJECTION = {"CR", "DX", "MG", "RF", "XA", "IO", "PX"}
 
 
 def _pair(v):
@@ -34,13 +35,20 @@ def _factor(ds):
 
 def image_scale(ds) -> dict:
     ps = _pair(ds.get("PixelSpacing"))
-    if ps:
-        calibrated = ds.get("PixelSpacingCalibrationType") is not None or \
-            (ds.get("ImagePositionPatient") is None and
-             str(ds.get("Modality", "")) not in _TOMO_MODALITIES)
-        return {"mm_per_px": (ps[0], ps[1]), "corrected": False, "note": None,
-                "kind": "calibrated" if calibrated else "tomo"}
     ips = _pair(ds.get("ImagerPixelSpacing"))
+    if ps:
+        mod = str(ds.get("Modality", ""))
+        projection = mod in _PROJECTION or (ds.get("ImagePositionPatient") is None
+                                            and mod not in _TOMO_MODALITIES)
+        if not projection and ds.get("PixelSpacingCalibrationType") is None:
+            return {"mm_per_px": (ps[0], ps[1]), "corrected": False, "note": None,
+                    "kind": "tomo"}
+        # PS3.3 10.7.1.3: on projection images PixelSpacing is calibrated only when a
+        # calibration type is given or it differs from the detector's ImagerPixelSpacing.
+        # The app states no text for the calibrated case (note stays None).
+        if ds.get("PixelSpacingCalibrationType") is not None or ips is None or                 max(abs(a - b) for a, b in zip(ps, ips)) > 1e-6:
+            return {"mm_per_px": (ps[0], ps[1]), "corrected": False, "note": None,
+                    "kind": "calibrated"}
     if ips:
         f = _factor(ds)
         if f:

@@ -21,38 +21,19 @@ from fastapi.responses import JSONResponse, Response
 from .. import db, imaging
 from ..compare import store as compare_store
 from . import geometry, mapping, render, store
+from .validate import (MAX_RAW_OUTLINE, MAX_TEXT, MAX_TITLE, _HEX, _NO_STORE, _check_in_volume,  # noqa: F401
+                       _color, _err, _guard, _inside, _nearest_image, _num, _ok, _opt_text,
+                       _outline, _vec)
 from .images import Bad as _Bad, entry as _entry, geoms as _geoms, index_of as _index_of
 
 log = logging.getLogger("medvault.tags.api")
 router = APIRouter(prefix="/api")
 
-MAX_RAW_OUTLINE = 2000
 MAX_OUTLINE = 200
 PX_SIMPLIFY_TOL = 0.25   # px: freehand jitter below this is dropped before the 200-point cap
 MM_SIMPLIFY_TOL = 0.1    # mm, for outlines drawn in the 3D view
-MAX_TITLE = 120
-MAX_TEXT = 4000
 PALETTE = ("#ef4444", "#f59e0b", "#22c55e", "#06b6d4", "#3b82f6", "#a855f7", "#ec4899")
-_HEX = re.compile(r"#[0-9a-fA-F]{6}")
 EDITABLE = ("title", "note", "question", "status", "answer", "color")
-_NO_STORE = {"Cache-Control": "no-store"}
-
-
-def _err(msg, status=400):
-    return JSONResponse({"error": msg}, status, headers=_NO_STORE)
-
-
-def _ok(obj):
-    return JSONResponse(obj, headers=_NO_STORE)
-
-
-def _guard(fn):
-    try:
-        return _ok(fn())
-    except _Bad as e:
-        return _err(str(e), e.status)
-    except ValueError as e:
-        return _err(str(e), 400)
 
 
 def _series(uid):
@@ -77,57 +58,6 @@ def _date(v):
 # ---- per-image facts ----------------------------------------------------------------------
 
 # ---- input validation ---------------------------------------------------------------------
-
-def _num(v, what):
-    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
-        raise _Bad(f"{what} must be numbers")
-    return float(v)
-
-
-def _vec(v, n, what):
-    if not isinstance(v, (list, tuple)) or len(v) != n:
-        raise _Bad(f"{what} must be a list of {n} numbers")
-    return [_num(x, what) for x in v]
-
-
-def _outline(v, n, what):
-    if v is None or v == []:
-        return None
-    if not isinstance(v, list):
-        raise _Bad(f"{what} must be a list of points")
-    if len(v) > MAX_RAW_OUTLINE:
-        raise _Bad(f"The outline has too many points (at most {MAX_RAW_OUTLINE})")
-    pts = [_vec(p, n, what) for p in v]
-    if len(pts) < 3:
-        raise _Bad("An outline needs at least three points")
-    return pts
-
-
-def _inside(x, y, rows, cols):
-    return -0.5 <= x <= cols - 0.5 and -0.5 <= y <= rows - 0.5
-
-
-def _nearest_image(geoms, p):
-    """(i, x, y, dist) of the geometric image whose plane is nearest to LPS point p."""
-    best = None
-    for i, g in enumerate(geoms):
-        if g is None:
-            continue
-        d = float(np.dot(np.asarray(p) - np.asarray(g["origin"]), g["normal"]))
-        if best is None or abs(d) < abs(best[3]):
-            best = (i, *geometry.lps_to_pixel(g, p)[:2], d)
-    return best
-
-
-def _check_in_volume(geoms, p):
-    hit = _nearest_image(geoms, p)
-    if hit is None:
-        raise _Bad("This series has no 3D position information")
-    i, x, y, d = hit
-    g = geoms[i]
-    if abs(d) > g["half_tol"] * 1.01 + 1e-3 or not _inside(x, y, g["rows"], g["cols"]):
-        raise _Bad("That spot is outside this scan")
-
 
 def _from_pixels(uid, body, fields):
     i = body.get("image_index")
@@ -176,29 +106,6 @@ def _from_ras(uid, body, fields):
             raise _Bad("plane_normal_ras must not be zero")
         normal = (n / np.linalg.norm(n)).tolist()
     fields.update(point_lps=point, outline_lps=outline, plane_normal=normal)
-
-
-def _opt_text(body, key):
-    v = body.get(key)
-    if v is None:
-        return None
-    if not isinstance(v, str):
-        raise _Bad(f"{key} must be text")
-    v = v.strip()
-    limit = MAX_TITLE if key == "title" else MAX_TEXT
-    if len(v) > limit:
-        raise _Bad(f"{key} is too long (at most {limit} characters)")
-    return v
-
-
-def _color(body):
-    """#rrggbb from the body (400 when malformed); None when absent."""
-    v = _opt_text(body, "color")
-    if v is None:
-        return None
-    if not _HEX.fullmatch(v):
-        raise _Bad("color must be like #ff0000")
-    return v.lower()
 
 
 # ---- display ------------------------------------------------------------------------------
