@@ -246,10 +246,15 @@ export function View3D({ series, initialLayout = "render" }: { series: SeriesDet
       if (!d || Math.hypot(e.clientX - d[0], e.clientY - d[1]) > 4 || !nv.volumes.length) return
       const r = canvas.getBoundingClientRect(), dpr = nv.uiData.dpr || 1
       if (nv.inRenderTile((e.clientX - r.left) * dpr, (e.clientY - r.top) * dpr) < 0) return
+      // NiiVue draws meshes in its pick pass too: hide the slice-plane mesh for that one draw, so a
+      // click picks the scan, never a plane floating in empty space
+      const mesh = meshRef.current, meshShown = !!mesh?.visible
+      if (mesh) mesh.visible = false
       nv.uiData.mouseDepthPicker = true
       renderPick = true
       nv.drawScene()
       renderPick = false
+      if (mesh) mesh.visible = meshShown
       nv.drawScene()
     }
     canvas.addEventListener("pointermove", onMove)
@@ -450,7 +455,7 @@ export function View3D({ series, initialLayout = "render" }: { series: SeriesDet
   const onCorner = () => {
     const nv = nvRef.current
     const octant = nv ? facingOctant(nv.scene.renderAzimuth, nv.scene.renderElevation) : EXPLORE_DEFAULT.octant
-    setExplore((x) => ({ ...x, cut: true, linked: true, corner: true, octant }))
+    setExplore((x) => ({ ...x, cut: true, linked: true, corner: true, octant, flip: false }))
   }
   const where = `${series.body_part ?? ""} ${series.description ?? ""}`
   // (brain MRs are often tagged CSPINE / NECK by the scanner)

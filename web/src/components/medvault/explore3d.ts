@@ -99,7 +99,7 @@ export function toDAE(n: Vec3, d: number): number[] {
   return [d, azi, elev]
 }
 
-/** Inverse check of toDAE: NiiVue's own normal for a [d, azi, elev] (used by tests/debugging). */
+/** Inverse of toDAE: NiiVue's own plane normal for a [d, azi, elev] (isRemoved mirrors its shader test with it). */
 export function daeNormal(dae: number[]): Vec3 {
   const phi = -dae[2] * D2R, th = ((dae[1] + 180 - 90) % 360) * D2R
   return [Math.cos(phi) * Math.cos(th), Math.cos(phi) * Math.sin(th), Math.sin(phi)]

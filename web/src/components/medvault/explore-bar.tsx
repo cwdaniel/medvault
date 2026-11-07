@@ -101,7 +101,7 @@ export function ExploreBar({ e, set, depth, onDepth, onCorner, disabled, noun, h
         {(Object.keys(PRESETS) as Preset[]).map((p) => (
           <Toggle key={p} on={preset === p} onClick={() => pick(p)} disabled={disabled}
             tip={e.linked ? `${PRESET_TEXT[p].tip} Linked: the cut follows the ${PRESETS[p].axis} slice.` : PRESET_TEXT[p].tip}>
-            {PRESET_TEXT[p].label}
+            {p === "side" && preset === "side" && e.flip ? "Side (R)" : PRESET_TEXT[p].label}
           </Toggle>
         ))}
         <Toggle on={e.cut && e.linked && e.corner} onClick={onCorner} disabled={disabled}
@@ -113,13 +113,15 @@ export function ExploreBar({ e, set, depth, onDepth, onCorner, disabled, noun, h
             : `How far the cut goes in, from the surface (left) right through to the far side (right). Drag the ${noun} meanwhile to see the cut from any angle.`}
           onValueChange={onDepth} />
         <Toggle on={e.flip} disabled={disabled || !e.cut}
-          onClick={() => set((x) => (x.corner ? { ...x, octant: [-x.octant[0], -x.octant[1], -x.octant[2]] } : { ...x, flip: !x.flip }))}
+          // a corner flips by removing the opposite octant; its e.flip only records "flipped" for this button
+          onClick={() => set((x) => (x.corner ? { ...x, octant: [-x.octant[0], -x.octant[1], -x.octant[2]], flip: !x.flip } : { ...x, flip: !x.flip }))}
           tip={e.corner ? "Remove the opposite corner instead" : "Keep the other half: cut from the opposite side"}>
           <FlipHorizontal2Icon /> Flip side
         </Toggle>
         <Toggle on={e.linked} disabled={disabled}
           onClick={() => set((x) => {
-            if (x.linked) return { ...x, linked: false, corner: false, depth }
+            // leaving a corner: its flip was about the octant, not the cut direction
+            if (x.linked) return { ...x, linked: false, corner: false, flip: x.corner ? false : x.flip, depth }
             const axis = dominantAxis(x)
             const p = (Object.keys(PRESETS) as Preset[]).find((k) => PRESETS[k].axis === axis)!
             return { ...x, linked: true, cut: true, az: PRESETS[p].az, el: PRESETS[p].el }
