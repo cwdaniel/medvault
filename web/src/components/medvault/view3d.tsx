@@ -19,7 +19,7 @@ import {
   AXES, AXIS_INDEX, EXPLORE_DEFAULT, NO_CLIP, cameraDir, clipPlanesFor, crossForDepth, dominantAxis, facingOctant,
   isRemoved, linkedDepth, planeMesh, type Explore, type Vec3,
 } from "./explore3d"
-import { maxOf, minOf, prettyName, presetsFor, writeMasked, type OnlyMode, type Structure } from "./show-only"
+import { minOf, prettyName, sameGrid, presetsFor, writeMasked, type OnlyMode, type Structure } from "./show-only"
 import { ShowOnlyPanel } from "./show-only-panel"
 import { useMV } from "./store"
 
@@ -150,6 +150,8 @@ export function View3D({ series, initialLayout = "render" }: { series: SeriesDet
   const [onlyMode, setOnlyMode] = React.useState<OnlyMode>("hide")
   const [fade, setFade] = React.useState(0.7)
   const [canFilter, setCanFilter] = React.useState(false)
+  const [gridOff, setGridOff] = React.useState(false) // labels exist but don't line up with the scan
+  const [winTick, setWinTick] = React.useState(0) // NiiVue right-drag changed the display window
   const maskRef = React.useRef<Mask | null>(null)
   const onlyRef = React.useRef<ReadonlySet<number> | null>(null)
   // Map structures (MR without labels): POST /segment, then follow the job in the store's polling
@@ -157,6 +159,9 @@ export function View3D({ series, initialLayout = "render" }: { series: SeriesDet
   const [segJob, setSegJob] = React.useState<number | null>(null)
   const [segErr, setSegErr] = React.useState("")
   const [segBusy, setSegBusy] = React.useState(false)
+
+  // a new structure map (e.g. re-mapped after a mismatch) replaces the totalseg finding: reload
+  const segStamp = series.findings.find((f) => f.kind === "totalseg")?.created_at ?? 0
 
   // ---- create NiiVue on a fresh canvas, load volume (+ labels); dispose on unmount ----------
   React.useEffect(() => {
@@ -254,6 +259,8 @@ export function View3D({ series, initialLayout = "render" }: { series: SeriesDet
     }
     // anything NiiVue itself does to the clip planes (right-drag in the render rotates the active
     // plane, scroll over the render would move its depth) is undone: the Explore row owns the cut
+    // Fade works in the display window: re-fade when a right-drag changes it
+    nv.onIntensityChange = () => { if (alive) setWinTick((t) => t + 1) }
     nv.onClipPlaneChange = () => writeClipPlanes(nv, appliedRef.current.planes)
 
     // hover: NiiVue only reports clicks, so look the label up ourselves on the 2D slice tiles
@@ -370,11 +377,12 @@ export function View3D({ series, initialLayout = "render" }: { series: SeriesDet
           })
           setLabelLut(nv.volumes[1], list, null)
           nv.updateGLVolume()
-          // Show only needs the labels on the scan's own voxel grid (the backend writes them so)
-          const L = nv.volumes[1], V = nv.volumes[0]
-          const same = !!L.img && !!V.img && L.img.length === V.img.length && [1, 2, 3].every((i) => L.hdr?.dims[i] === V.hdr?.dims[i])
-          if (same) maskRef.current = { labels: L.img as Voxels, max: maxOf(L.img as Voxels), orig: null, bg: null, lutFiltered: false }
+          // Show only needs the labels on the scan's own voxel grid. selected[] is sized by the
+          // largest labels.json id; a stray voxel value above it simply counts as "not selected".
+          const same = sameGrid(nv.volumes[1], nv.volumes[0])
+          if (same) maskRef.current = { labels: nv.volumes[1].img as Voxels, max: ids.length ? ids[ids.length - 1] : 0, orig: null, bg: null, lutFiltered: false }
           setCanFilter(same)
+          setGridOff(!same)
           setLegend(list)
           setHasLabelVol(true)
         }
@@ -409,7 +417,7 @@ export function View3D({ series, initialLayout = "render" }: { series: SeriesDet
       } catch { /* ignore */ }
       canvas.remove()
     }
-  }, [uid, series.has_labels])
+  }, [uid, series.has_labels, segStamp])
 
   // the canvas is created by the effect above; keep its accessible name current separately
   const desc = series.description
@@ -434,6 +442,9 @@ export function View3D({ series, initialLayout = "render" }: { series: SeriesDet
   React.useEffect(() => { exploreRef.current = explore }, [explore])
   React.useEffect(() => { onlyRef.current = only }, [only])
 
+  // a fade depends on the display window (presets, brightness / contrast, right-drag); a hide doesn't.
+  // (This effect is declared before the window effect below, but its debounced work runs after it.)
+  const fadeWin = onlyMode === "fade" && only ? `${preset}|${bri}|${con}|${wlTick}|${winTick}` : ""
   // Show only… -> the scan's voxels + the label colours. The first filter keeps an untouched copy
   // of the scan; each change rewrites the scan's own array from it in one pass (show-only.ts),
   // then NiiVue re-uploads the textures. Debounced so ticking boxes / dragging Fade stays smooth.
@@ -453,14 +464,17 @@ export function View3D({ series, initialLayout = "render" }: { series: SeriesDet
         if (m.bg === null) m.bg = minOf(m.orig)
         const sel = new Uint8Array(m.max + 1)
         for (const id of only) if (id >= 0 && id <= m.max) sel[id] = 1
-        writeMasked(img, m.orig, m.labels, sel, m.bg, onlyMode, fade)
+        // Fade dims toward the display window's floor (cal_min, converted to raw voxel units)
+        const v0 = nv.volumes[0], slope = v0.hdr?.scl_slope || 1, inter = v0.hdr?.scl_inter || 0
+        const lo = Math.max(m.bg, ((v0.cal_min ?? m.bg) - inter) / slope)
+        writeMasked(img, m.orig, m.labels, sel, m.bg, onlyMode, fade, Number.isFinite(lo) ? lo : m.bg)
       }
       setLabelLut(nv.volumes[1], legend, only)
       m.lutFiltered = !!only
       nv.updateGLVolume()
     }, 120)
     return () => clearTimeout(t)
-  }, [only, onlyMode, fade, legend, phase])
+  }, [only, onlyMode, fade, legend, phase, fadeWin])
 
   // cut + slice planes -> NiiVue, whenever the controls or the crosshair (= the 2D slices) change
   React.useEffect(() => {
@@ -608,6 +622,22 @@ export function View3D({ series, initialLayout = "render" }: { series: SeriesDet
                 title="Show only some structures (e.g. just the brain or the spine): strip skin, skull and the rest away">
                 <ListFilterIcon /> Show only…{only && !onlyOpen ? ` (${only.size} of ${legend.length})` : ""}
               </Button>
+            )}
+            {gridOff && (
+              <>
+                <span className="ml-1 text-[11px] text-flag" role="status">Structure map doesn&apos;t line up with this scan — re-map it</span>
+                {series.can_segment && (job?.status === "queued" || job?.status === "running" ? (
+                  <span className="flex items-center gap-1.5 text-[11px] text-muted-foreground" aria-live="polite">
+                    <Loader2Icon className="size-3.5 animate-spin" /> Mapping structures… this runs on your PC
+                  </span>
+                ) : (
+                  <Button size="xs" variant="ghost" onClick={mapStructures} disabled={!ready || segBusy}
+                    title="Map the structures again on this scan with TotalSegmentator">
+                    {segBusy ? <Loader2Icon className="animate-spin" /> : <SparklesIcon />} Map structures (about a minute)
+                  </Button>
+                ))}
+                {segErr && <span className="text-[11px] text-flag" role="alert">{segErr}</span>}
+              </>
             )}
           </>
         )}

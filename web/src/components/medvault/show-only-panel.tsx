@@ -10,6 +10,9 @@ import { Button } from "@/components/ui/button"
 import { Slider } from "@/components/ui/slider"
 import type { OnlyMode, OnlyPreset, Structure } from "./show-only"
 
+const FADE_TIP = "How much dimmer everything that isn't ticked gets (within the current brightness/contrast): " +
+  "30% = a bit dimmer, 50% = a quarter as bright, 70% = faint but still visible (see-through in 3D), 100% = gone, same as Hide"
+
 const sameSet = (a: ReadonlySet<number>, ids: number[]) => a.size === ids.length && ids.every((i) => a.has(i))
 
 export function ShowOnlyPanel({ list, presets, only, setOnly, mode, setMode, fade, setFade, onClose }: {
@@ -79,20 +82,22 @@ export function ShowOnlyPanel({ list, presets, only, setOnly, mode, setMode, fad
       <div className="mt-1.5 border-t border-white/15 pt-1.5">
         <div className="flex gap-1" role="radiogroup" aria-label="What happens to the rest">
           {([["hide", "Hide everything else", "Remove everything that isn't ticked from the scan, including skin and skull"],
-            ["fade", "Fade everything else", "Keep the rest faintly visible, faded by the amount below"]] as const).map(([m, label, tip]) => (
+            ["fade", "Fade everything else", "Keep the rest visible but dimmer, by the Fade amount below (100% = same as Hide)"]] as const).map(([m, label, tip]) => (
             <Button key={m} size="xs" variant="ghost" role="radio" aria-checked={mode === m} title={tip} onClick={() => setMode(m)}
               className={`${btn} ${mode === m ? "bg-white/25" : "bg-white/5"}`}>{label}</Button>
           ))}
         </div>
         {mode === "fade" && (
-          <label className="mt-1.5 flex items-center gap-2 text-[11px] text-white/75">Fade
+          <label className="mt-1.5 flex items-center gap-2 text-[11px] text-white/75" title={FADE_TIP}>Fade
             <Slider className="w-28 shrink-0 data-horizontal:w-28" min={0} max={1} step={0.05} value={[fade]} aria-label="Fade amount"
               onValueChange={(v) => setFade(Array.isArray(v) ? v[0] : (v as number))} />
             <span className="w-8 text-right tabular-nums">{Math.round(fade * 100)}%</span>
           </label>
         )}
         <p className="mt-1 text-[11px] leading-snug text-white/55">
-          {only ? "Only the ticked structures keep their full scan." : "Untick structures, or pick a preset, to strip the rest away."}
+          {!only ? "Untick structures, or pick a preset, to strip the rest away."
+            : mode === "fade" ? "Fade: 30% a bit dimmer · 50% a quarter as bright · 70% faint (see-through in 3D) · 100% gone."
+            : "Only the ticked structures keep their full scan."}
         </p>
       </div>
     </div>
