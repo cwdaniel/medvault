@@ -55,7 +55,7 @@ def labels(uid: str):
     if err:
         return err
     if not got:
-        return _err("No organ labels for this series (only analysed CT scans have them)")
+        return _err("No structure labels for this series (only analysed CT scans and MRIs with mapped structures have them)")
     return _nifti(got[0])
 
 
@@ -65,7 +65,7 @@ def labels_json(uid: str):
     if err:
         return err
     if not got:
-        return _err("No organ labels for this series (only analysed CT scans have them)")
+        return _err("No structure labels for this series (only analysed CT scans and MRIs with mapped structures have them)")
     return JSONResponse(got[1], headers=_HEADERS)
 
 
@@ -76,5 +76,5 @@ def labels_colors(uid: str):
     if err:
         return err
     if not got:
-        return _err("No organ labels for this series (only analysed CT scans have them)")
+        return _err("No structure labels for this series (only analysed CT scans and MRIs with mapped structures have them)")
     return JSONResponse(analysis.label_colors(got[1].keys()), headers=_HEADERS)

@@ -166,7 +166,8 @@ def series(uid: str):
         s.update(volume3d.flags(s))  # header-only; the volume itself is built on first request
     except Exception:
         log.exception("3D availability check failed for %s", uid)
-        s.update({"has_3d": False, "has_labels": False})
+        s.update({"has_3d": False, "has_labels": False, "can_segment": False})
+    s["segment_job"] = jobs.segment_pending(uid)  # queued/running MR structure mapping, or None
     fs = db.rows("SELECT * FROM findings WHERE series_uid=? ORDER BY kind, image_index, created_at", (uid,))
     for f in fs:
         if f["kind"] in ("vision", "question"):
@@ -246,8 +247,26 @@ def do_analyze(body: dict = Body(...)):
     uid = body.get("study_uid")
     if not db.one("SELECT 1 x FROM studies WHERE study_uid=?", (uid,)):
         raise HTTPException(404)
-    steps = body.get("steps") or ["vision", "totalseg", "summary"]
+    steps = body.get("steps") or list(jobs.DEFAULT_STEPS)
+    if "totalseg_mr" in steps and any(jobs.segment_pending(u) for u in body.get("series_uids") or []):
+        raise HTTPException(409, "Structure mapping is already queued or running for this series")
     return {"job": jobs.enqueue_analysis(uid, body.get("series_uids"), steps)}
+
+
+@app.post("/api/series/{uid}/segment")
+def segment(uid: str):
+    """Map structures (brain, spinal cord, vertebrae, ...) on one MR series with TotalSegmentator
+    total_mr, for the 3D view's "show only" choices. Runs on the AI worker like any analysis."""
+    s = _series_or_404(uid)
+    reason = analysis.can_segment_mr(s)
+    if reason == analysis.HIDDEN_REASON:
+        raise HTTPException(400, reason)
+    if reason:
+        raise HTTPException(400, f"Can't map structures on this series: {reason}")
+    jid = jobs.enqueue_segment(s["study_uid"], uid)
+    if jid is None:
+        raise HTTPException(409, "Structure mapping is already queued or running for this series")
+    return {"job": jid}
 
 
 @app.post("/api/ask")

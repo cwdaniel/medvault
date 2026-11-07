@@ -13,6 +13,32 @@ _import_q = queue.Queue()
 _ai_q = queue.Queue()
 _compare_q = queue.Queue()
 
+DEFAULT_STEPS = ("vision", "totalseg", "totalseg_mr", "summary")
+
+# series_uid -> job id of a queued / running MR structure-mapping job (for the 409 on
+# POST /api/series/{uid}/segment)
+_mr_pending = {}
+_mr_lock = threading.Lock()
+
+
+def segment_pending(series_uid):
+    """Job id of a queued or running total_mr job for this series, else None."""
+    with _mr_lock:
+        return _mr_pending.get(series_uid)
+
+
+def _mr_mark(uids, jid):
+    with _mr_lock:
+        for u in uids:
+            if not _mr_pending.get(u):  # keep an earlier job's claim
+                _mr_pending[u] = jid
+
+
+def _mr_done(jid):
+    with _mr_lock:
+        for u in [u for u, j in _mr_pending.items() if j == jid]:
+            del _mr_pending[u]
+
 
 def enqueue_import(path, label=None, auto_analyze=None):
     jid = db.new_job("import", label or str(path), "Waiting to import")
@@ -20,11 +46,39 @@ def enqueue_import(path, label=None, auto_analyze=None):
     return jid
 
 
-def enqueue_analysis(study_uid, series_uids=None, steps=("vision", "totalseg", "summary")):
+def enqueue_analysis(study_uid, series_uids=None, steps=DEFAULT_STEPS):
+    """steps: "vision", "totalseg" (CT), "totalseg_mr" (MR structure map: the study's
+    analysis.mr_auto_pick when series_uids is None, else every eligible MR in series_uids),
+    "summary"."""
     study = db.one("SELECT description FROM studies WHERE study_uid=?", (study_uid,))
     jid = db.new_job("analyze", (study or {}).get("description") or study_uid, "Waiting for the AI")
+    if "totalseg_mr" in steps:
+        if series_uids:
+            _mr_mark(series_uids, jid)
+        else:
+            try:  # claim the auto-pick now, so POST /segment answers 409 while it is queued
+                pick = analysis.mr_auto_pick(study_uid)
+            except Exception:
+                log.exception("MR auto-pick failed")
+                pick = None
+            if pick:
+                _mr_mark([pick], jid)
     _ai_q.put((jid, study_uid, series_uids, tuple(steps)))
     return jid
+
+
+def enqueue_segment(study_uid, series_uid):
+    """Queue total_mr on one series; None (nothing queued) if one is already queued/running."""
+    with _mr_lock:
+        if series_uid in _mr_pending:
+            return None
+        _mr_pending[series_uid] = 0  # reserved; enqueue_analysis fills in the job id
+    try:
+        return enqueue_analysis(study_uid, [series_uid], ("totalseg_mr",))
+    except Exception:
+        with _mr_lock:
+            _mr_pending.pop(series_uid, None)
+        raise
 
 
 def _import_worker():
@@ -52,48 +106,75 @@ def _import_worker():
 
 def _ai_worker():
     while True:
-        jid, study_uid, series_uids, steps = _ai_q.get()
-        try:
-            db.update_job(jid, "running", "Starting")
-            series = db.rows("SELECT * FROM series WHERE study_uid=? AND hidden=0 "
-                             "ORDER BY series_number", (study_uid,))
-            if series_uids:
-                series = [s for s in series if s["series_uid"] in series_uids]
-            series = [s for s in series if (s["num_files"] or 0) > 0]
-            n = max(len(series), 1)
-            errors = []
-            vision_dead = False
-            for k, s in enumerate(series):
-                def prog(frac, msg, k=k):
-                    db.update_job(jid, progress=(k + frac) / n * 0.95, message=msg)
+        run_analysis(*_ai_q.get())
 
-                if "totalseg" in steps:
-                    try:
-                        analysis.totalseg_series(s["series_uid"], prog)
-                    except Exception as e:
-                        log.exception("totalseg failed")
-                        errors.append(f"TotalSegmentator ({s['description']}): {e}")
-                if "vision" in steps and not vision_dead:
-                    try:
-                        analysis.vision_series(s["series_uid"], prog)
-                    except ollama_client.VisionUnsupported as e:
-                        errors.append(str(e))
-                        vision_dead = True
-                    except Exception as e:
-                        log.exception("vision failed")
-                        errors.append(f"MedGemma ({s['description']}): {e}")
-            if "summary" in steps:
-                try:
-                    analysis.summarize_study(study_uid, lambda f, m: db.update_job(jid, progress=0.96, message=m))
-                except Exception as e:
-                    errors.append(f"Summary: {e}")
-            if errors:
-                db.update_job(jid, "error", " | ".join(errors)[:1500], 1)
+
+def run_analysis(jid, study_uid, series_uids, steps):
+    """One analysis job (the AI worker loop body); never raises. One thing at a time on the
+    GPU: every step runs here, in this one worker thread."""
+    try:
+        db.update_job(jid, "running", "Starting")
+        series = db.rows("SELECT * FROM series WHERE study_uid=? AND hidden=0 "
+                         "ORDER BY series_number", (study_uid,))
+        if series_uids:
+            series = [s for s in series if s["series_uid"] in series_uids]
+        series = [s for s in series if (s["num_files"] or 0) > 0]
+        n = max(len(series), 1)
+        mr_targets = set()
+        if "totalseg_mr" in steps:
+            if series_uids:
+                mr_targets = {s["series_uid"] for s in series}
             else:
-                db.update_job(jid, "done", f"Analyzed {len(series)} series", 1)
-        except Exception as e:
-            log.error(traceback.format_exc())
-            db.update_job(jid, "error", f"Analysis failed: {e}")
+                try:
+                    pick = analysis.mr_auto_pick(study_uid)
+                except Exception:
+                    log.exception("MR auto-pick failed")
+                    pick = None
+                mr_targets = {pick} if pick else set()
+                _mr_mark(mr_targets, jid)
+                # nothing changed since the last run: keep the labels, don't re-segment
+                mr_targets = {u for u in mr_targets if not analysis.mr_labels_current(u)}
+        errors = []
+        vision_dead = False
+        for k, s in enumerate(series):
+            def prog(frac, msg, k=k):
+                db.update_job(jid, progress=(k + frac) / n * 0.95, message=msg)
+
+            if "totalseg" in steps:
+                try:
+                    analysis.totalseg_series(s["series_uid"], prog)
+                except Exception as e:
+                    log.exception("totalseg failed")
+                    errors.append(f"TotalSegmentator ({s['description']}): {e}")
+            if s["series_uid"] in mr_targets:
+                try:
+                    analysis.totalseg_mr_series(s["series_uid"], prog)
+                except Exception as e:
+                    log.exception("totalseg_mr failed")
+                    errors.append(f"TotalSegmentator MR ({s['description']}): {e}")
+            if "vision" in steps and not vision_dead:
+                try:
+                    analysis.vision_series(s["series_uid"], prog)
+                except ollama_client.VisionUnsupported as e:
+                    errors.append(str(e))
+                    vision_dead = True
+                except Exception as e:
+                    log.exception("vision failed")
+                    errors.append(f"MedGemma ({s['description']}): {e}")
+        if "summary" in steps:
+            try:
+                analysis.summarize_study(study_uid, lambda f, m: db.update_job(jid, progress=0.96, message=m))
+            except Exception as e:
+                errors.append(f"Summary: {e}")
+        if errors:
+            db.update_job(jid, "error", " | ".join(errors)[:1500], 1)
+        else:
+            db.update_job(jid, "done", f"Analyzed {len(series)} series", 1)
+    except Exception as e:
+        log.error(traceback.format_exc())
+        db.update_job(jid, "error", f"Analysis failed: {e}")
+    finally:
+        _mr_done(jid)
 
 
 def enqueue_compare(set_id):
