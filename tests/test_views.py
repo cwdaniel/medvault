@@ -19,10 +19,16 @@ def png_bytes(w=32, h=24, color=(200, 30, 30)):
     return buf.getvalue()
 
 
-def upload(c, data, **form):
-    form.setdefault("series_uid", "UR")
-    return c.post("/api/captures", files={"file": ("shot.png", data, "image/png")},
-                  data={k: str(v) for k, v in form.items()})
+def upload(c, data, ctype="image/png", **query):
+    """POST the PNG as the raw body, ids in the query string."""
+    query.setdefault("series_uid", "UR")
+    return c.post("/api/captures", content=data, headers={"content-type": ctype},
+                  params={k: str(v) for k, v in query.items()})
+
+
+def leftovers():
+    d = config.DATA_DIR / "captures"
+    return sorted(p.name for p in d.iterdir()) if d.exists() else []
 
 
 def test_views_crud_and_mapped(pair):
@@ -99,16 +105,19 @@ def test_capture_upload_rejects_non_png(pair):
     c, _ = pair
     buf = io.BytesIO()
     Image.new("RGB", (8, 8)).save(buf, "JPEG")
-    for data in (buf.getvalue(), b"GIF89a" + b"\0" * 40, b"\x89PNG\r\n\x1a\n" + b"\0" * 4, b""):
+    sig = b"\x89PNG\r\n\x1a\n"
+    for data in (buf.getvalue(), b"GIF89a" + bytes(40), sig + bytes(4), b"",
+                 sig + bytes(4) + b"IHDX" + bytes(40)):
         r = upload(c, data)
         assert r.status_code == 400 and r.json()["error"] == "That file is not a PNG picture"
-    assert c.post("/api/captures", content=png_bytes(),
-                  headers={"content-type": "image/png"}).status_code == 400
-    assert c.post("/api/captures", files={"other": ("a.png", png_bytes(), "image/png")},
-                  data={"series_uid": "UR"}).status_code == 400
+    # the body must be the PNG itself (no multipart forms)
+    assert upload(c, png_bytes(), ctype="multipart/form-data; boundary=x").status_code == 415
+    assert c.post("/api/captures", files={"file": ("a.png", png_bytes(), "image/png")},
+                  params={"series_uid": "UR"}).status_code == 415
+    assert upload(c, png_bytes(), study_uid="SE").status_code == 400  # series not in that study
+    assert upload(c, png_bytes(), approximate="maybe").status_code == 400
     assert views_store.list_captures() == []
-    assert not (config.DATA_DIR / "captures").exists() or \
-        list((config.DATA_DIR / "captures").iterdir()) == []
+    assert leftovers() == []  # no temporary file left behind
 
 
 def test_capture_size_limit(pair, monkeypatch):
@@ -117,12 +126,30 @@ def test_capture_size_limit(pair, monkeypatch):
     # keep the scratch small: the same check with a 4 kB limit
     monkeypatch.setattr(views_api, "MAX_CAPTURE_BYTES", 4096)
     small = png_bytes()
-    big = small + b"\0" * (4097 - len(small))  # a PNG header with trailing bytes
-    assert upload(c, small).status_code == 200
-    r = upload(c, big)
+    exact = small + bytes(4096 - len(small))
+    assert upload(c, exact).status_code == 200
+    r = upload(c, exact + bytes(1))  # declared too big: refused before reading
     assert r.status_code == 413 and "too big" in r.json()["error"]
-    monkeypatch.setattr(views_api, "FORM_SLACK", 0)
-    r = c.post("/api/captures", content=b"x" * 5000,
-               headers={"content-type": "multipart/form-data; boundary=b"})
+
+    def chunks():  # no Content-Length: counted while streaming
+        yield exact
+        yield bytes(10)
+    r = c.post("/api/captures", content=chunks(), headers={"content-type": "image/png"},
+               params={"series_uid": "UR"})
     assert r.status_code == 413
     assert len(views_store.list_captures()) == 1
+    assert leftovers() == [f"{views_store.list_captures()[0]['id']}.png"]
+
+
+def test_capture_approximate_flag(pair):
+    c, _ = pair
+    v = c.post("/api/views", json={"series_uid": "UR", "name": "n", "camera": CAM}).json()
+    own = upload(c, png_bytes(), view_id=v["id"]).json()
+    mapped = upload(c, png_bytes(), series_uid="UE", view_id=v["id"]).json()
+    told = upload(c, png_bytes(), approximate=1).json()
+    assert (own["approximate"], mapped["approximate"], told["approximate"]) == (False, True, True)
+    # stored: still approximate after the view (and its study) is gone
+    c.delete("/api/studies/SR")
+    assert c.get(f"/api/captures/{mapped['id']}").json()["approximate"] is True
+    g = c.get(mapped["url"])
+    assert g.status_code == 200 and g.headers["x-content-type-options"] == "nosniff"

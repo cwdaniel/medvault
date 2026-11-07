@@ -6,18 +6,21 @@ opaque JSON for the web app. GET /views/{id}/mapped?series= moves the camera ont
 of a compare set through tags.mapping: position and target as points, up as a direction; the
 result is always approximate.
 
-A capture is a full-size PNG of a viewport, uploaded as multipart/form-data (field "file", plus
-series_uid and optional view_id / measurement_id), checked by its magic bytes and limited to
-MAX_CAPTURE_BYTES. Files live at DATA_DIR/captures/<id>.png. Errors are JSON {"error": "..."}.
+A capture is a full-size PNG of a viewport, POSTed as the raw request body (Content-Type
+image/png; ids in the query string). It is streamed to a temporary file under captures/ while
+the bytes are counted (413 above MAX_CAPTURE_BYTES), its PNG signature + IHDR are checked on the
+first 24 bytes, then the row is inserted and the file renamed to DATA_DIR/captures/<id>.png.
+Errors are JSON {"error": "..."}.
 """
 import json
 import math
-import re
 import struct
+import uuid
 
 import numpy as np
 from fastapi import APIRouter, Body, Request
 from fastapi.responses import FileResponse
+from starlette.concurrency import run_in_threadpool
 
 from .. import db
 from ..measure import store as measure_store
@@ -32,7 +35,6 @@ MAX_STATE_BYTES = 64 * 1024
 MAX_CAPTURE_BYTES = 20 * 1024 * 1024
 MAX_CAPTURE_SIDE = 16384
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
-FORM_SLACK = 64 * 1024  # multipart headers and the small form fields around the file
 EDITABLE = ("name", "camera", "layout", "state")
 _guard, _vec = validate._guard, validate._vec
 
@@ -182,41 +184,11 @@ def mapped_view(vid: int, series: str | None = None):
 
 # ---- captures ------------------------------------------------------------------------------
 
-_DISPO_NAME = re.compile(r'(?:^|;)\s*name="([^"]*)"', re.I)
-
-
-def parse_multipart(content_type, body):
-    """{field name: bytes} of a multipart/form-data body (no python-multipart dependency)."""
-    m = re.search(r'boundary="?([^";]+)"?', content_type or "", re.I)
-    if not m or not (content_type or "").lower().startswith("multipart/form-data"):
-        raise _Bad("Send the picture as multipart/form-data")
-    delim = b"--" + m.group(1).encode("latin-1")
-    out = {}
-    for part in body.split(delim)[1:]:
-        if part.startswith(b"--"):
-            break
-        part = part[2:] if part.startswith(b"\r\n") else part
-        head, sep, data = part.partition(b"\r\n\r\n")
-        if not sep:
-            continue
-        if data.endswith(b"\r\n"):
-            data = data[:-2]
-        name = None
-        for line in head.decode("latin-1").split("\r\n"):
-            k, _, v = line.partition(":")
-            if k.strip().lower() == "content-disposition":
-                n = _DISPO_NAME.search(v)
-                name = n.group(1) if n else None
-        if name is not None:
-            out.setdefault(name, data)
-    return out
-
-
-def png_size(data):
-    """(width, height) from a PNG's IHDR; _Bad when the bytes aren't a PNG."""
-    if not data.startswith(PNG_MAGIC) or len(data) < 24 or data[12:16] != b"IHDR":
+def png_size(head):
+    """(width, height) from a PNG's first 24 bytes (signature + IHDR); _Bad when not a PNG."""
+    if not head.startswith(PNG_MAGIC) or len(head) < 24 or head[12:16] != b"IHDR":
         raise _Bad("That file is not a PNG picture")
-    w, h = struct.unpack(">II", data[16:24])
+    w, h = struct.unpack(">II", head[16:24])
     if not (0 < w <= MAX_CAPTURE_SIDE and 0 < h <= MAX_CAPTURE_SIDE):
         raise _Bad("That picture's size is not usable")
     return w, h
@@ -226,28 +198,12 @@ def _too_big():
     return _Bad(f"The picture is too big (at most {MAX_CAPTURE_BYTES // (1024 * 1024)} MB)", 413)
 
 
-async def _read_capped(request, cap):
-    try:
-        n = int(request.headers.get("content-length") or 0)
-    except ValueError:
-        n = 0
-    if n > cap:
-        raise _too_big()
-    buf = bytearray()
-    async for chunk in request.stream():
-        buf += chunk
-        if len(buf) > cap:
-            raise _too_big()
-    return bytes(buf)
-
-
-def _opt_id(form, key, exists, what):
-    raw = form.get(key)
-    if raw is None or raw.strip() == b"":
+def _opt_id(raw, key, exists, what):
+    if raw is None or str(raw).strip() == "":
         return None
     try:
-        v = int(raw.decode("ascii").strip())
-    except (UnicodeDecodeError, ValueError):
+        v = int(str(raw).strip())
+    except ValueError:
         raise _Bad(f"{key} must be a number")
     if not exists(v):
         raise _Bad(f"{what} not found", 404)
@@ -256,38 +212,82 @@ def _opt_id(form, key, exists, what):
 
 def _capture_out(c):
     c = dict(c)
+    c["approximate"] = bool(c.get("approximate"))
     c["url"] = f"/api/captures/{c['id']}.png"
     return c
 
 
-async def _create_capture(request):
-    body = await _read_capped(request, MAX_CAPTURE_BYTES + FORM_SLACK)
-    form = parse_multipart(request.headers.get("content-type"), body)
-    data = form.get("file")
-    if data is None:
-        raise _Bad("No picture was sent (field 'file')")
-    if len(data) > MAX_CAPTURE_BYTES:
-        raise _too_big()
-    w, h = png_size(data)
-    uid = (form.get("series_uid") or b"").decode("utf-8", "replace").strip()
+def _capture_fields(q):
+    """Row fields from the query string (series_uid, optional study_uid / view_id /
+    measurement_id / approximate). A picture of a view or measurement shown on another scan, or
+    of a mapped measurement, is approximate whatever the client says."""
+    uid = (q.get("series_uid") or "").strip()
     s = db.one("SELECT * FROM series WHERE series_uid=?", (uid,)) if uid else None
     if not s:
         raise _Bad("series not found", 404)
-    view_id = _opt_id(form, "view_id", store.get_view, "view")
-    mid = _opt_id(form, "measurement_id", measure_store.get, "measurement")
-    cid = store.create_capture(study_uid=s["study_uid"], series_uid=uid, view_id=view_id,
-                               measurement_id=mid, width=w, height=h)
-    path = store.capture_file(cid)
+    study = q.get("study_uid")
+    if study is not None and study != s["study_uid"]:
+        raise _Bad("That series is not in that study")
+    view_id = _opt_id(q.get("view_id"), "view_id", store.get_view, "view")
+    mid = _opt_id(q.get("measurement_id"), "measurement_id", measure_store.get, "measurement")
+    flag = q.get("approximate")
+    if flag not in (None, "", "0", "1", "true", "false"):
+        raise _Bad("approximate must be 0 or 1")
+    approx = flag in ("1", "true")
+    v = store.get_view(view_id) if view_id else None
+    m = measure_store.get(mid) if mid else None
+    approx = approx or bool(v and v["series_uid"] != uid) or bool(
+        m and (m["series_uid"] != uid or m.get("approximate")))
+    return {"study_uid": s["study_uid"], "series_uid": uid, "view_id": view_id,
+            "measurement_id": mid, "approximate": 1 if approx else 0}
+
+
+def _finish_capture(fields, tmp, w, h):
+    """Insert the row, then move the uploaded file into place (the row goes if that fails)."""
+    cid = store.create_capture(**fields, width=w, height=h, path=None)
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(".tmp")
-        tmp.write_bytes(data)
-        tmp.replace(path)
+        tmp.replace(store.capture_file(cid))
     except OSError:
         store.delete_capture(cid)
         raise _Bad("The picture could not be saved (is the disk full?)", 500)
     store.update_capture(cid, path=f"captures/{cid}.png")
     return _capture_out(store.get_capture(cid))
+
+
+async def _create_capture(request):
+    ctype = (request.headers.get("content-type") or "").split(";")[0].strip().lower()
+    if ctype != "image/png":
+        raise _Bad("Send the picture as the request body with Content-Type image/png", 415)
+    try:
+        n = int(request.headers.get("content-length") or 0)
+    except ValueError:
+        n = 0
+    if n > MAX_CAPTURE_BYTES:
+        raise _too_big()
+    fields = await run_in_threadpool(_capture_fields, dict(request.query_params))
+    folder = store.capture_file(0).parent
+    await run_in_threadpool(folder.mkdir, parents=True, exist_ok=True)
+    tmp = folder / f"upload-{uuid.uuid4().hex}.part"
+    size, head, w, h = 0, b"", None, None
+    try:
+        with open(tmp, "wb") as f:  # chunks are small; memory stays constant
+            async for chunk in request.stream():
+                size += len(chunk)
+                if size > MAX_CAPTURE_BYTES:
+                    raise _too_big()
+                if w is None:
+                    head += chunk[:24 - len(head)]
+                    if len(head) >= 24:
+                        w, h = png_size(head)
+                f.write(chunk)
+        if w is None:
+            png_size(head)  # fewer than 24 bytes: not a PNG
+        return await run_in_threadpool(_finish_capture, fields, tmp, w, h)
+    finally:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
 
 
 def _capture(cid):
@@ -299,6 +299,8 @@ def _capture(cid):
 
 @router.post("/captures")
 async def create_capture(request: Request):
+    """Body: the PNG itself (Content-Type: image/png), at most MAX_CAPTURE_BYTES. Query:
+    series_uid, optional study_uid, view_id, measurement_id, approximate=1."""
     try:
         return validate._ok(await _create_capture(request))
     except _Bad as e:
@@ -319,7 +321,8 @@ def capture_png(cid: int):
     path = store.capture_file(cid)
     if not path.is_file():
         return validate._err("picture not found", 404)
-    return FileResponse(path, media_type="image/png", headers={"Cache-Control": "no-store"})
+    return FileResponse(path, media_type="image/png",
+                        headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
 
 
 @router.get("/captures/{cid}")

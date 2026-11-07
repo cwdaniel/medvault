@@ -7,7 +7,7 @@ from .. import config, db
 JSON_FIELDS = ("points_lps", "plane_normal", "pixel_points", "values_json", "precision_json")
 FIELDS = {"study_uid", "series_uid", "kind", "label", "color", "points_lps", "plane_normal",
           "sop_instance_uid", "frame", "pixel_points", "values_json", "precision_json", "note",
-          "source_measurement_id", "position", "created_at", "updated_at"}
+          "source_measurement_id", "approximate", "position", "created_at", "updated_at"}
 
 
 def _check(fields):
@@ -97,8 +97,20 @@ def _drop_mask(mid):
         pass
 
 
+def _repoint_children(c, mid):
+    """Children of a deleted row now come from its source, so A -> B -> C stays one chain when B
+    goes (their stored approximate flag is unchanged)."""
+    row = c.execute("SELECT source_measurement_id FROM measurements WHERE id=?",
+                    (mid,)).fetchone()
+    src = row[0] if row else None
+    c.execute("UPDATE measurements SET source_measurement_id=? WHERE source_measurement_id=?",
+              (src, mid))
+
+
 def delete(mid):
-    db.execute("DELETE FROM measurements WHERE id=?", (mid,))
+    with db.conn() as c:
+        _repoint_children(c, mid)
+        c.execute("DELETE FROM measurements WHERE id=?", (mid,))
     _drop_mask(mid)
 
 
@@ -113,7 +125,10 @@ def delete_for_study(study_uid):
     ids = [r["id"] for r in db.rows("SELECT id FROM measurements WHERE study_uid=?",
                                     (study_uid,))]
     with db.conn() as c:
-        n = c.execute("DELETE FROM measurements WHERE study_uid=?", (study_uid,)).rowcount
+        for mid in ids:  # one at a time: each reads its (possibly re-pointed) source fresh
+            _repoint_children(c, mid)
+            c.execute("DELETE FROM measurements WHERE id=?", (mid,))
+        n = len(ids)
     for mid in ids:
         _drop_mask(mid)
     return n

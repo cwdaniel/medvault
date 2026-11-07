@@ -3,23 +3,24 @@
 from_outlines: each outline's area (projected on the drawing-plane normal) at its position along
 the normal; the trapezoid rule between the drawn slices, plus half the mean slice gap beyond the
 first and the last outline (the object is taken to end half a slice beyond what was drawn).
+"Slice" here means the spacing the patient drew at, not the scan's slice thickness: sparse
+outlines widen the ends, and the precision's end term (half a gap x each end area) says so.
 Precision: the outline boundary is uncertain by one in-plane voxel along its perimeter, and each
 end by half a slice gap.
 
 grow: voxels whose brightness is within `tolerance` of the 3x3x3 mean around the seed, connected
 to the seed through faces (6-connectivity), no further than GROW_RADIUS_MM from it. Precision:
-half a voxel on every boundary voxel.
+half a voxel on every boundary voxel. Only the slab of slices within GROW_RADIUS_MM (+ one slice)
+of the seed is read from disk; nothing is kept between grows.
 """
 import math
-import threading
-from collections import OrderedDict
 
 import numpy as np
 import SimpleITK as sitk
 from scipy import ndimage
 
 from .. import imaging
-from ..compare import volume as compare_volume
+from ..tags import images
 
 GROW_RADIUS_MM = 40.0
 GROW_MAX_ML = 200.0
@@ -83,32 +84,58 @@ def from_outlines(outlines_lps, plane_normal, voxel_mm=None) -> dict:
 
 # ---- region grow --------------------------------------------------------------------------
 
-_lock = threading.Lock()
-_cache = OrderedDict()  # series_uid -> (series index object, sitk image); the patient re-grows
+SLAB_MARGIN_SLICES = 1
 
 
-def _load(series_uid):
+def _slab(series_uid, seed_lps):
+    """(sitk image of the slices within GROW_RADIUS_MM of the seed, index of its first slice in
+    the series' slices sorted along the normal). Raises ValueError (plain words)."""
     idx = imaging.get_index(series_uid)
-    with _lock:
-        hit = _cache.get(series_uid)
-    if hit and hit[0] is idx:
-        return hit[1]
+    geoms = images.geoms(series_uid)
+    rows = []
+    for (path, frame), g in zip(idx.entries, geoms):
+        if frame is not None or g is None:
+            raise ValueError("A volume needs a scan with 3D positions")
+        rows.append((float(np.dot(g["origin"], g["normal"])), str(path), g))
+    if len(rows) < 2:
+        raise ValueError("A volume needs a scan with 3D positions")
+    n0 = np.asarray(rows[0][2]["normal"], float)
+    if any(abs(float(np.dot(n0, r[2]["normal"]))) < 0.9999 for r in rows):
+        raise ValueError("The slices of this scan are not parallel, so it can't be grown in 3D")
+    rows.sort(key=lambda r: r[0])
+    pos = np.array([r[0] for r in rows])
+    gaps = np.diff(pos)
+    if np.any(gaps <= 1e-6):
+        raise ValueError("This scan has several images at one position (e.g. several "
+                         "b-values), so a volume can't be grown on it")
+    if gaps.max() - gaps.min() > 0.10 * gaps.mean():
+        raise ValueError("This scan's slices are unevenly spaced, so a volume can't be grown "
+                         "on it")
+    d = float(np.dot(seed_lps, n0))
+    if d < pos[0] - gaps.mean() / 2 or d > pos[-1] + gaps.mean() / 2:
+        raise ValueError("That spot is outside this scan")
+    near = np.nonzero(np.abs(pos - d) <= GROW_RADIUS_MM)[0]
+    k0 = max(int(near.min() if near.size else np.argmin(np.abs(pos - d))) - SLAB_MARGIN_SLICES, 0)
+    k1 = min(int(near.max() if near.size else np.argmin(np.abs(pos - d))) + SLAB_MARGIN_SLICES,
+             len(rows) - 1)
+    if k1 == k0:  # the series reader needs two slices for a 3D image
+        k1 = min(k0 + 1, len(rows) - 1)
+        k0 = k1 - 1
+    reader = sitk.ImageSeriesReader()
+    reader.SetFileNames([r[1] for r in rows[k0:k1 + 1]])
     try:
-        img = compare_volume.load_volume(series_uid)
-    except compare_volume.GeometryError as e:
-        raise ValueError(str(e))
+        img = reader.Execute()
+    except Exception as e:
+        raise ValueError(f"This scan could not be read: {e}")
     if img.GetDimension() != 3:
         raise ValueError("A volume needs a scan with 3D positions")
-    with _lock:
-        _cache[series_uid] = (idx, img)
-        while len(_cache) > 2:
-            _cache.popitem(last=False)
-    return img
+    return sitk.Cast(img, sitk.sitkFloat32), k0
 
 
-def grow_image(img, seed_lps, tolerance) -> dict:
+def grow_image(img, seed_lps, tolerance, slice_offset=0) -> dict:
     """grow() on a loaded sitk image (LPS). Also returns "mask": the uint8 mask over mask_bbox,
-    array order (z, y, x)."""
+    array order (z, y, x). slice_offset: index of the image's first slice in the whole series
+    (mask_bbox.start is in whole-series voxel indices)."""
     tol = float(tolerance)
     if not math.isfinite(tol) or tol <= 0:
         raise ValueError("tolerance must be a positive number")
@@ -150,7 +177,8 @@ def grow_image(img, seed_lps, tolerance) -> dict:
     b1 = np.array([xs.max(), ys.max(), zs.max()]) + 1
     crop = mask[b0[2]:b1[2], b0[1]:b1[1], b0[0]:b1[0]].astype(np.uint8)
     start = (lo + b0).astype(int)
-    bbox = {"start": start.tolist(), "size": (b1 - b0).astype(int).tolist(),
+    series_start = start + np.array([0, 0, int(slice_offset)])
+    bbox = {"start": series_start.tolist(), "size": (b1 - b0).astype(int).tolist(),
             "origin_lps": [float(v) for v in img.TransformIndexToPhysicalPoint(
                 [int(v) for v in start])],
             "spacing": sp.tolist(), "direction": [float(v) for v in img.GetDirection()],
@@ -164,4 +192,5 @@ def grow(series_uid, seed_lps, tolerance) -> dict:
     LPS seed. Raises GrowTooBig above GROW_MAX_ML, ValueError for a bad seed / series.
     mask_bbox: start (x, y, z voxel index), size (x, y, z), origin_lps of the start voxel,
     spacing, direction (row-major 3x3) and the byte order of the mask ("zyx": x fastest)."""
-    return grow_image(_load(series_uid), seed_lps, tolerance)
+    img, k0 = _slab(series_uid, [float(v) for v in seed_lps])
+    return grow_image(img, seed_lps, tolerance, k0)

@@ -426,13 +426,9 @@ def _measurement_flowables(item):
 
 
 def _capture_mapped(c):
-    """True when the capture shows a saved view or measurement mapped onto another date."""
-    v = views_store.get_view(c["view_id"]) if c.get("view_id") else None
-    if v and v["series_uid"] != c["series_uid"]:
-        return True
-    m = measure_store.get(c["measurement_id"]) if c.get("measurement_id") else None
-    return bool(m and (m["series_uid"] != c["series_uid"]
-                       or m.get("source_measurement_id") is not None))
+    """True when the capture shows a saved view or measurement mapped onto another date (the
+    flag stored at upload, so it holds after the view or its study is deleted)."""
+    return bool(c.get("approximate"))
 
 
 def _view_flowables(item):

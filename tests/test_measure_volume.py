@@ -207,3 +207,55 @@ def test_same_spot_refused_without_geometry(pair):
     assert m["points_lps"] is None
     r = c.post(f"/api/measurements/{m['id']}/same-spot", json={"target_series_uid": "UR"})
     assert r.status_code == 400 and r.json()["error"] == NO_GEOMETRY
+
+
+def test_grow_reads_only_the_slab(mv, monkeypatch):
+    """A tall series (160 slices at 1 mm): only the slices within 40 mm (+1) of the seed are
+    read, nothing is cached, and mask_bbox indexes the whole series."""
+    n, nz = 24, 160
+    vol = np.zeros((nz, n, n), np.float32)
+    z, y, x = np.ogrid[0:nz, 0:n, 0:n]
+    vol[((x - 11.5) ** 2 + (y - 11.5) ** 2 + (z - 120) ** 2) <= 25] = 1000  # r = 5 at slice 120
+    write_series(mv, study_uid="ST", series_uid="UT", study_date="20250101", study_desc="CT",
+                 series_desc="tall", volume=vol, spacing=(1.0, 1.0, 1.0),
+                 origin=(-11.5, -11.5, 0.0), modality="CT")
+    read = []
+    orig = volume.sitk.ImageSeriesReader.SetFileNames
+
+    def spy(self, names):
+        read.append(len(names))
+        return orig(self, names)
+    monkeypatch.setattr(volume.sitk.ImageSeriesReader, "SetFileNames", spy)
+    g = volume.grow("UT", [0.0, 0.0, 120.0], 300)
+    assert read == [81]  # slices 80..159 within 40 mm, plus one below (the series ends at 159)
+    assert g["volume_ml"] == pytest.approx(4 / 3 * math.pi * 125 / 1000, rel=0.15)
+    b = g["mask_bbox"]
+    assert b["start"][2] == 116 and b["size"][2] == 9  # |dz| <= 4 (x, y centres are half-integers)
+    assert b["origin_lps"][2] == pytest.approx(116.0)
+    assert not hasattr(volume, "_cache")
+    with pytest.raises(ValueError, match="outside"):
+        volume.grow("UT", [0.0, 0.0, 400.0], 300)
+
+
+def test_chain_survives_deleting_a_middle_row(pair):
+    """A -> B -> C: deleting B keeps A and C in one chain, and C stays approximate."""
+    c, _ = pair
+    write_series(None, study_uid="SO", series_uid="UO", study_date="20230101",
+                 study_desc="MRI BRAIN", series_desc="T1 MPRAGE 3D",
+                 volume=phantom(shape=(40, 40, 40), spacing=(1.5, 1.5, 1.5)),
+                 spacing=(1.5, 1.5, 1.5), origin=(1, 1, 1))
+    a = _diameters(c)
+    b = c.post(f"/api/measurements/{a['id']}/same-spot", json={"target_series_uid": "UE"}).json()
+    cc = store.create(study_uid="SO", series_uid="UO", kind="diameters",
+                      points_lps=b["points_lps"], values_json=b["values"],
+                      precision_json=b["precision"], source_measurement_id=b["id"],
+                      approximate=1)
+    assert [e["id"] for e in measure_api.chain_entries(a["id"])] == [cc, b["id"], a["id"]]
+    assert c.delete(f"/api/measurements/{b['id']}").status_code == 200
+    assert [e["id"] for e in measure_api.chain_entries(a["id"])] == [cc, a["id"]]
+    got = c.get(f"/api/measurements/{cc}").json()
+    assert got["source_measurement_id"] == a["id"] and got["approximate"] is True
+    # deleting the source's whole study: the copy keeps its flag
+    c.delete("/api/studies/SR")
+    got = c.get(f"/api/measurements/{cc}").json()
+    assert got["source_measurement_id"] is None and got["approximate"] is True

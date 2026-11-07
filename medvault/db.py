@@ -199,6 +199,9 @@ STUDY_EXTRA_COLS = ("patient_age", "patient_sex", "patient_birth", "reason", "cl
 REPORT_ITEM_EXTRA_COLS = (("kind", "TEXT DEFAULT 'compare'"), ("tag_id", "INTEGER"),
                           ("measurement_id", "INTEGER"), ("view_id", "INTEGER"),
                           ("capture_id", "INTEGER"))
+# 1 = mapped from another date (shown "(approx.)"); stored, so it survives its source's deletion.
+MEASUREMENT_EXTRA_COLS = (("approximate", "INTEGER DEFAULT 0"),)
+CAPTURE_EXTRA_COLS = (("approximate", "INTEGER DEFAULT 0"),)
 
 
 @contextmanager
@@ -225,6 +228,16 @@ def init():
         for col, decl in REPORT_ITEM_EXTRA_COLS:
             if col not in have:
                 c.execute(f"ALTER TABLE report_items ADD COLUMN {col} {decl}")
+        for table, extra in (("measurements", MEASUREMENT_EXTRA_COLS),
+                             ("captures", CAPTURE_EXTRA_COLS)):
+            have = {r[1] for r in c.execute(f"PRAGMA table_info({table})")}
+            for col, decl in extra:
+                if col not in have:
+                    c.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
+                    if table == "measurements" and col == "approximate":
+                        # rows mapped before the column existed
+                        c.execute("UPDATE measurements SET approximate=1 "
+                                  "WHERE source_measurement_id IS NOT NULL")
         # A job left "running" when the app was closed will never finish.
         c.execute("UPDATE jobs SET status='error', message='Interrupted (app was closed)' "
                   "WHERE status IN ('running','queued')")

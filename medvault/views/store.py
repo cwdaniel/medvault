@@ -6,8 +6,8 @@ from .. import config, db
 
 VIEW_JSON = ("camera_json", "layout_json", "state_json")
 VIEW_FIELDS = {"study_uid", "series_uid", "name", *VIEW_JSON, "created_at", "updated_at"}
-CAPTURE_FIELDS = {"study_uid", "series_uid", "view_id", "measurement_id", "path", "width",
-                  "height", "created_at"}
+CAPTURE_FIELDS = {"study_uid", "series_uid", "view_id", "measurement_id", "approximate", "path",
+                  "width", "height", "created_at"}
 
 
 def _check(fields, allowed):

@@ -200,3 +200,34 @@ def test_migration_adds_report_item_cols(tmp_path, monkeypatch):
                     ("captures", {"view_id", "measurement_id", "path", "width", "height"})):
         assert want <= {r["name"] for r in db.rows(f"PRAGMA table_info({t})")}
 
+
+
+def test_migration_adds_approximate_cols(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(config, "DB_PATH", tmp_path / "medvault.db")
+    con = sqlite3.connect(tmp_path / "medvault.db")
+    con.execute("CREATE TABLE measurements (id INTEGER PRIMARY KEY AUTOINCREMENT, study_uid TEXT, "
+                "series_uid TEXT, kind TEXT, source_measurement_id INTEGER)")
+    con.execute("INSERT INTO measurements (kind) VALUES ('ruler')")
+    con.execute("INSERT INTO measurements (kind, source_measurement_id) VALUES ('ruler', 1)")
+    con.execute("CREATE TABLE captures (id INTEGER PRIMARY KEY AUTOINCREMENT, study_uid TEXT, "
+                "series_uid TEXT, view_id INTEGER, measurement_id INTEGER, path TEXT, "
+                "width INTEGER, height INTEGER, created_at REAL)")
+    con.execute("INSERT INTO captures (series_uid) VALUES ('U')")
+    con.commit()
+    con.close()
+    db.init()
+    db.init()
+    assert [r["approximate"] for r in db.rows("SELECT * FROM measurements ORDER BY id")] == [0, 1]
+    assert db.one("SELECT approximate FROM captures")["approximate"] == 0
+
+
+def test_pdf_capture_approx_survives_view_deletion(pair):
+    c, _ = pair
+    v = c.post("/api/views", json={"series_uid": "UR", "name": "Front view", "camera": CAM}).json()
+    cap = upload(c, png_bytes(), series_uid="UE", view_id=v["id"]).json()
+    rid = c.post("/api/reports", json={"title": "Appt"}).json()["id"]
+    c.post(f"/api/reports/{rid}/items", json={"kind": "capture", "capture_id": cap["id"]})
+    assert "(approx.)" in _flat(report_pdf.build_pdf(rid))
+    c.delete(f"/api/views/{v['id']}")
+    assert "Picture (approx.)" in _flat(report_pdf.build_pdf(rid))

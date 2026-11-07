@@ -49,7 +49,7 @@ def _out(m):
     m = dict(m)
     m["text"] = compute.format_values(m["kind"], m["values"])
     m["precision_text"] = compute.format_precision(m["precision"])
-    m["approximate"] = m.get("source_measurement_id") is not None
+    m["approximate"] = bool(m.get("approximate"))
     return m
 
 
@@ -368,7 +368,7 @@ def _same_spot(mid, body):
     pts = rebuild(mapped)
     fields = {"study_uid": s["study_uid"], "series_uid": target, "kind": m["kind"],
               "label": m.get("label"), "color": m.get("color"), "points_lps": pts,
-              "plane_normal": new_normal, "source_measurement_id": mid}
+              "plane_normal": new_normal, "source_measurement_id": mid, "approximate": 1}
     mask = None
     if m["kind"] == "volume_outlines":
         values, prec = _outline_fields(pts, new_normal or m["plane_normal"],
@@ -426,7 +426,7 @@ def chain_entries(mid):
                     {"id": r["id"], "date": fmt_date(st.get("study_date")),
                      "series_uid": r["series_uid"], "values": r["values"],
                      "text": compute.format_values(r["kind"], r["values"]),
-                     "approximate": r.get("source_measurement_id") is not None}))
+                     "approximate": bool(r.get("approximate"))}))
     return [e for _, e in sorted(out, key=lambda t: t[0])]
 
 
