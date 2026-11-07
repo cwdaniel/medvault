@@ -42,8 +42,17 @@ import sys
 import tempfile
 import threading
 import zipfile
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import parse_qs, urlparse
+
+try:  # Python 3.7+
+    from http.server import ThreadingHTTPServer
+except ImportError:  # FreeSurfer's bundled python can be 3.6, which lacks it
+    import socketserver
+
+    class ThreadingHTTPServer(socketserver.ThreadingMixIn, HTTPServer):
+        """Same as the 3.7+ stdlib class: one thread per request, daemon threads."""
+        daemon_threads = True
 
 HOST = os.environ.get("SYNTHSEG_HOST", "0.0.0.0")
 PORT = int(os.environ.get("SYNTHSEG_PORT", "8771"))
