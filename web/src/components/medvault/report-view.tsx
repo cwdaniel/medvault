@@ -392,6 +392,8 @@ function MeasureItemCard({ item, index, count, onMove, onRemove, onSave }: {
   }
   const date = fmtDate(studies.find((s) => s.study_uid === m.study_uid)?.study_date)
   const src = item.capture ? item.capture.url : measureSnapshotUrl(m, 320)
+  // the picture is approximate when the measurement is, or when it was taken while mapped
+  const picApprox = m.approximate || !!item.capture?.approximate
   const entries: ChainEntry[] = item.chain ?? []
   return (
     <article className="grid gap-3 rounded-lg border bg-card p-3">
@@ -414,7 +416,7 @@ function MeasureItemCard({ item, index, count, onMove, onRemove, onSave }: {
             )}
           </div>
           <figcaption className="mt-1 text-[11px] leading-snug">
-            <div className="font-medium tabular-nums">{date || "Scan"}{m.approximate ? " · (approx.)" : ""}</div>
+            <div className="font-medium tabular-nums">{date || "Scan"}{picApprox ? " · (approx.)" : ""}</div>
             <div className="text-muted-foreground">{KIND_NAME[m.kind]}</div>
             {item.capture_deleted_text && <div className="text-muted-foreground">{item.capture_deleted_text}</div>}
           </figcaption>

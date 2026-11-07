@@ -17,7 +17,7 @@ import { Label } from "@/components/ui/label"
 import { fmtDate, isNotFound, post } from "@/lib/api"
 import {
   KIND_NAME, MAX_LABEL, chain, deleteMeasurement, getMeasurement, listMeasurements, measureColor, measureName, measureTargets,
-  sameSpot, updateMeasurement, valueLine,
+  chainEntryText, sameSpot, updateMeasurement, valueLine,
   type ChainEntry, type Measurement, type Target,
 } from "@/lib/measure-api"
 import { COLOR_NAME, PALETTE } from "@/lib/tags-api"
@@ -25,7 +25,8 @@ import { cn } from "@/lib/utils"
 import { AddToReportButton } from "./add-to-report"
 import { useMV } from "./store"
 
-/** "2024-02-06: 12 × 8 mm → 2026-01-30: 14 × 9 mm", each date a link to that measurement */
+/** "2024-02-06: 12 × 8 mm ± 1.5 mm → 2026-01-30: 14 × 9 mm ± 1.5 mm (approx.)", each entry a link
+ * to that measurement */
 export function ChainLine({ entries, current, onOpen, className }: {
   entries: ChainEntry[]; current?: number; onOpen?: (e: ChainEntry) => void; className?: string
 }) {
@@ -38,10 +39,10 @@ export function ChainLine({ entries, current, onOpen, className }: {
           {k > 0 && <span className="text-muted-foreground"> → </span>}
           {onOpen && e.id !== current ? (
             <button className="underline decoration-dotted underline-offset-2 hover:text-info" onClick={() => onOpen(e)}>
-              {e.date || "date unknown"}: {e.text}{e.approximate ? " (approx.)" : ""}
+              {chainEntryText(e)}
             </button>
           ) : (
-            <span className={e.id === current ? "font-semibold" : undefined}>{e.date || "date unknown"}: {e.text}{e.approximate ? " (approx.)" : ""}</span>
+            <span className={e.id === current ? "font-semibold" : undefined}>{chainEntryText(e)}</span>
           )}
         </React.Fragment>
       ))}

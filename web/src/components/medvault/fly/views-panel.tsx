@@ -20,7 +20,8 @@ import { cn } from "@/lib/utils"
 import { AddToReportButton } from "../add-to-report"
 
 /** add a view / measurement item with its picture; if the report has it already, its picture is
- * replaced by the new one (re-capture) */
+ * replaced by the new one (re-capture; the server deletes the old picture once no report item
+ * shows it) */
 export async function addWithPicture(rid: number, item: { kind: "view"; view_id: number } | { kind: "measurement"; measurement_id: number }, cap: Capture | null) {
   let r: { id: number; already?: boolean }
   try {
@@ -30,7 +31,14 @@ export async function addWithPicture(rid: number, item: { kind: "view"; view_id:
     throw e
   }
   if (r.already) {
-    if (cap) await post(`/api/reports/${rid}/items/${r.id}`, { capture_id: cap.id }, "PUT")
+    if (cap) {
+      try {
+        await post(`/api/reports/${rid}/items/${r.id}`, { capture_id: cap.id }, "PUT")
+      } catch (e) {
+        await deleteCapture(cap.id).catch(() => {}) // no orphan picture
+        throw e
+      }
+    }
     return cap ? "Already in that report — its picture was replaced by this one" : "Already in that report"
   }
 }

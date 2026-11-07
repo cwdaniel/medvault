@@ -7,11 +7,17 @@ The .nii.gz files are sent as plain application/octet-stream with no Content-Enc
 browser must hand the raw gzip bytes to NiiVue, which decompresses them itself. (A
 "Content-Encoding: gzip" would make the browser inflate them first and NiiVue would then
 misread the file.) There is no gzip middleware on the app; keep it that way for these routes.
+
+The scan files (.nii.gz) and the mesh bytes may be kept by the browser: they carry an ETag (the
+file's mtime and size, or the mesh build id) and "Cache-Control: private, no-cache", so the
+browser asks again every time and a reopen (or a Fly remount after a lost WebGL context) costs a
+304 instead of the whole file again over the tunnel. "private" keeps them out of shared caches.
+Every JSON answer and error stays no-store.
 """
 import logging
 
-from fastapi import APIRouter
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi import APIRouter, Request
+from fastapi.responses import FileResponse, JSONResponse, Response
 
 from . import analysis, db, meshes, synthseg, volume3d
 
@@ -19,21 +25,41 @@ log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api")
 
 _HEADERS = {"Cache-Control": "no-store"}
+_REVALIDATE = "private, no-cache"
 
 
 def _err(msg, status=404):
     return JSONResponse({"error": msg}, status, headers=_HEADERS)
 
 
-def _nifti(path):
-    # media_type given explicitly, so Starlette never guesses from the .gz suffix
-    return FileResponse(path, media_type="application/octet-stream", headers=dict(_HEADERS))
+def _file_etag(path):
+    st = path.stat()
+    return f'"{st.st_mtime_ns:x}-{st.st_size:x}"'
+
+
+def _matches(request, etag):
+    got = (request.headers.get("if-none-match") if request is not None else None) or ""
+    return any(t.strip().removeprefix("W/") in (etag, "*") for t in got.split(","))
+
+
+def _cacheable(path, request, etag=None):
+    """The file as raw application/octet-stream (media_type given explicitly, so Starlette never
+    guesses from the .gz suffix) with an ETag; 304 when the browser already holds this one."""
+    etag = etag or _file_etag(path)
+    headers = {"Cache-Control": _REVALIDATE, "ETag": etag}
+    if _matches(request, etag):
+        return Response(status_code=304, headers=headers)
+    return FileResponse(path, media_type="application/octet-stream", headers=headers)
+
+
+def _nifti(path, request=None):
+    return _cacheable(path, request)
 
 
 @router.get("/series/{uid}/volume.nii.gz")
-def volume(uid: str):
+def volume(uid: str, request: Request):
     try:
-        return _nifti(volume3d.ensure_volume(uid))
+        return _nifti(volume3d.ensure_volume(uid), request)
     except volume3d.VolumeUnavailable as e:
         return _err(f"No 3D volume for this series: {e}")
     except Exception as e:
@@ -52,13 +78,13 @@ def _labels(uid):
 
 
 @router.get("/series/{uid}/labels.nii.gz")
-def labels(uid: str):
+def labels(uid: str, request: Request):
     got, err = _labels(uid)
     if err:
         return err
     if not got:
         return _err("No structure labels for this series (only analysed CT scans and MRIs with mapped structures have them)")
-    return _nifti(got[0])
+    return _nifti(got[0], request)
 
 
 @router.get("/series/{uid}/labels.json")
@@ -107,9 +133,9 @@ def _brain(uid):
 
 
 @router.get("/series/{uid}/synthseg-labels.nii.gz")
-def synthseg_labels(uid: str):
+def synthseg_labels(uid: str, request: Request):
     got, err = _brain(uid)
-    return err or _nifti(got[0])
+    return err or _nifti(got[0], request)
 
 
 @router.get("/series/{uid}/synthseg-labels.json")
@@ -173,7 +199,7 @@ def meshes_index(uid: str, label_map: str):
 
 
 @router.get("/series/{uid}/meshes/{label_map}.bin")
-def meshes_bin(uid: str, label_map: str, v: str | None = None):
+def meshes_bin(uid: str, label_map: str, request: Request, v: str | None = None):
     """The mesh bytes. Pass v=<build_id from the .json> so the bytes always match the index
     the client holds: 409 when the surfaces were rebuilt since (fetch the .json again). The
     response carries ETag "<build_id>" too."""
@@ -185,5 +211,4 @@ def meshes_bin(uid: str, label_map: str, v: str | None = None):
         return _err("The 3D surfaces are not built yet; ask for meshes/" + label_map + ".json first")
     if v is not None and v != idx.get("build_id"):
         return _err("The 3D surfaces were rebuilt; fetch meshes/" + label_map + ".json again", 409)
-    return FileResponse(meshes.bin_path(uid, label_map), media_type="application/octet-stream",
-                        headers={**_HEADERS, "ETag": f'"{idx.get("build_id")}"'})
+    return _cacheable(meshes.bin_path(uid, label_map), request, f'"{idx.get("build_id")}"')

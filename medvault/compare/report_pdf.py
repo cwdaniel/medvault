@@ -421,7 +421,10 @@ def _measurement_flowables(item):
             log.warning("measurement %s snapshot unavailable: %s", m["id"], e)
     if png is not None:
         uid = cap["series_uid"] if cap else m["series_uid"]
-        out += _picture(png, _series_caption(uid, m["approximate"]))
+        # a picture taken while the measurement was still mapped (or of it on another date) is
+        # approximate even when the measurement itself has since been placed
+        out += _picture(png, _series_caption(uid, m["approximate"]
+                                             or bool(cap and _capture_mapped(cap))))
     else:
         out.append(_p(_series_caption(m["series_uid"], m["approximate"]), SMALL))
     return [KeepTogether(out)] + _text_parts(item, with_ai=False)

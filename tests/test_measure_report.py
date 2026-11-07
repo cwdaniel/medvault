@@ -3,6 +3,7 @@ report_items migration."""
 import io
 import sqlite3
 
+import numpy as np
 from pypdf import PdfReader
 
 from medvault import config, db
@@ -113,7 +114,8 @@ def test_pdf_measurement_block(pair):
     pdf = report_pdf.build_pdf(rid)
     text = _flat(pdf)
     assert "Cyst size" in text and "12 × 8 mm" in text and "± 1.5 mm" in text
-    assert "Over time: 2024-02-06: 12 × 8 mm → 2026-01-30: 12 × 8 mm" in text
+    assert ("Over time: 2024-02-06: 12 × 8 mm ± 1.5 mm (approx.) → 2026-01-30: 12 × 8 mm "
+            "± 1.5 mm") in text
     assert "(approx.)" in text  # the mapped one
     assert _images(pdf) >= 2  # each drawn on its slice (no capture)
     # the cover lists both dates; no compare caveat for measurement-only reports
@@ -231,3 +233,109 @@ def test_pdf_capture_approx_survives_view_deletion(pair):
     assert "(approx.)" in _flat(report_pdf.build_pdf(rid))
     c.delete(f"/api/views/{v['id']}")
     assert "Picture (approx.)" in _flat(report_pdf.build_pdf(rid))
+
+
+# ---- final review fixes ------------------------------------------------------------------------
+
+PLACE = [[14, 20], [22, 20], [18, 20 - 8 / 3], [18, 20 + 8 / 3]]
+
+
+def test_chain_marks_unadjusted_mapped_entries(pair):
+    c, _ = pair
+    m = _diameters(c)
+    n = c.post(f"/api/measurements/{m['id']}/same-spot", json={"target_series_uid": "UE"}).json()
+    rid = c.post("/api/reports", json={"title": "Appt"}).json()["id"]
+    c.post(f"/api/reports/{rid}/items", json={"kind": "measurement", "measurement_id": m["id"]})
+    item = c.get(f"/api/reports/{rid}").json()["items"][0]
+    # the mapped one is on the earlier date
+    assert item["chain_text"] == ("2024-02-06: 12 × 8 mm ± 1.5 mm (approx.) → "
+                                  "2026-01-30: 12 × 8 mm ± 1.5 mm")
+    assert item["chain"][0]["precision_text"].startswith("± ")
+    # the patient adjusts the mapped one's handles: no longer approximate, no marker
+    r = c.put(f"/api/measurements/{n['id']}", json={"image_index": 20, "pixel_points": PLACE})
+    assert r.status_code == 200 and r.json()["approximate"] is False
+    item = c.get(f"/api/reports/{rid}").json()["items"][0]
+    assert "(approx.)" not in item["chain_text"]
+    assert "(approx.)" not in _flat(report_pdf.build_pdf(rid)).split("Over time:")[1]
+
+
+def test_place_on_slice_keeps_approximate(pair):
+    c, _ = pair
+    m = _diameters(c)
+    n = c.post(f"/api/measurements/{m['id']}/same-spot", json={"target_series_uid": "UE"}).json()
+    # a picture taken in Fly while it was still mapped, then added to a report
+    cap = upload(c, png_bytes(), series_uid="UE", measurement_id=n["id"]).json()
+    assert cap["approximate"] is True
+    rid = c.post("/api/reports", json={"title": "Appt"}).json()["id"]
+    c.post(f"/api/reports/{rid}/items", json={"kind": "measurement", "measurement_id": n["id"],
+                                              "capture_id": cap["id"]})
+    # "Place on this slice": projected, not adjusted
+    r = c.put(f"/api/measurements/{n['id']}", json={"image_index": 20, "pixel_points": PLACE,
+                                                    "keep_approximate": True})
+    assert r.status_code == 200, r.text
+    assert r.json()["approximate"] is True and r.json()["sop_instance_uid"]
+    assert c.put(f"/api/measurements/{n['id']}", json={"keep_approximate": "yes",
+                                                        "image_index": 20,
+                                                        "pixel_points": PLACE}).status_code == 400
+    assert c.put(f"/api/measurements/{n['id']}", json={"keep_approximate": True}
+                 ).status_code == 400
+    # an exact row stays exact with the flag
+    r = c.put(f"/api/measurements/{m['id']}", json={"image_index": 20, "pixel_points": PLACE,
+                                                    "keep_approximate": True})
+    assert r.json()["approximate"] is False
+    # a real handle adjustment clears it ...
+    r = c.put(f"/api/measurements/{n['id']}", json={"image_index": 20, "pixel_points": PLACE})
+    assert r.json()["approximate"] is False
+    # ... but the picture taken while mapped is still captioned approximate
+    text = _flat(report_pdf.build_pdf(rid))
+    # (the headline and the chain are exact now; only the picture's caption says it)
+    assert text.count("(approx.)") == 1 and _images(report_pdf.build_pdf(rid)) == 1
+
+
+def test_report_item_picture_must_belong(pair):
+    c, _ = pair
+    m, v, cap, rid, ids = _setup(c)
+    other = _diameters(c)
+    foreign = upload(c, png_bytes(), measurement_id=other["id"]).json()
+    r = c.post(f"/api/reports/{rid}/items", json={"kind": "measurement",
+                                                  "measurement_id": other["id"],
+                                                  "capture_id": cap["id"]})  # the view's
+    assert r.status_code == 400 and "different measurement" in r.json()["error"]
+    assert c.put(f"/api/reports/{rid}/items/{ids[0]}", json={"capture_id": foreign["id"]}
+                 ).status_code == 400
+    assert c.put(f"/api/reports/{rid}/items/{ids[1]}", json={"capture_id": foreign["id"]}
+                 ).status_code == 400
+    # its own picture, or an unlinked one of the same series, is fine
+    own = upload(c, png_bytes(), measurement_id=m["id"]).json()
+    assert c.put(f"/api/reports/{rid}/items/{ids[0]}", json={"capture_id": own["id"]}
+                 ).status_code == 200
+    loose_other = upload(c, png_bytes(), series_uid="UE").json()
+    assert c.put(f"/api/reports/{rid}/items/{ids[0]}", json={"capture_id": loose_other["id"]}
+                 ).status_code == 400
+
+
+def test_replaced_and_removed_pictures_are_deleted(pair):
+    c, _ = pair
+    m, v, cap, rid, ids = _setup(c)
+    f = lambda x: config.DATA_DIR / "captures" / f"{x['id']}.png"  # noqa: E731
+    a = upload(c, png_bytes(), measurement_id=m["id"]).json()
+    b = upload(c, png_bytes(), measurement_id=m["id"]).json()
+    c.put(f"/api/reports/{rid}/items/{ids[0]}", json={"capture_id": a["id"]})
+    c.put(f"/api/reports/{rid}/items/{ids[0]}", json={"capture_id": b["id"]})  # re-capture
+    assert not f(a).exists() and views_store.get_capture(a["id"]) is None and f(b).exists()
+    c.delete(f"/api/reports/{rid}/items/{ids[0]}")
+    assert not f(b).exists()
+    # cap is shown by the view item and the capture item: kept until neither shows it
+    c.delete(f"/api/reports/{rid}/items/{ids[1]}")
+    assert f(cap).exists()
+    c.delete(f"/api/reports/{rid}")
+    assert not f(cap).exists()
+
+
+def test_outline_points_capped(pair):
+    c, _ = pair
+    ring = [[-20 + 5 * np.cos(t), -20 + 5 * np.sin(t), 0] for t in np.linspace(0, 6.2, 1500)]
+    outs = [[[x, y, 10 + 1.5 * k] for x, y, _ in ring] for k in range(14)]
+    r = c.post("/api/measurements", json={"series_uid": "UR", "kind": "volume_outlines",
+                                          "outlines_ras": outs, "plane_normal_ras": [0, 0, 1]})
+    assert r.status_code == 400 and "too many points" in r.json()["error"]

@@ -228,6 +228,8 @@ export class Engine {
   showVolume = true
   showSlices3d = false
   renderScale = 1
+  /** the adaptive render scale never steps above this (lowered after a lost WebGL context) */
+  private maxRenderScale = 1
   readonly maxTextureSize: number
   readonly max3dTextureSize: number
 
@@ -375,6 +377,16 @@ export class Engine {
     this.applyPixelRatio()
     this.layoutRects()
     this.render()
+  }
+
+  /** cap the render scale (and drop to it now): after a lost context, draw fewer pixels */
+  capRenderScale(max: number) {
+    this.maxRenderScale = Math.min(1, Math.max(RENDER_SCALE_MIN, max))
+    if (this.renderScale > this.maxRenderScale) {
+      this.renderScale = this.maxRenderScale
+      this.applyPixelRatio()
+      this.render()
+    }
   }
 
   private applyPixelRatio() {
@@ -744,7 +756,7 @@ export class Engine {
     this.samplesB2b = []
     let s = this.renderScale
     if (avg > 33 && s > RENDER_SCALE_MIN) s = Math.max(RENDER_SCALE_MIN, s - 0.125)
-    else if (avg < 18 && s < 1 && allB2b) s = Math.min(1, s + 0.125)
+    else if (avg < 18 && s < this.maxRenderScale && allB2b) s = Math.min(this.maxRenderScale, s + 0.125)
     if (s !== this.renderScale) {
       this.renderScale = s
       this.applyPixelRatio()

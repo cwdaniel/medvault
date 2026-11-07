@@ -276,6 +276,9 @@ def test_mesh_bin_version_and_etag(analysed_ct, client):
     assert r.status_code == 200 and r.headers["etag"] == f'"{bid}"'
     import hashlib
     assert hashlib.sha1(r.content).hexdigest()[:16] == bid
+    assert r.headers["cache-control"] == "private, no-cache"
+    assert client.get(f"/api/series/{uid}/meshes/body.bin?v={bid}",
+                      headers={"If-None-Match": f'"{bid}"'}).status_code == 304
     assert client.get(f"/api/series/{uid}/meshes/body.bin?v=stale").status_code == 409
 
 

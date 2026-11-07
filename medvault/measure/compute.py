@@ -144,6 +144,19 @@ def format_precision(precision) -> str:
     return ""
 
 
+def format_precision_short(precision) -> str:
+    """One compact '± x unit' for a line that lists several values (the 'Over time' chain): the
+    measurement's own figure (its error along the measured direction), else the larger of the
+    in-plane / between-slices voxel sizes; '' when unknown."""
+    pr = precision or {}
+    for k, unit in (("deg", "°"), ("mm2", " mm²"), ("px2", " px²"), ("ml", " mL"),
+                    ("mm", " mm"), ("px", " px")):
+        if pr.get(k) is not None:
+            return f"± {_num(pr[k])}{unit}"
+    vals = [pr[k] for k in ("in_plane_mm", "between_slices_mm") if pr.get(k) is not None]
+    return f"± {_num(max(vals))} mm" if vals else ""
+
+
 def format_values(kind, values) -> str:
     """Label text for a measurement: '30 mm', '12 × 8 mm', '90°', '100 mm²', '1.4 mL'."""
     v = values or {}

@@ -237,7 +237,8 @@ def test_routes_flags_and_headers(service, mv, client):
     r = client.get(f"/api/series/{uid}/synthseg-labels.nii.gz")
     assert r.status_code == 200 and r.content[:2] == b"\x1f\x8b"
     assert r.headers["content-type"] == "application/octet-stream"
-    assert "content-encoding" not in r.headers and r.headers["cache-control"] == "no-store"
+    assert "content-encoding" not in r.headers
+    assert r.headers["cache-control"] == "private, no-cache" and r.headers["etag"]
     assert r.content == synthseg.labels_path(uid).read_bytes()
     names = client.get(f"/api/series/{uid}/synthseg-labels.json").json()
     assert names["4"] == "Left lateral ventricle"

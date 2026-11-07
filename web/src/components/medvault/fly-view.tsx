@@ -20,14 +20,15 @@
 //
 // A lost WebGL context can't be recovered in place (the scan's CPU copy is dropped once it is on
 // the GPU), so FlyView remounts the inner view on a new canvas, back on the same cameras and
-// settings, saying "Graphics reset — reloading view".
+// settings, saying "Graphics reset — reloading view", at half the texture budget and the lowest
+// render scale; a second loss stops with GPU_RESETS_TEXT and a "Try again" button.
 
 import * as React from "react"
 import * as THREE from "three"
 import { NVImage } from "@niivue/niivue"
 import {
   ArrowLeftIcon, BookmarkIcon, BoxIcon, BrainIcon, CameraIcon, ChevronDownIcon, CircleHelpIcon, DownloadIcon, LayersIcon,
-  ListFilterIcon, Loader2Icon, MapPinIcon, RulerIcon, ScissorsIcon, Trash2Icon, XIcon,
+  ListFilterIcon, Loader2Icon, MapPinIcon, RotateCcwIcon, RulerIcon, ScissorsIcon, Trash2Icon, XIcon,
 } from "lucide-react"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
@@ -40,7 +41,7 @@ import { Separator } from "@/components/ui/separator"
 import { Slider } from "@/components/ui/slider"
 import { api, fmtDate, seriesUrl, type SeriesDetail } from "@/lib/api"
 import { tags3d } from "@/lib/tags-api"
-import { deleteMeasurement, listMeasurements, valueLine, type Measurement } from "@/lib/measure-api"
+import { deleteMeasurement, listMeasurements, shortValueLine, valueLine, type Measurement } from "@/lib/measure-api"
 import {
   addReportItem, deleteCapture, deleteView, getView, listViews, mappedView, saveView, updateView, uploadCapture,
   type Capture, type SavedView, type ViewCamera, type ViewTarget,
@@ -51,9 +52,9 @@ import { prettyName, presetsFor, type OnlyMode, type Structure } from "./show-on
 import { brainGroup, brainPresets } from "./brain-map"
 import { ShowOnlyPanel } from "./show-only-panel"
 import { AddToReportButton } from "./add-to-report"
-import { createEngine, SPEED_DEFAULT, type CameraLPS, type Engine, type ViewMode } from "./fly/engine"
+import { createEngine, RENDER_SCALE_MIN, SPEED_DEFAULT, type CameraLPS, type Engine, type ViewMode } from "./fly/engine"
 import { attachFlyControls, isEditableTarget } from "./fly/controls"
-import { SURFACE_DEFAULT, prepareLabels, prepareVolume, type NiftiLike, type PreparedVolume } from "./fly/volume-render"
+import { SURFACE_DEFAULT, TEXTURE_BUDGET, prepareLabels, prepareVolume, type NiftiLike, type PreparedVolume } from "./fly/volume-render"
 import { fetchMeshes, MeshLayer } from "./fly/mesh-layer"
 import { LAYOUTS, layoutRects, rectAt, type LayoutKind } from "./fly/layout"
 import { CONTROLS_HINT, SLICE_NAME } from "./fly/overlays"
@@ -121,15 +122,70 @@ const HINT_LINES = CONTROLS_HINT.map((h) => `${h.keys} — ${h.what}`)
 const addV = (a: ArrayLike<number>, d: Vec3): Vec3 => [a[0] + d[0], a[1] + d[1], a[2] + d[2]]
 const isLayoutKind = (x: unknown): x is LayoutKind => x === "1" || x === "2h" || x === "2v" || x === "4"
 
+// ---- saved views from the server: layout and state are opaque JSON there, so anything stored by
+// another client is checked here and the bad parts dropped (never thrown inside an effect)
+const isNum = (x: unknown): x is number => typeof x === "number" && Number.isFinite(x)
+const isVec3 = (x: unknown): x is Vec3 => Array.isArray(x) && x.length === 3 && x.every(isNum)
+const isObj = (x: unknown): x is Record<string, unknown> => !!x && typeof x === "object" && !Array.isArray(x)
+const VIEW_MODES: readonly string[] = ["free", "front", "top", "side"]
+const CUT_SIDES: readonly string[] = ["front", "top", "side"]
+function cleanCamera(c: unknown): CameraLPS | null {
+  if (!isObj(c) || !isVec3(c.position_lps) || !isVec3(c.target_lps) || !isVec3(c.up_lps)) return null
+  return {
+    position_lps: c.position_lps, target_lps: c.target_lps, up_lps: c.up_lps,
+    fov_deg: isNum(c.fov_deg) && c.fov_deg > 1 && c.fov_deg < 170 ? c.fov_deg : 50,
+    ...(isNum(c.ortho_height_mm) && c.ortho_height_mm > 0 ? { ortho_height_mm: c.ortho_height_mm } : {}),
+    ...(typeof c.mode === "string" && VIEW_MODES.includes(c.mode) ? { mode: c.mode as ViewMode } : {}),
+  }
+}
+/** a stored layout, with every camera that isn't three 3-number arrays left out (null) */
+function cleanLayout(raw: unknown): (Omit<ViewLayout, "cameras"> & { cameras: (CameraLPS | null)[] }) | null {
+  if (!isObj(raw)) return null
+  const modes = Array.isArray(raw.modes) && raw.modes.every((m) => typeof m === "string" && VIEW_MODES.includes(m)) ? raw.modes as ViewMode[] : []
+  return { v: 1, layout: isLayoutKind(raw.layout) ? raw.layout : "1", modes, cameras: Array.isArray(raw.cameras) ? raw.cameras.map(cleanCamera) : [] }
+}
+/** a stored shared state, each field kept only when it has the right shape */
+function cleanState(raw: unknown): Partial<ViewState> | null {
+  if (!isObj(raw)) return null
+  const st: Partial<ViewState> = {}
+  if (raw.map === "body" || raw.map === "brain" || raw.map === null) st.map = raw.map
+  if (Array.isArray(raw.showOnly) && raw.showOnly.every(isNum)) st.showOnly = raw.showOnly
+  if (typeof raw.cutSide === "string" && CUT_SIDES.includes(raw.cutSide)) st.cutSide = raw.cutSide as CutSide
+  st.flip = raw.flip === true
+  if (Array.isArray(raw.customClip)) {
+    const cl = raw.customClip.filter((c): c is ClipPlane => isObj(c) && isVec3(c.normal_lps) && isNum(c.offset_mm))
+    st.customClip = cl.length ? cl : null
+  }
+  if (isVec3(raw.crosshair_lps)) st.crosshair_lps = raw.crosshair_lps
+  if (isObj(raw.overlays) && typeof raw.overlays.tags === "boolean" && typeof raw.overlays.measurements === "boolean")
+    st.overlays = { tags: raw.overlays.tags, measurements: raw.overlays.measurements }
+  if (raw.onlyMode === "hide" || raw.onlyMode === "fade") st.onlyMode = raw.onlyMode
+  for (const k of ["fade", "opacity", "surface"] as const) if (isNum(raw[k])) st[k] = raw[k] as number
+  st.showScan = raw.showScan !== false
+  st.slices3d = raw.slices3d === true
+  st.showMeshes = raw.showMeshes !== false
+  st.win = typeof raw.win === "string" ? raw.win : null
+  return st
+}
+
 /**
  * Fetch + parse a NIfTI and turn it into what the GPU needs, in one scope: the compressed bytes
  * and NiiVue's parsed voxels become garbage as soon as `make` is done (and the voxel array is
  * dropped from the NVImage explicitly, in case anything still holds it).
  */
-async function loadNifti<T>(url: string, signal: AbortSignal, make: (img: NiftiLike) => Promise<T>): Promise<T> {
-  const r = await fetch(url, { signal })
-  if (!r.ok) throw new Error(await errText(r))
-  let buf: ArrayBuffer | null = await r.arrayBuffer()
+/** the compressed scan of the current series, kept by FlyView for its remounts */
+type VolKeep = { current: { url: string; buf: ArrayBuffer } | null }
+
+async function loadNifti<T>(url: string, signal: AbortSignal, make: (img: NiftiLike) => Promise<T>, keep?: VolKeep): Promise<T> {
+  let buf: ArrayBuffer | null = null
+  const kept = keep?.current
+  if (kept && kept.url === url && kept.buf.byteLength) buf = kept.buf.slice(0) // NiiVue gets its own copy
+  if (!buf) {
+    const r = await fetch(url, { signal })
+    if (!r.ok) throw new Error(await errText(r))
+    buf = await r.arrayBuffer()
+    if (keep) keep.current = { url, buf: buf.slice(0) }
+  }
   let img: NVImage | null = await NVImage.loadFromUrl({ url: "x.nii.gz", name: "x.nii.gz", buffer: buf, colormap: "gray", opacity: 1 })
   buf = null
   try {
@@ -184,24 +240,72 @@ function probePoints(m: Measurement): THREE.Vector3[] {
   return flat.map((q) => lpsToRas(q))
 }
 
-/** the Fly view; a lost WebGL context remounts the inner view on a new canvas (same settings) */
+/** losses of the WebGL context in one Fly mount before it stops reloading and asks */
+const MAX_LOSSES = 2
+const MIN_BUDGET = 32 * 1024 * 1024
+export const GPU_RESETS_TEXT = "This computer's graphics keeps resetting. Try a smaller view (1 viewport) or close other tabs."
+
+/**
+ * The Fly view; a lost WebGL context remounts the inner view on a new canvas (same settings), at
+ * half the texture budget each time and the lowest render scale, so a weak GPU gets a smaller
+ * scan instead of the same one again. After MAX_LOSSES it stops and asks: a reload loop would
+ * keep the tab busy for nothing. A remount doesn't download the scan again: FlyView keeps its
+ * compressed bytes (volKeep) until it unmounts. (A reopen of Fly may still be a 304: the server
+ * sends an ETag, though browsers don't keep entries this large in their HTTP cache.)
+ */
 export function FlyView({ seriesUid }: { seriesUid: string }) {
   const mv = useMV()
   // what was handed over, read once
   const [boot] = React.useState(() => (mv.flyInit?.seriesUid === seriesUid ? mv.flyInit : null))
   const [gen, setGen] = React.useState(0)
+  const [losses, setLosses] = React.useState(0)
+  const [stopped, setStopped] = React.useState<{ study: string | null } | null>(null)
   const [resume, setResume] = React.useState<Snapshot | null>(null)
-  const onLost = React.useCallback((snap: Snapshot | null) => { setResume(snap); setGen((g) => g + 1) }, [])
+  const lossCount = React.useRef(0)
+  const volKeep = React.useRef<VolKeep["current"]>(null)
+  React.useEffect(() => () => { volKeep.current = null }, [])
+  const onLost = React.useCallback((snap: Snapshot | null, study: string | null) => {
+    // keep the last good snapshot when this mount never got as far as taking one
+    if (snap) setResume(snap)
+    const next = ++lossCount.current
+    setLosses(next)
+    if (next >= MAX_LOSSES) setStopped({ study })
+    else setGen((g) => g + 1)
+  }, [])
+  if (stopped) {
+    const back = async () => {
+      if (!stopped.study) { mv.closeStudy(); return }
+      await mv.openStudy(stopped.study, false, seriesUid)
+      mv.setWant3d(seriesUid)
+    }
+    return (
+      <div className="flex h-full min-h-0 flex-col items-center justify-center gap-4 bg-black p-6 text-center text-sm text-white/80" role="alert">
+        <p className="max-w-md leading-relaxed">{GPU_RESETS_TEXT}</p>
+        <div className="flex gap-2">
+          <Button variant="outline" onClick={back}><ArrowLeftIcon /> Back</Button>
+          <Button onClick={() => { setStopped(null); setGen((g) => g + 1) }}><RotateCcwIcon /> Try again</Button>
+        </div>
+      </div>
+    )
+  }
+  const budget = Math.max(MIN_BUDGET, TEXTURE_BUDGET / 2 ** losses)
   // a loss before the hand-over was applied (snapshot null) starts from the hand-over again
-  return <FlyInner key={gen} seriesUid={seriesUid} init={resume ? null : boot} resume={resume} recovered={gen > 0} onLost={onLost} />
+  return <FlyInner key={gen} seriesUid={seriesUid} init={resume ? null : boot} resume={resume} recovered={gen > 0}
+    budget={budget} lowRes={losses > 0} volKeep={volKeep} onLost={onLost} />
 }
 
-function FlyInner({ seriesUid, init, resume, recovered, onLost }: {
+function FlyInner({ seriesUid, init, resume, recovered, budget, lowRes, volKeep, onLost }: {
   seriesUid: string
   init: FlyInit | null
   resume: Snapshot | null
   recovered: boolean
-  onLost: (snap: Snapshot | null) => void
+  /** the scan's GPU texture budget (bytes): halved after each lost context */
+  budget: number
+  /** after a lost context: keep the render scale at its minimum */
+  lowRes: boolean
+  /** the compressed scan, kept across remounts (read only inside the loading effect) */
+  volKeep: VolKeep
+  onLost: (snap: Snapshot | null, studyUid: string | null) => void
 }) {
   const mv = useMV()
   const uid = seriesUid
@@ -285,7 +389,8 @@ function FlyInner({ seriesUid, init, resume, recovered, onLost }: {
     latest.current = { map, fly, cutSide, flip, customClip, onlyMode, fade, showScan, opacity, surface, slices3d, showMeshes, winId, layout, modes }
   })
   const onLostRef = React.useRef(onLost)
-  React.useEffect(() => { onLostRef.current = onLost })
+  const studyRef = React.useRef<string | null>(null)
+  React.useEffect(() => { onLostRef.current = onLost; studyRef.current = series?.study_uid ?? null })
 
   /** the view as it is now: every viewport's camera, the layout and the shared state */
   const snapshot = React.useCallback((): Snapshot | null => {
@@ -321,6 +426,7 @@ function FlyInner({ seriesUid, init, resume, recovered, onLost }: {
       return () => { alive = false }
     }
     engineRef.current = engine
+    if (lowRes) engine.capRenderScale(RENDER_SCALE_MIN)
     // reachable from devtools / scripted checks as canvas.flyEngine (read-only)
     Object.defineProperty(canvas, "flyEngine", { value: engine })
     const offState = engine.onStateChange((s) => setFly((f) => (f.crosshair_lps === s.crosshair_lps ? f : { ...f, crosshair_lps: s.crosshair_lps })))
@@ -340,15 +446,15 @@ function FlyInner({ seriesUid, init, resume, recovered, onLost }: {
       // (not yet applied: the saved view / frame / picture for a report, which the remount redoes)
       const snap = engine.volume && handedOver.current ? snapshot() : null
       setLost(true)
-      lostTimer = window.setTimeout(() => onLostRef.current(snap), 300)
+      lostTimer = window.setTimeout(() => onLostRef.current(snap, studyRef.current), 300)
     })
     ;(async () => {
       try {
         // NiiVue only parses the NIfTI here (header, affine, voxels); three.js draws it
         const p: PreparedVolume = await loadNifti(`${seriesUrl(uid)}/volume.nii.gz`, abort.signal, (img) => {
           if (alive) setPhase("preparing")
-          return prepareVolume(img, engine.max3dTextureSize, isCT)
-        })
+          return prepareVolume(img, engine.max3dTextureSize, isCT, budget)
+        }, volKeep)
         if (!alive) return
         console.info(p.log)
         engine.setVolume(p) // uploads, then drops the JS copy of the voxels
@@ -369,7 +475,7 @@ function FlyInner({ seriesUid, init, resume, recovered, onLost }: {
       engine.dispose()
       canvas.remove()
     }
-  }, [uid, haveSeries, isCT, snapshot])
+  }, [uid, haveSeries, isCT, snapshot, budget, lowRes, volKeep])
 
   // the size of the drawing area (the viewport frames are laid out over it)
   React.useEffect(() => {
@@ -487,7 +593,7 @@ function FlyInner({ seriesUid, init, resume, recovered, onLost }: {
     const g = new THREE.Group()
     g.name = "saved measurements"
     for (const m of measures) {
-      g.add(measureObject(m, scale, `${m.text}${m.approximate ? " (approx.)" : ""}`, m.id === selected, grown.get(growKey(m))))
+      g.add(measureObject(m, scale, shortValueLine(m), m.id === selected, grown.get(growKey(m))))
     }
     engine.measures.add(g)
     engine.render()
@@ -556,7 +662,7 @@ function FlyInner({ seriesUid, init, resume, recovered, onLost }: {
 
   // restoring a view: the layout / modes go through React state first; then (here, once the
   // engine has those viewports) the crosshair and every camera
-  const pending = React.useRef<{ cams: CameraLPS[]; crosshair: Vec3 | null; animate: boolean; done: () => void } | null>(null)
+  const pending = React.useRef<{ cams: (CameraLPS | null)[]; crosshair: Vec3 | null; animate: boolean; done: () => void } | null>(null)
   const [restoreTick, setRestoreTick] = React.useState(0)
   React.useEffect(() => {
     const engine = engineRef.current, p = pending.current
@@ -570,16 +676,16 @@ function FlyInner({ seriesUid, init, resume, recovered, onLost }: {
 
   /** apply a saved layout + state; `main` replaces the main 3D camera (a view mapped onto this
    * date), `shift` moves everything else by the same amount (LPS mm) */
-  const restore = React.useCallback((lay: ViewLayout | null, st: ViewState | null, main: ViewCamera | null, o: { animate: boolean; shift?: Vec3 }) => {
+  const restore = React.useCallback((lay: ReturnType<typeof cleanLayout>, st: Partial<ViewState> | null, main: ViewCamera | null, o: { animate: boolean; shift?: Vec3 }) => {
     const d: Vec3 = o.shift ?? [0, 0, 0]
     const nextLayout = lay && isLayoutKind(lay.layout) ? lay.layout : latest.current?.layout ?? "1"
     const nextModes = lay && Array.isArray(lay.modes) && lay.modes.length === layoutRects(nextLayout, 1, 1).length ? lay.modes : modesFor(nextLayout)
-    const cams: CameraLPS[] = (lay?.cameras ?? []).map((c) => ({ ...c, position_lps: addV(c.position_lps, d), target_lps: addV(c.target_lps, d) }))
+    const cams: (CameraLPS | null)[] = (lay?.cameras ?? []).map((c) => (c ? { ...c, position_lps: addV(c.position_lps, d), target_lps: addV(c.target_lps, d) } : null))
     const mainIdx = Math.max(0, nextModes.indexOf("free"))
     if (main) cams[mainIdx] = { ...main, mode: "free" }
     setLayout(nextLayout); setModes(nextModes)
     if (st) {
-      setMapPick(st.map)
+      if (st.map !== undefined) setMapPick(st.map)
       setFly((f) => ({ ...f, showOnly: st.showOnly ?? null, overlays: st.overlays ?? f.overlays }))
       setCutSide(st.cutSide ?? null); setFlip(!!st.flip)
       setCustomClip(st.customClip?.length ? st.customClip.map((c) => ({ normal_lps: c.normal_lps, offset_mm: c.offset_mm + c.normal_lps[0] * d[0] + c.normal_lps[1] * d[1] + c.normal_lps[2] * d[2] })) : null)
@@ -599,7 +705,7 @@ function FlyInner({ seriesUid, init, resume, recovered, onLost }: {
 
   /** open a saved view (this series, or mapped onto it from another date) */
   const openView = React.useCallback(async (v: SavedView, animate: boolean) => {
-    const lay = v.layout as unknown as ViewLayout | null, st = v.state as unknown as ViewState | null
+    const lay = cleanLayout(v.layout), st = cleanState(v.state)
     if (v.series_uid === uid) {
       setCurrentView({ id: v.id, name: v.name, approx: false })
       return restore(lay, st, v.camera, { animate })

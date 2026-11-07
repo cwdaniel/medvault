@@ -330,7 +330,8 @@ def _assert_raw_gzip(r):
     assert r.status_code == 200, r.text
     assert "content-encoding" not in r.headers
     assert r.headers["content-type"] == "application/octet-stream"
-    assert r.headers["cache-control"] == "no-store"
+    # the browser may keep it, asking again each time (ETag → 304)
+    assert r.headers["cache-control"] == "private, no-cache" and r.headers["etag"]
     assert r.content[:2] == b"\x1f\x8b"
     gzip.decompress(r.content)  # a complete gzip stream
 
@@ -342,6 +343,13 @@ def test_routes_ct(analysed_ct, client, tmp_path):
     r = client.get(f"/api/series/{uid}/volume.nii.gz")
     _assert_raw_gzip(r)
     assert r.content == (_rd(uid) / "ct.nii.gz").read_bytes()
+    # a reopen (or a Fly remount) with the same file costs a 304, not the whole scan again
+    again = client.get(f"/api/series/{uid}/volume.nii.gz",
+                       headers={"If-None-Match": r.headers["etag"]})
+    assert again.status_code == 304 and again.content == b""
+    assert again.headers["etag"] == r.headers["etag"]
+    assert client.get(f"/api/series/{uid}/volume.nii.gz",
+                      headers={"If-None-Match": '"other"'}).status_code == 200
     r = client.get(f"/api/series/{uid}/labels.nii.gz")
     _assert_raw_gzip(r)
     lab = _read_nifti_bytes(r.content, tmp_path)

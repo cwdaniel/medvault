@@ -137,7 +137,8 @@ function MeasureSlide({ item, onLeave }: { item: ReportItem; onLeave: () => void
           )}
         </div>
         <p className="text-sm text-muted-foreground">
-          {date}{m.approximate ? <> · <b className="text-flag">position approximate</b> — mapped from another date through the comparison&apos;s alignment</> : ""}
+          {date}{m.approximate ? <> · <b className="text-flag">position approximate</b> — mapped from another date through the comparison&apos;s alignment</>
+            : item.capture?.approximate ? <> · <b className="text-flag">picture (approx.)</b> — taken while the position was mapped from another date</> : ""}
         </p>
       </section>
       <section className="flex min-h-0 flex-col gap-4 overflow-auto pr-1">

@@ -56,6 +56,7 @@ GEOMETRY = ("image_index", "pixel_points", "points_ras", "plane_normal_ras", "ou
 SURFACE_NOTE = "picked on the rendered surface"
 BRIGHT_2D = "Brightness is measured inside an outline drawn on a 2D image"
 MAX_OUTLINES = 200
+MAX_OUTLINE_POINTS = 20000  # raw 3D outline points across all outlines of one request
 NO_GEOMETRY = "This image has no 3D position, so it can't be matched to another date."
 NOT_LINKED = ("These two scans aren't linked by a ready comparison with good alignment, so the "
               "spot can't be matched.")
@@ -131,8 +132,7 @@ def _from_ras(uid, kind, body, fields):
         raise _Bad("This series has no 3D position information, so it can only be measured "
                    "on its 2D images")
     pts = [geometry.ras_to_lps(p) for p in _points(kind, body.get("points_ras"), 3, "points_ras")]
-    for p in pts:
-        validate._check_in_volume(geoms, p)
+    validate._check_all_in_volume(geoms, pts)
     if kind == "area":
         pts = geometry.simplify(pts, MAX_OUTLINE, MM_SIMPLIFY_TOL)
     normal = None
@@ -227,14 +227,15 @@ def _outlines_from_ras(uid, body):
     geoms = _geoms(uid)
     raw = body.get("outlines_ras")
     _count_outlines(raw)
+    if sum(len(o) for o in raw if isinstance(o, list)) > MAX_OUTLINE_POINTS:
+        raise _Bad(f"The outlines have too many points (at most {MAX_OUTLINE_POINTS} in all)")
     outs = []
     for o in raw:
         pts = _outline(o, 3, "outlines_ras")
         if pts is None:
             raise _Bad("An outline needs at least three points")
         pts = [geometry.ras_to_lps(p) for p in pts]
-        for p in pts:
-            validate._check_in_volume(geoms, p)
+        validate._check_all_in_volume(geoms, pts)
         outs.append(geometry.simplify(pts, MAX_OUTLINE, MM_SIMPLIFY_TOL))
     if body.get("plane_normal_ras") is None:
         raise _Bad("plane_normal_ras is required for a volume")
@@ -496,15 +497,24 @@ def chain_entries(mid):
                     {"id": r["id"], "date": fmt_date(st.get("study_date")),
                      "series_uid": r["series_uid"], "values": r["values"],
                      "text": compute.format_values(r["kind"], r["values"]),
+                     "precision_text": compute.format_precision_short(r.get("precision")),
                      "approximate": bool(r.get("approximate"))}))
     return [e for _, e in sorted(out, key=lambda t: t[0])]
 
 
+def chain_entry_text(e):
+    """'2026-01-30: 14 × 9 mm ± 1.5 mm (approx.)': the date, value and its precision; a
+    mapped entry the patient has not adjusted is marked approximate."""
+    value = " ".join(x for x in (e["text"], e.get("precision_text")) if x)
+    return f"{e['date'] or 'date unknown'}: {value}{' (approx.)' if e.get('approximate') else ''}"
+
+
 def chain_text(entries):
-    """'2024-02-06: 12 × 8 mm → 2026-01-30: 14 × 9 mm' ('' for fewer than two entries)."""
+    """'2024-02-06: 12 × 8 mm ± 1.5 mm → 2026-01-30: 14 × 9 mm ± 1.5 mm (approx.)' ('' for
+    fewer than two entries)."""
     if len(entries) < 2:
         return ""
-    return " → ".join(f"{e['date'] or 'date unknown'}: {e['text']}" for e in entries)
+    return " → ".join(chain_entry_text(e) for e in entries)
 
 
 # ---- display ------------------------------------------------------------------------------
@@ -639,10 +649,16 @@ def _modality(uid):
 def _move(m, body):
     """Fields of measurement m with its points moved to the body's geometry (validated and
     recomputed like POST). The kind stays; brightness is measured again when it had one; the
-    row is no longer approximate (the patient placed the points)."""
+    row is no longer approximate (the patient placed the points), unless body.keep_approximate:
+    "Place on this slice" only projects the mapped points onto an image, so they are still the
+    registration's points and stay approximate until the patient adjusts a handle."""
     uid, kind = m["series_uid"], m["kind"]
+    keep = body.get("keep_approximate", False)
+    if not isinstance(keep, bool):
+        raise _Bad("keep_approximate must be true or false")
     blank = {"points_lps": None, "plane_normal": None, "pixel_points": None,
-             "sop_instance_uid": None, "frame": None, "approximate": 0}
+             "sop_instance_uid": None, "frame": None,
+             "approximate": 1 if keep and m.get("approximate") else 0}
     if kind == "volume_grow":
         raise _Bad("A grown volume can't be moved — grow it again from a new spot")
     surface = _surface_pick(body)
@@ -698,9 +714,11 @@ def get_measurement(mid: int):
 def update_measurement(mid: int, body: dict = Body(...)):
     def go():
         m = _get(mid)
-        bad = set(body) - set(EDITABLE) - set(GEOMETRY)
+        bad = set(body) - set(EDITABLE) - set(GEOMETRY) - {"keep_approximate"}
         if bad:
             raise _Bad(f"can't change: {', '.join(sorted(bad))}")
+        if "keep_approximate" in body and not any(k in body for k in GEOMETRY):
+            raise _Bad("keep_approximate goes with new points")
         fields = _move(m, body) if any(k in body for k in GEOMETRY) else {}
         if "label" in body:
             fields["label"] = _label(body)

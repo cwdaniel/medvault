@@ -178,7 +178,7 @@ def test_same_spot_maps_and_links(pair):
         assert [e["series_uid"] for e in ch] == ["UE", "UR"]
         assert ch[0]["text"] == "12 × 8 mm" and ch[0]["values"]["long_mm"] > 11.9
     assert measure_api.chain_text(measure_api.chain_entries(m["id"])) == \
-        "2024-02-06: 12 × 8 mm → 2026-01-30: 12 × 8 mm"
+        "2024-02-06: 12 × 8 mm ± 1.5 mm (approx.) → 2026-01-30: 12 × 8 mm ± 1.5 mm"
     assert c.get("/api/measurements/999/chain").status_code == 404
     # a grown volume is grown again on the other date
     g = _post(c, series_uid="UR", kind="volume_grow", points_ras=[[-29, -29, 29]],

@@ -194,19 +194,21 @@ export function MeasureLayer({ uid, idx, imgRef, nat, tool, tagTool, focus, tick
     const dot = (v: number[]) => d[0] * v[0] + d[1] * v[1] + d[2] * v[2]
     return [dot(geo.row) / geo.spacing[1], dot(geo.col) / geo.spacing[0]]
   }
-  const move = async (m: Measurement, i: number, pts: Pt[]) => {
+  /** keep: "Place on this slice" (projected, not adjusted: a mapped row stays approximate) */
+  const move = async (m: Measurement, i: number, pts: Pt[], keep = false) => {
     try {
-      const n = await updateMeasurement(m.id, { image_index: i, pixel_points: pts })
+      const n = await updateMeasurement(m.id, { image_index: i, pixel_points: pts, ...(keep ? { keep_approximate: true } : {}) })
       onChanged(n)
     } catch (e) { toast.error((e as Error).message || "Couldn't move the measurement") }
   }
-  /** "Place on this slice": the points projected onto this image (kept inside it) */
+  /** "Place on this slice": the points projected onto this image (kept inside it); still the
+   * registration's points, so a mapped one stays "(approx.)" until a handle is dragged */
   const placeHere = (m: Measurement) => {
     if (!dims || !m.points_lps) return
     const lim = (v: number, n: number) => Math.min(n - 0.5, Math.max(-0.5, v))
     let pts = (m.points_lps as number[][]).map(lpsToPx).filter((q): q is Pt => !!q).map((q) => [lim(q[0], dims.cols), lim(q[1], dims.rows)] as Pt)
     if (m.kind === "diameters" && pts.length === 4) pts = reperp(pts)
-    if (pts.length) move(m, idx, pts)
+    if (pts.length) move(m, idx, pts, true)
   }
   const startEdit = (e: React.PointerEvent, m: Measurement, pts: Pt[], k: number) => {
     if (tool || tagTool || e.button !== 0 || edit.current || press.current) return

@@ -316,8 +316,21 @@ def delete_report(rid: int):
     r, bad = _report_or_404(rid)
     if bad:
         return bad
+    caps = [i.get("capture_id") for i in r["items"]]
     store.delete_report(rid)
+    for cid in caps:
+        _drop_unused_capture(cid)
     return {"ok": True}
+
+
+def _drop_unused_capture(cid):
+    """Delete picture cid (row and PNG) once no report item shows it: a replaced or removed
+    picture can't be reached anywhere else, and the disk is nearly full."""
+    if cid is None:
+        return
+    if db.one("SELECT id FROM report_items WHERE capture_id=? LIMIT 1", (cid,)):
+        return
+    views_store.delete_capture(cid)
 
 
 # Report item kinds that link to a row: (id field, lookup, "not found" text).
@@ -369,6 +382,26 @@ def _check_links(kind, merged, changed):
     for key, get, missing in LINKS.values():
         if changed.get(key) is not None and not get(changed[key]):
             raise _NotFound(missing)
+    if kind in ("measurement", "view") and merged.get("capture_id") is not None and (
+            "capture_id" in changed or LINKS[kind][0] in changed):
+        _check_picture_owner(kind, merged)
+
+
+def _check_picture_owner(kind, merged):
+    """A measurement or view item's picture shows that measurement or view: its capture links
+    to it, or links to nothing and was taken on the same series (ValueError otherwise). Rows
+    already gone are left to the deleted texts."""
+    key, get, _ = LINKS[kind]
+    c = views_store.get_capture(merged["capture_id"])
+    owner = get(merged[key])
+    if not c or not owner:
+        return
+    if c.get(key) == owner["id"]:
+        return
+    if (c.get("measurement_id") is None and c.get("view_id") is None
+            and c.get("series_uid") == owner["series_uid"]):
+        return
+    raise ValueError(f"That picture is of a different {kind}")
 
 
 @router.post("/reports/{rid}/items")
@@ -432,6 +465,8 @@ def update_item(rid: int, iid: int, body: dict = Body(...)):
         return _err(str(e), 404)
     except ValueError as e:
         return _err(str(e))
+    if "capture_id" in f and row.get("capture_id") != f["capture_id"]:
+        _drop_unused_capture(row.get("capture_id"))
     return {"ok": True}
 
 
@@ -439,7 +474,9 @@ def update_item(rid: int, iid: int, body: dict = Body(...)):
 def delete_item(rid: int, iid: int):
     if not _item_row(rid, iid):
         return _err("report item not found", 404)
+    cid = (db.one("SELECT capture_id FROM report_items WHERE id=?", (iid,)) or {}).get("capture_id")
     store.delete_item(iid)
+    _drop_unused_capture(cid)
     return {"ok": True}
 
 

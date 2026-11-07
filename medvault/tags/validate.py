@@ -83,6 +83,27 @@ def _check_in_volume(geoms, p):
         raise _Bad("That spot is outside this scan")
 
 
+def _check_all_in_volume(geoms, pts):
+    """_check_in_volume for many points at once: the plane distances of every point to every
+    image are one matrix product, so a few thousand outline points cost milliseconds rather
+    than a Python loop over every slice per point."""
+    idx = [i for i, g in enumerate(geoms) if g is not None]
+    if not idx:
+        raise _Bad("This series has no 3D position information")
+    if not pts:
+        return
+    P = np.asarray(pts, float)
+    O = np.asarray([geoms[i]["origin"] for i in idx], float)
+    N = np.asarray([geoms[i]["normal"] for i in idx], float)
+    d = np.einsum("pk,nk->pn", P, N) - np.einsum("nk,nk->n", O, N)[None, :]
+    best = np.argmin(np.abs(d), axis=1)
+    for k, j in enumerate(best):
+        g = geoms[idx[j]]
+        x, y = geometry.lps_to_pixel(g, pts[k])[:2]
+        if abs(d[k, j]) > g["half_tol"] * 1.01 + 1e-3 or not _inside(x, y, g["rows"], g["cols"]):
+            raise _Bad("That spot is outside this scan")
+
+
 def _opt_text(body, key):
     v = body.get(key)
     if v is None:
