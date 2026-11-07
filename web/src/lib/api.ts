@@ -62,7 +62,7 @@ export type Finding = {
   id: number
   study_uid: string
   series_uid: string | null
-  kind: "vision" | "totalseg" | "summary" | "question"
+  kind: "vision" | "totalseg" | "synthseg" | "summary" | "question"
   image_index: number | null
   title: string | null
   content: string | SegResult

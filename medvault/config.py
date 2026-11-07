@@ -41,6 +41,14 @@ AUTO_ANALYZE = _env("MEDVAULT_AUTO_ANALYZE", "1") == "1"
 TOTALSEG_CMD = _env("MEDVAULT_TOTALSEG_CMD", "TotalSegmentator")
 TOTALSEG_FAST = _env("MEDVAULT_TOTALSEG_FAST", "0") == "1"
 
+# SynthSeg (FreeSurfer) brain-structure service started with `docker compose up -d`.
+# Local only: the compose file publishes it on 127.0.0.1.
+SYNTHSEG_URL = _env("MEDVAULT_SYNTHSEG_URL", "http://127.0.0.1:8771").rstrip("/")
+# Seconds to wait for one brain (CPU: a few minutes; the service itself stops at 3600 s)
+SYNTHSEG_TIMEOUT = int(_env("MEDVAULT_SYNTHSEG_TIMEOUT", "3900"))
+# CPU threads per brain; 0 = the service decides (SYNTHSEG_THREADS, default all cores)
+SYNTHSEG_THREADS = int(_env("MEDVAULT_SYNTHSEG_THREADS", "0"))
+
 
 def ensure_dirs():
     for d in (DATA_DIR, LIBRARY_DIR, RESULTS_DIR):

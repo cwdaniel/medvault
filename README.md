@@ -82,6 +82,49 @@ thing the report mentions, and use **Ask** on those images.
 
 ---
 
+## Brain detail (SynthSeg)
+
+For a brain MRI, MedVault can make a detailed brain map with FreeSurfer's **SynthSeg**: the
+lobes of each hemisphere (frontal, parietal, temporal, occipital, cingulate gyrus, insula) and
+the deep structures - left/right lateral ventricles, 3rd and 4th ventricle, the fluid around
+the brain (CSF), thalamus, caudate, putamen, pallidum, hippocampus, amygdala, accumbens,
+ventral diencephalon, cerebral white matter, cerebellum and brainstem - with a volume for each.
+The ventricles and CSF are marked "fluid space (CSF)": that is where the fluid in and around
+the brain is. For now MedVault stores the map and the volumes; showing them in the 3D view
+(names on hover, "Show only...") comes with the next 3D update.
+
+SynthSeg runs in Docker, **only on this PC**: the service listens on 127.0.0.1 and no scan
+leaves the computer.
+
+1. Install Docker Desktop (if you haven't), then in this folder run once:
+
+       docker compose up -d
+
+   The first time this downloads the FreeSurfer 8.2 image (about **14 GB**, so allow time and
+   disk space) and builds the small MedVault service on top of it. It restarts by itself with
+   Docker after that.
+2. Give Docker enough memory: SynthSeg's detailed mode (robust + parcellation) needs several GB.
+   In Docker Desktop allow the WSL2 VM **at least 8 GB** (Docker Desktop uses WSL2's limit:
+   put `[wsl2]` and `memory=12GB` in `%UserProfile%\.wslconfig`, then run `wsl --shutdown`
+   and restart Docker Desktop).
+3. Check it is running: open http://127.0.0.1:8771/health - it should say `"ok": true`.
+4. In MedVault press **Run AI** on a brain MRI study: when the service is running, Run AI (and
+   the automatic analysis after an import) maps brain detail for the study's main 3D MR series.
+   On the CPU it takes a few minutes per brain; progress is in the Activity panel. Nothing else
+   is needed (the app also has an API endpoint for one series, used by the upcoming 3D view;
+   you don't need it).
+
+Notes:
+- It runs on the CPU on purpose: the TensorFlow version inside FreeSurfer 8 does not support
+  RTX 50-series cards. Set `SYNTHSEG_THREADS=8` (for example) before `docker compose up -d` to use
+  fewer cores; the default is all of them.
+- No FreeSurfer license should be needed for SynthSeg. If the service ever reports a license
+  error, get the free license at https://surfer.nmr.mgh.harvard.edu/registration.html, save it
+  as `docker\synthseg\license\license.txt` and run `docker compose restart synthseg`.
+- Only MR series that can be shown in 3D, from a brain/head study, are mapped. The map is
+  made from the same 3D volume the viewer shows and lined up with it exactly.
+- Stop it with `docker compose down`; MedVault simply stops offering brain detail.
+
 ## Comparing scans over time
 
 MedVault can line up the same kind of scan from different dates (for example a brain FLAIR from 2024 and from 2026, or two chest X-rays) so you can flip between them and bring the pictures to your doctor.
@@ -121,5 +164,5 @@ MedVault can line up the same kind of scan from different dates (for example a b
 ## Adding more later
 
 The pipeline is in `medvault/analysis.py`. Good next additions:
-- **Brain MRI volumetrics** (SynthSeg) and **white-matter lesions** (LST-AI) — need WSL2/Docker on Windows.
+- **White-matter lesions** (LST-AI) — could run in Docker like SynthSeg.
 - **3D/multiplanar views** — open `C:\MedVault\library\<study>` in 3D Slicer.

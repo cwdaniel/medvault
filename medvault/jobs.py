@@ -5,7 +5,7 @@ import queue
 import threading
 import traceback
 
-from . import analysis, config, db, importer, ollama_client
+from . import analysis, config, db, importer, ollama_client, synthseg
 
 log = logging.getLogger("medvault.jobs")
 
@@ -14,6 +14,14 @@ _ai_q = queue.Queue()
 _compare_q = queue.Queue()
 
 DEFAULT_STEPS = ("vision", "totalseg", "totalseg_mr", "summary")
+# Run AI / auto-analysis with DEFAULT_STEPS also does "synthseg" (brain detail) - decided when
+# the job runs, and only if the local SynthSeg service is up (default_steps()).
+SYNTHSEG_STEP = "synthseg"
+
+
+def default_steps():
+    """DEFAULT_STEPS, plus "synthseg" when the SynthSeg service is running."""
+    return DEFAULT_STEPS + ((SYNTHSEG_STEP,) if synthseg.available() else ())
 
 # series_uid -> job id of a queued / running MR structure-mapping job (for the 409 on
 # POST /api/series/{uid}/segment)
@@ -46,23 +54,71 @@ def enqueue_import(path, label=None, auto_analyze=None):
     return jid
 
 
+# series_uid -> job id of a queued / running SynthSeg job (409 on POST .../brain-detail)
+_ss_pending = {}
+
+
+def brain_detail_pending(series_uid):
+    """Job id of a queued or running SynthSeg job for this series, else None."""
+    with _mr_lock:
+        return _ss_pending.get(series_uid)
+
+
+def _ss_mark(uids, jid):
+    with _mr_lock:
+        for u in uids:
+            if not _ss_pending.get(u):
+                _ss_pending[u] = jid
+
+
+def _ss_done(jid):
+    with _mr_lock:
+        for u in [u for u, j in _ss_pending.items() if j == jid]:
+            del _ss_pending[u]
+
+
+def enqueue_brain_detail(study_uid, series_uid):
+    """Queue SynthSeg on one series; None (nothing queued) if one is already queued/running."""
+    with _mr_lock:
+        if series_uid in _ss_pending:
+            return None
+        _ss_pending[series_uid] = 0  # reserved; enqueue_analysis fills in the job id
+    try:
+        return enqueue_analysis(study_uid, [series_uid], (SYNTHSEG_STEP,))
+    except Exception:
+        with _mr_lock:
+            _ss_pending.pop(series_uid, None)
+        raise
+
+
 def enqueue_analysis(study_uid, series_uids=None, steps=DEFAULT_STEPS):
     """steps: "vision", "totalseg" (CT), "totalseg_mr" (MR structure map: the study's
     analysis.mr_auto_pick when series_uids is None, else every eligible MR in series_uids),
-    "summary"."""
+    "synthseg" (brain detail: same targets as totalseg_mr, brain studies only), "summary".
+    Exactly DEFAULT_STEPS also gets "synthseg" when the service is up at run time."""
     study = db.one("SELECT description FROM studies WHERE study_uid=?", (study_uid,))
     jid = db.new_job("analyze", (study or {}).get("description") or study_uid, "Waiting for the AI")
-    if "totalseg_mr" in steps:
-        if series_uids:
+    # brain detail: asked for, or the full pipeline while the service is up (decided again at
+    # run time; this only claims the series so POST .../brain-detail answers 409 meanwhile)
+    want_ss = SYNTHSEG_STEP in steps or (tuple(steps) == DEFAULT_STEPS
+                                         and synthseg.available(fresh=False))
+    want_mr = "totalseg_mr" in steps
+    if series_uids:
+        if want_ss:
+            _ss_mark(series_uids, jid)
+        if want_mr:
             _mr_mark(series_uids, jid)
-        else:
-            try:  # claim the auto-pick now, so POST /segment answers 409 while it is queued
-                pick = analysis.mr_auto_pick(study_uid)
-            except Exception:
-                log.exception("MR auto-pick failed")
-                pick = None
-            if pick:
+    elif want_ss or want_mr:
+        try:  # claim the auto-pick now, so POST /segment / brain-detail answer 409 while queued
+            pick = analysis.mr_auto_pick(study_uid)
+        except Exception:
+            log.exception("MR auto-pick failed")
+            pick = None
+        if pick:
+            if want_mr:
                 _mr_mark([pick], jid)
+            if want_ss:
+                _ss_mark([pick], jid)
     _ai_q.put((jid, study_uid, series_uids, tuple(steps)))
     return jid
 
@@ -114,6 +170,8 @@ def run_analysis(jid, study_uid, series_uids, steps):
     GPU: every step runs here, in this one worker thread."""
     try:
         db.update_job(jid, "running", "Starting")
+        if tuple(steps) == DEFAULT_STEPS:  # the full pipeline: brain detail too, if available
+            steps = default_steps()
         series = db.rows("SELECT * FROM series WHERE study_uid=? AND hidden=0 "
                          "ORDER BY series_number", (study_uid,))
         if series_uids:
@@ -134,6 +192,19 @@ def run_analysis(jid, study_uid, series_uids, steps):
                 _mr_mark(mr_targets, jid)
                 # nothing changed since the last run: keep the labels, don't re-segment
                 mr_targets = {u for u in mr_targets if not analysis.mr_labels_current(u)}
+        ss_targets = set()
+        if SYNTHSEG_STEP in steps:
+            if series_uids:
+                ss_targets = {s["series_uid"] for s in series}
+            else:
+                try:
+                    pick = analysis.mr_auto_pick(study_uid)
+                except Exception:
+                    log.exception("MR auto-pick failed")
+                    pick = None
+                # unchanged since the last run: keep the brain map, don't re-run
+                ss_targets = {pick} if pick and not synthseg.labels_current(pick) else set()
+                _ss_mark(ss_targets, jid)
         errors = []
         vision_dead = False
         for k, s in enumerate(series):
@@ -152,6 +223,13 @@ def run_analysis(jid, study_uid, series_uids, steps):
                 except Exception as e:
                     log.exception("totalseg_mr failed")
                     errors.append(f"TotalSegmentator MR ({s['description']}): {e}")
+            if s["series_uid"] in ss_targets:
+                # after total_mr, so its "brain" label can mark a brain study
+                try:
+                    synthseg.segment_series(s["series_uid"], prog)
+                except Exception as e:
+                    log.exception("synthseg failed")
+                    errors.append(f"SynthSeg ({s['description']}): {e}")
             if "vision" in steps and not vision_dead:
                 try:
                     analysis.vision_series(s["series_uid"], prog)
@@ -175,6 +253,7 @@ def run_analysis(jid, study_uid, series_uids, steps):
         db.update_job(jid, "error", f"Analysis failed: {e}")
     finally:
         _mr_done(jid)
+        _ss_done(jid)
 
 
 def enqueue_compare(set_id):

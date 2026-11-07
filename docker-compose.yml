@@ -1,0 +1,23 @@
+# Local services for MedVault. Start once with:  docker compose up -d
+# (first time downloads the ~14 GB FreeSurfer image). Check: http://127.0.0.1:8771/health
+# Fixed project name: the same container whichever folder (checkout / worktree) it is run from
+name: medvault
+
+services:
+  synthseg:
+    build: ./docker/synthseg
+    image: medvault-synthseg:fs8.2.0
+    restart: unless-stopped
+    ports:
+      # localhost only: no other machine can reach it, and scans never leave this PC
+      - "127.0.0.1:8771:8771"
+    environment:
+      # TensorFlow threads for mri_synthseg; empty = all CPU cores
+      SYNTHSEG_THREADS: "${SYNTHSEG_THREADS:-}"
+      SYNTHSEG_TIMEOUT: "${SYNTHSEG_TIMEOUT:-3600}"
+    volumes:
+      # optional FreeSurfer license.txt (see docker/synthseg/license/README.txt)
+      - ./docker/synthseg/license:/license:ro
+    # CPU only, no GPU reservation: the TensorFlow bundled with FreeSurfer 8 has no kernels for
+    # RTX 50-series cards (Blackwell, compute capability 12.0), so it would fail or fall back anyway.
+    # On CPU a brain takes a few minutes.
