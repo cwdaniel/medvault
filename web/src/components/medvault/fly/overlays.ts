@@ -152,6 +152,7 @@ export const CONTROLS_HINT: { keys: string; what: string }[] = [
   { keys: "Alt + left drag", what: "orbit the point under the cursor" },
   { keys: "Middle drag", what: "pan · scroll: forward / back" },
   { keys: "F", what: "frame the shown structures" },
+  { keys: "Clear in front", what: "cut away what is between you and the spot (toolbar slider)" },
   { keys: "Slice views", what: "click: crosshair · scroll: slice · Ctrl+scroll: zoom" },
   { keys: "?", what: "hide / show this help" },
 ]

@@ -63,12 +63,19 @@ export const CLIENT_SMOOTH_ITERATIONS = 12
 
 const tick = () => new Promise<void>((r) => setTimeout(r, 0))
 
+/** two skewed directions (not along a grid axis, where marching-cubes faces line up) */
+const ENCLOSE_RAYS = [new THREE.Vector3(0.43, 0.61, 0.66).normalize(), new THREE.Vector3(-0.58, -0.31, 0.75).normalize()]
+/** how see-through a structure the camera is inside is drawn */
+export const INSIDE_OPACITY = 0.12
+
 /** All structures of one map. Visibility follows Show only; cut planes clip them. */
 export class MeshLayer {
   readonly group = new THREE.Group()
   readonly meshes = new Map<number, THREE.Mesh>()
   readonly index: MeshIndex
   private planes: THREE.Plane[] = []
+  /** shared by every structure's shader: cut away what is nearer the camera than this, mm (0 = off) */
+  readonly nearCut = { value: 0 }
 
   /** build it without freezing the page (yields between structures) */
   static async create(index: MeshIndex, bin: ArrayBuffer, smooth = CLIENT_SMOOTH_ITERATIONS): Promise<MeshLayer> {
@@ -105,6 +112,13 @@ export class MeshLayer {
       shininess: 18, specular: new THREE.Color(0.12, 0.12, 0.12), side: THREE.DoubleSide,
       clipIntersection: true,
     })
+    // "Clear in front": fragments nearer the camera than nearCut mm are cut away
+    m.onBeforeCompile = (sh) => {
+      sh.uniforms.uNearCut = this.nearCut
+      sh.fragmentShader = "uniform float uNearCut;\n" + sh.fragmentShader.replace("#include <clipping_planes_fragment>",
+        "#include <clipping_planes_fragment>\n  if (uNearCut > 0.0 && length(vViewPosition) < uNearCut) discard;")
+    }
+    m.customProgramCacheKey = () => "mv-near-cut"
     const mesh = new THREE.Mesh(g, m)
     mesh.name = l.name
     mesh.userData = { labelId: l.id, name: l.name, volume_ml: l.volume_ml }
@@ -147,6 +161,29 @@ export class MeshLayer {
     }
   }
   get clip() { return this.planes }
+
+  /**
+   * The shown, opaque structures that enclose RAS point `p` (the camera flew inside them): seen
+   * from inside, a structure's own wall fills the view, so the engine draws these see-through.
+   * Inside = an odd number of crossings along each of two rays (both must agree, so a small
+   * hole in a surface can't flip the answer).
+   */
+  enclosing(p: THREE.Vector3): Set<number> {
+    const out = new Set<number>()
+    const rc = new THREE.Raycaster()
+    rc.layers.enableAll()
+    for (const [id, mesh] of this.meshes) {
+      const m = mesh.material as THREE.Material
+      if (!mesh.visible || m.transparent || !mesh.geometry.boundingBox?.containsPoint(p)) continue
+      let odd = 0
+      for (const d of ENCLOSE_RAYS) {
+        rc.set(p, d)
+        if (rc.intersectObject(mesh, false).length % 2 === 1) odd++
+      }
+      if (odd === ENCLOSE_RAYS.length) out.add(id)
+    }
+    return out
+  }
 
   /** world box of the shown (or given) structures */
   bounds(ids?: Iterable<number>): THREE.Box3 {

@@ -326,12 +326,13 @@ export function MVProvider({ children }: { children: React.ReactNode }) {
     queueMicrotask(fromHash)
     return () => window.removeEventListener("hashchange", fromHash)
   }, [openChat, openCompare, openReport, openQuestions, openAppointment, openFly, openStudy, openSeries])
-  // otherwise open the newest study on first load
+  // otherwise start on Ask the AI (not straight into the newest scan); with no studies yet the
+  // empty view's "Insert an imaging CD" stays
   React.useEffect(() => {
     if (started.current || view.kind !== "empty" || !studies.length) return
     started.current = true
-    openStudy(studies[0].study_uid)
-  }, [studies, view.kind, openStudy])
+    openChat()
+  }, [studies, view.kind, openChat])
 
   const value: MV = {
     status, studies, jobs, view, study, series, idx, preset, wl, overlay, marks, focusFid, tab, dialog,

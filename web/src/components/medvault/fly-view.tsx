@@ -108,7 +108,7 @@ type ViewLayout = { v: 1; layout: LayoutKind; modes: ViewMode[]; cameras: Camera
 type ViewState = {
   v: 1; map: MapKind | null; showOnly: number[] | null; cutSide: CutSide | null; flip: boolean; customClip: ClipPlane[] | null
   crosshair_lps: Vec3; overlays: FlyState["overlays"]; onlyMode: OnlyMode; fade: number
-  showScan: boolean; opacity: number; surface: number; slices3d: boolean; showMeshes: boolean; win: string | null
+  showScan: boolean; opacity: number; surface: number; clear?: number; slices3d: boolean; showMeshes: boolean; win: string | null
 }
 type Snapshot = { layout: ViewLayout; state: ViewState }
 type CurrentView = { id: number; name: string; approx: boolean; from?: string }
@@ -160,7 +160,7 @@ function cleanState(raw: unknown): Partial<ViewState> | null {
   if (isObj(raw.overlays) && typeof raw.overlays.tags === "boolean" && typeof raw.overlays.measurements === "boolean")
     st.overlays = { tags: raw.overlays.tags, measurements: raw.overlays.measurements }
   if (raw.onlyMode === "hide" || raw.onlyMode === "fade") st.onlyMode = raw.onlyMode
-  for (const k of ["fade", "opacity", "surface"] as const) if (isNum(raw[k])) st[k] = raw[k] as number
+  for (const k of ["fade", "opacity", "surface", "clear"] as const) if (isNum(raw[k])) st[k] = raw[k] as number
   st.showScan = raw.showScan !== false
   st.slices3d = raw.slices3d === true
   st.showMeshes = raw.showMeshes !== false
@@ -336,6 +336,8 @@ function FlyInner({ seriesUid, init, resume, recovered, budget, lowRes, volKeep,
   const [showScan, setShowScan] = React.useState(true)
   const [opacity, setOpacity] = React.useState(0.5)
   const [surface, setSurface] = React.useState(SURFACE_DEFAULT)
+  /** "Clear in front": mm cut away in front of each 3D camera (0 = off) */
+  const [clear, setClear] = React.useState(0)
   const [slices3d, setSlices3d] = React.useState(false)
   const [showMeshes, setShowMeshes] = React.useState(true)
   const [winId, setWinId] = React.useState<string | null>(null)
@@ -384,9 +386,9 @@ function FlyInner({ seriesUid, init, resume, recovered, budget, lowRes, volKeep,
   // the hand-over (init: a saved view, something to frame, a picture for a report) is done
   const handedOver = React.useRef(!init?.view && !init?.frame && !init?.addToReport)
   // the latest settings, for snapshots taken from event handlers (a lost context, Save view)
-  const latest = React.useRef<{ map: MapKind | null; fly: FlyState; cutSide: CutSide | null; flip: boolean; customClip: ClipPlane[] | null; onlyMode: OnlyMode; fade: number; showScan: boolean; opacity: number; surface: number; slices3d: boolean; showMeshes: boolean; winId: string | null; layout: LayoutKind; modes: ViewMode[] } | null>(null)
+  const latest = React.useRef<{ map: MapKind | null; fly: FlyState; cutSide: CutSide | null; flip: boolean; customClip: ClipPlane[] | null; onlyMode: OnlyMode; fade: number; showScan: boolean; opacity: number; surface: number; clear: number; slices3d: boolean; showMeshes: boolean; winId: string | null; layout: LayoutKind; modes: ViewMode[] } | null>(null)
   React.useEffect(() => {
-    latest.current = { map, fly, cutSide, flip, customClip, onlyMode, fade, showScan, opacity, surface, slices3d, showMeshes, winId, layout, modes }
+    latest.current = { map, fly, cutSide, flip, customClip, onlyMode, fade, showScan, opacity, surface, clear, slices3d, showMeshes, winId, layout, modes }
   })
   const onLostRef = React.useRef(onLost)
   const studyRef = React.useRef<string | null>(null)
@@ -401,7 +403,7 @@ function FlyInner({ seriesUid, init, resume, recovered, budget, lowRes, volKeep,
       state: {
         v: 1, map: l.map, showOnly: l.fly.showOnly, cutSide: l.cutSide, flip: l.flip, customClip: l.customClip,
         crosshair_lps: [...e.state.crosshair_lps] as Vec3, overlays: l.fly.overlays, onlyMode: l.onlyMode, fade: l.fade,
-        showScan: l.showScan, opacity: l.opacity, surface: l.surface, slices3d: l.slices3d, showMeshes: l.showMeshes, win: l.winId,
+        showScan: l.showScan, opacity: l.opacity, surface: l.surface, clear: l.clear, slices3d: l.slices3d, showMeshes: l.showMeshes, win: l.winId,
       },
     }
   }, [])
@@ -636,6 +638,7 @@ function FlyInner({ seriesUid, init, resume, recovered, budget, lowRes, volKeep,
   }, [phase, win, isCT, volInfo])
   React.useEffect(() => { engineRef.current?.setVolumeOpacity(opacity) }, [opacity, phase])
   React.useEffect(() => { engineRef.current?.setVolumeSurface(surface) }, [surface, phase])
+  React.useEffect(() => { engineRef.current?.setNearCut(clear) }, [clear, phase])
   React.useEffect(() => { engineRef.current?.setShowVolume(showScan) }, [showScan, phase])
   React.useEffect(() => { engineRef.current?.setShowSlices(slices3d) }, [slices3d, phase])
   React.useEffect(() => { engineRef.current?.setShowMeshes(showMeshes) }, [showMeshes, phase])
@@ -694,6 +697,7 @@ function FlyInner({ seriesUid, init, resume, recovered, budget, lowRes, volKeep,
       setShowScan(st.showScan !== false)
       if (typeof st.opacity === "number") setOpacity(st.opacity)
       if (typeof st.surface === "number") setSurface(st.surface)
+      setClear(typeof st.clear === "number" ? st.clear : 0)
       setSlices3d(!!st.slices3d); setShowMeshes(st.showMeshes !== false)
       setWinId(st.win ?? null)
     }
@@ -1141,6 +1145,14 @@ function FlyInner({ seriesUid, init, resume, recovered, budget, lowRes, volKeep,
           <Slider className="w-14 shrink-0 data-horizontal:w-14" min={0} max={1} step={0.05} value={[1 - surface]} disabled={!ready || !showScan} aria-label="Scan look: surface to solid"
             onValueChange={(v) => setSurface(1 - (Array.isArray(v) ? v[0] : (v as number)))} />
           Solid
+        </label>
+        <Separator orientation="vertical" className="mx-1 h-4 data-vertical:self-auto" />
+        <label className="flex shrink-0 items-center gap-1 text-[11px] text-muted-foreground"
+          title="Clear in front: cut away everything (structures and scan) nearer the camera than this, to see what is behind it. 0 = off. Structures you fly inside are see-through anyway.">
+          Clear in front
+          <Slider className="w-16 shrink-0 data-horizontal:w-16" min={0} max={120} step={2} value={[clear]} disabled={!ready} aria-label="Clear in front of the camera, mm"
+            onValueChange={(v) => setClear(Array.isArray(v) ? v[0] : (v as number))} />
+          <span className="w-10 tabular-nums">{clear ? `${clear} mm` : "off"}</span>
         </label>
         {isCT && CT_WINDOWS.map((w) => (
           <Button key={w.id} size="xs" variant={win === w.id ? "secondary" : "ghost"} aria-pressed={win === w.id} disabled={!ready}

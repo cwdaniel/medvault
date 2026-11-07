@@ -6,7 +6,7 @@ import * as React from "react"
 import { Columns2Icon, FileTextIcon, DiscIcon, HeartPulseIcon, MessageCircleQuestionMarkIcon, MessageSquareTextIcon, ScanLineIcon, LoaderIcon, CircleAlertIcon, CheckIcon } from "lucide-react"
 import {
   Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupContent, SidebarGroupLabel,
-  SidebarHeader, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarRail,
+  SidebarHeader, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarRail, useSidebar,
 } from "@/components/ui/sidebar"
 import { Badge } from "@/components/ui/badge"
 import { fmtDate } from "@/lib/api"
@@ -15,6 +15,10 @@ import { useMV } from "./store"
 
 export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
   const { studies, study, view, openStudy, openChat, openCompare, openReport, openQuestions, setDialog, jobs } = useMV()
+  // on a phone the sidebar is a sheet over the page: close it once something is picked, or the
+  // study / view that just opened stays hidden behind it
+  const { isMobile, setOpenMobile } = useSidebar()
+  const go = (f: () => unknown) => () => { f(); if (isMobile) setOpenMobile(false) }
   return (
     <Sidebar collapsible="offcanvas" {...props}>
       <SidebarHeader>
@@ -33,35 +37,35 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
           <SidebarGroupContent>
             <SidebarMenu>
               <SidebarMenuItem>
-                <SidebarMenuButton isActive={view.kind === "chat"} onClick={openChat} tooltip="Ask the medical AI anything — no image needed">
+                <SidebarMenuButton isActive={view.kind === "chat"} onClick={go(openChat)} tooltip="Ask the medical AI anything — no image needed">
                   <MessageSquareTextIcon /> <span>Ask the AI</span>
                 </SidebarMenuButton>
               </SidebarMenuItem>
               <SidebarMenuItem>
-                <SidebarMenuButton isActive={view.kind === "compare"} onClick={() => openCompare()}
+                <SidebarMenuButton isActive={view.kind === "compare"} onClick={go(() => openCompare())}
                   tooltip="Line up scans of the same type from different dates">
                   <Columns2Icon /> <span>Compare over time</span>
                 </SidebarMenuButton>
               </SidebarMenuItem>
               <SidebarMenuItem>
-                <SidebarMenuButton isActive={view.kind === "report"} onClick={() => openReport()}
+                <SidebarMenuButton isActive={view.kind === "report"} onClick={go(() => openReport())}
                   tooltip="Comparison slices collected for your doctor">
                   <FileTextIcon /> <span>Reports</span>
                 </SidebarMenuButton>
               </SidebarMenuItem>
               <SidebarMenuItem>
-                <SidebarMenuButton isActive={view.kind === "questions"} onClick={openQuestions}
+                <SidebarMenuButton isActive={view.kind === "questions"} onClick={go(openQuestions)}
                   tooltip="Every spot you tagged, with your questions for the doctor">
                   <MessageCircleQuestionMarkIcon /> <span>Questions</span>
                 </SidebarMenuButton>
               </SidebarMenuItem>
               <SidebarMenuItem>
-                <SidebarMenuButton onClick={() => setDialog("profile")}>
+                <SidebarMenuButton onClick={go(() => setDialog("profile"))}>
                   <HeartPulseIcon /> <span>My health info</span>
                 </SidebarMenuButton>
               </SidebarMenuItem>
               <SidebarMenuItem>
-                <SidebarMenuButton onClick={() => setDialog("import")}>
+                <SidebarMenuButton onClick={go(() => setDialog("import"))}>
                   <DiscIcon /> <span>Import a disc or folder</span>
                 </SidebarMenuButton>
               </SidebarMenuItem>
@@ -79,7 +83,7 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
                     size="lg"
                     className="h-auto py-2"
                     isActive={view.kind === "study" && study?.study_uid === s.study_uid}
-                    onClick={() => openStudy(s.study_uid)}
+                    onClick={go(() => openStudy(s.study_uid))}
                   >
                     <div className="flex min-w-0 flex-col gap-1">
                       <span className="truncate font-medium">{s.description || "Untitled study"}</span>
@@ -106,7 +110,7 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
 
       <SidebarFooter>
         <div className="px-2 text-xs font-medium text-muted-foreground">Activity</div>
-        <div className="flex max-h-56 flex-col gap-2 overflow-auto px-2 pb-1">
+        <div className="flex max-h-24 flex-col md:max-h-56 gap-2 overflow-auto px-2 pb-1">
           {jobs.slice(0, 6).map((j) => (
             <div key={j.id} className="text-xs">
               <div className="flex items-center gap-1.5">

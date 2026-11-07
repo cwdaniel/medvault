@@ -194,7 +194,15 @@ export function Viewer() {
   // ---- right-drag = brightness / contrast -------------------------------------------------
   const drag = React.useRef<{ x: number; y: number; wc: number; ww: number } | null>(null)
   const wlTimer = React.useRef<ReturnType<typeof setTimeout>>(undefined)
+  // ---- one-finger swipe up/down = next/previous image (phones: there's no wheel) -----------
+  const swipe = React.useRef<{ id: number; y: number; idx: number; moved: boolean } | null>(null)
+  const swiped = React.useRef(false)
   const onPointerDown = async (e: React.PointerEvent) => {
+    if (e.pointerType === "touch") {
+      swiped.current = false
+      if (!tool && !mtool && e.isPrimary) swipe.current = { id: e.pointerId, y: e.clientY, idx: idxRef.current, moved: false }
+      return
+    }
     if (e.button !== 2 || !uid || series?.modality === "OT") return
     const x = e.clientX, y = e.clientY
     const base = wl || await api<{ wc?: number; ww?: number }>(`${seriesUrl(uid)}/window/${idx}?preset=${preset}`)
@@ -216,10 +224,21 @@ export function Viewer() {
     return () => { window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up) }
   }, [setWl])
 
+  const onTouchMove = (e: React.PointerEvent) => {
+    const sw = swipe.current
+    if (!sw || sw.id !== e.pointerId || drawingRef.current) return
+    const step = Math.round((sw.y - e.clientY) / 12) // 12 px per image
+    if (!sw.moved && Math.abs(sw.y - e.clientY) < 8) return
+    sw.moved = true; swiped.current = true
+    setIdx(sw.idx + step)
+  }
+  const onTouchEnd = (e: React.PointerEvent) => { if (swipe.current?.id === e.pointerId) swipe.current = null }
+
   // ---- click = name the structure under the cursor (organ map) ----------------------------
   const tipTimer = React.useRef<ReturnType<typeof setTimeout>>(undefined)
   const onClick = async (e: React.MouseEvent) => {
     if (tool || mtool) return // the Tag tool / a measuring tool owns left clicks
+    if (swiped.current) { swiped.current = false; return } // the end of a swipe through images
     const img = imgRef.current, stage = stageRef.current
     if (!ov || !img?.naturalWidth || !stage || !uid) { setTip(null); return }
     // account for object-fit: contain letterboxing
@@ -340,8 +359,8 @@ export function Viewer() {
       {/* image */}
       <div
         ref={stageRef}
-        className="relative min-h-0 flex-1 cursor-crosshair overflow-hidden select-none"
-        onPointerDown={onPointerDown}
+        className="relative min-h-0 flex-1 cursor-crosshair touch-none overflow-hidden select-none"
+        onPointerDown={onPointerDown} onPointerMove={onTouchMove} onPointerUp={onTouchEnd} onPointerCancel={onTouchEnd}
         onContextMenu={(e) => e.preventDefault()}
         onClick={onClick}
       >

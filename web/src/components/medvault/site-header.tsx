@@ -49,7 +49,7 @@ export function SiteHeader() {
             <PresentationIcon /> Back to the walkthrough
           </Button>
         )}
-        <div className="ml-auto flex flex-wrap items-center gap-2">
+        <div className="ml-auto hidden flex-wrap items-center gap-2 md:flex">
           {status && (
             <>
               {o?.ok

@@ -267,6 +267,7 @@ uniform float uPickRange;
 uniform float uSurfGapMM;
 uniform float uSurface;
 uniform float uNearMM;
+uniform float uNearCut;
 varying vec3 vTex;
 
 vec2 hitBox(vec3 o, vec3 d) {
@@ -310,8 +311,9 @@ void main() {
     if (cutAway(p)) continue;
     float x = win(texture(uVol, p).r);
     float a = smoothstep(0.05, 0.6, x) * uOpacity * keep(p);
-    // fade in over the first uNearMM from the eye: tissue right at the camera doesn't wall it off
-    if (!uOrtho) a *= smoothstep(0.0, uNearMM, tt * mmPerT);
+    // fade in over the first uNearMM from the eye (after "Clear in front", uNearCut mm, cut away):
+    // tissue right at the camera doesn't wall it off
+    if (!uOrtho) a *= smoothstep(uNearCut, uNearCut + uNearMM, tt * mmPerT);
     if (a < 0.0005) continue;
     vec3 g = vec3(
       texture(uVol, p + vec3(e.x, 0.0, 0.0)).r - texture(uVol, p - vec3(e.x, 0.0, 0.0)).r,
@@ -431,7 +433,7 @@ export class VolumeRender {
         uVP: { value: new THREE.Vector4(0, 0, 1, 1) }, uClipToTex: { value: new THREE.Matrix4() },
         uCamTex: { value: new THREE.Vector3() }, uDirTex: { value: new THREE.Vector3(0, 0, 1) }, uOrtho: { value: false },
         uDims: { value: new THREE.Vector3(...p.dims) }, uTexToWorld3: { value: tw3 },
-        uNormalM: { value: tw3.clone().invert().transpose() }, uOpacity: { value: 0.15 }, uStep: { value: 0.8 }, uPick: { value: 0 }, uPickRange: { value: 4096 }, uSurfGapMM: { value: 1.5 }, uSurface: { value: SURFACE_DEFAULT }, uNearMM: { value: 8 },
+        uNormalM: { value: tw3.clone().invert().transpose() }, uOpacity: { value: 0.15 }, uStep: { value: 0.8 }, uPick: { value: 0 }, uPickRange: { value: 4096 }, uSurfGapMM: { value: 1.5 }, uSurface: { value: SURFACE_DEFAULT }, uNearMM: { value: 8 }, uNearCut: { value: 0 },
       },
       side: THREE.BackSide, transparent: true, depthTest: false, depthWrite: false,
       blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor,
@@ -519,6 +521,8 @@ export class VolumeRender {
   /** 0..1 (the slider); stored as opacity per mm */
   setOpacity(f: number) { this.material.uniforms.uOpacity.value = 0.6 * f * f }
   /** 0 = solid (opacity from brightness only) .. 1 = surfaces (weighted by edge strength) */
+  /** cut away the scan nearer the camera than mm (0 = off) */
+  setNearCut(mm: number) { this.material.uniforms.uNearCut.value = Math.max(0, mm) }
   setSurface(f: number) { this.material.uniforms.uSurface.value = Math.max(0, Math.min(1, f)) }
   /** ray step in voxels (0.5 = fine, 1.5 = coarse) */
   setStep(voxels: number) { this.material.uniforms.uStep.value = voxels }

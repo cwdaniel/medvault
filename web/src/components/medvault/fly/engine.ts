@@ -18,7 +18,7 @@ import { layoutRects, rectAt, viewportCount, type LayoutKind, type Rect } from "
 import { FLY_DEFAULT, clipToThree, lpsToRas, rasToLps, type FlyState, type Vec3 } from "./state"
 import { VolumeRender, type PreparedLabels, type PreparedVolume } from "./volume-render"
 import { LAYER_3D, LAYER_SLICE, SLICE_AXIS, SlicePlanes, disposeGroup, tagsGroup, type SliceMode } from "./overlays"
-import type { MeshLayer } from "./mesh-layer"
+import { INSIDE_OPACITY, type MeshLayer } from "./mesh-layer"
 import type { Mark3D } from "../tags3d"
 import { fadeGain, type OnlyMode } from "../show-only"
 
@@ -62,6 +62,33 @@ export class Viewport {
   speed = SPEED_DEFAULT
   /** keyboard and mouse act on this viewport (the one under the cursor) */
   active = false
+  /** structures this camera is inside (drawn see-through, not picked); see updateInside */
+  inside = new Set<number>()
+  private insideAt = new THREE.Vector3(Infinity, 0, 0)
+  private insideLayer: MeshLayer | null = null
+  private insideTime = 0
+  private insideTimer: ReturnType<typeof setTimeout> | undefined
+
+  /** recompute `inside` when the camera moved ≥ 1 mm (at most every 120 ms while flying; the
+   * last position is always caught up) */
+  updateInside() {
+    const layer = this.engine.meshes
+    if (this.mode !== "free" || !layer || !this.engine.showMeshes) { this.inside.clear(); return }
+    const p = this.persp.position
+    if (layer === this.insideLayer && p.distanceToSquared(this.insideAt) < 1) return
+    const now = performance.now()
+    if (now - this.insideTime < 120) {
+      clearTimeout(this.insideTimer)
+      this.insideTimer = setTimeout(() => this.engine.render(), 130)
+      return
+    }
+    this.insideTime = now
+    this.insideAt.copy(p)
+    this.insideLayer = layer
+    this.inside = layer.enclosing(p)
+  }
+  /** the Show only / mesh state changed: recompute on the next frame */
+  resetInside() { this.insideLayer = null; this.insideTime = 0 }
 
   constructor(engine: Engine, index: number) {
     this.engine = engine
@@ -238,7 +265,7 @@ export class Engine {
   private blitCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1)
   private blitMat: THREE.ShaderMaterial
   private target: THREE.WebGLRenderTarget
-  private head = new THREE.DirectionalLight(0xffffff, 2.2)
+  private head = new THREE.DirectionalLight(0xffffff, 2.9)
   private tags: THREE.Group | null = null
   private pickRT: THREE.WebGLRenderTarget | null = null
   private dirty = true
@@ -282,7 +309,7 @@ export class Engine {
     const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.blitMat)
     quad.frustumCulled = false
     this.blitScene.add(quad)
-    this.scene.add(new THREE.AmbientLight(0xffffff, 1.1))
+    this.scene.add(new THREE.AmbientLight(0xffffff, 0.6))
     this.head.layers.enableAll()
     this.scene.add(this.head, this.head.target)
     this.overlays.name = "overlays"
@@ -481,6 +508,7 @@ export class Engine {
   private applyOnly() {
     const { mode, fade } = this.onlyStyle
     this.meshes?.setShowOnly(this.state.showOnly, mode, fade)
+    for (const v of this.viewports) v.resetInside()
     this.volume?.setVisibility(this.state.showOnly, mode === "hide" ? 0 : fadeGain(fade))
   }
 
@@ -496,10 +524,13 @@ export class Engine {
   setVolumeOpacity(f: number) { this.volume?.setOpacity(f); this.render() }
   /** the scan's look: 0 = solid .. 1 = surfaces (uniform tissue see-through) */
   setVolumeSurface(f: number) { this.volume?.setSurface(f); this.render() }
+  /** "Clear in front": structures and scan nearer a 3D view's camera than this are cut away, mm */
+  nearCut = 0
+  setNearCut(mm: number) { this.nearCut = Math.max(0, mm); this.render() }
   setShowVolume(b: boolean) { this.showVolume = b; this.render() }
   /** the structure meshes on / off (the scan alone, e.g. to fly through tissue) */
   showMeshes = true
-  setShowMeshes(b: boolean) { this.showMeshes = b; if (this.meshes) this.meshes.group.visible = b; this.render() }
+  setShowMeshes(b: boolean) { this.showMeshes = b; if (this.meshes) this.meshes.group.visible = b; for (const v of this.viewports) v.resetInside(); this.render() }
   setShowSlices(b: boolean) { this.showSlices3d = b; this.slices?.show3d(b); this.render() }
 
   /** the scan's box (or the meshes', before the scan is in) */
@@ -522,9 +553,11 @@ export class Engine {
   raycastMeshes(vp: Viewport, xCss: number, yCss: number): THREE.Intersection | null {
     if (!this.meshes) return null
     const rc = vp.ray(xCss, yCss)
-    const hits = rc.intersectObjects([...this.meshes.meshes.values()].filter((m) => m.visible && !(m.material as THREE.Material).transparent), false)
+    const skip = new Set([...vp.inside].map((id) => this.meshes!.meshes.get(id)))
+    const hits = rc.intersectObjects([...this.meshes.meshes.values()].filter((m) => m.visible && !skip.has(m) && !(m.material as THREE.Material).transparent), false)
     const clip = this.state.clip
     for (const h of hits) {
+      if (vp.mode === "free" && h.distance < this.nearCut) continue // cleared away in front
       if (clip.length && clip.every((c) => { const p = rasToLps(h.point); return c.normal_lps[0] * p[0] + c.normal_lps[1] * p[1] + c.normal_lps[2] * p[2] > c.offset_mm })) continue
       return h
     }
@@ -578,6 +611,7 @@ export class Engine {
 
   private volumePick(vp: Viewport, xCss: number, yCss: number): THREE.Vector3 | null {
     const v = this.volume!
+    v.setNearCut(this.nearCut) // (what "Clear in front" removed can't be picked)
     // one 1×1 target, reused (the hover marker calls this often)
     if (!this.pickRT) this.pickRT = this.pickTarget(false)
     const rt = this.pickRT
@@ -621,7 +655,7 @@ export class Engine {
     if (!this.meshPickRT) {
       this.meshPickRT = this.pickTarget(true)
       this.meshPickMat = new THREE.ShaderMaterial({
-        uniforms: { uPacked: { value: packed }, uPickRange: { value: PICK_RANGE_MM } },
+        uniforms: { uPacked: { value: packed }, uPickRange: { value: PICK_RANGE_MM }, uNearCut: { value: 0 } },
         vertexShader: [
           "#include <clipping_planes_pars_vertex>",
           "varying vec3 vWorld;",
@@ -636,9 +670,11 @@ export class Engine {
           "#include <clipping_planes_pars_fragment>",
           "uniform bool uPacked;",
           "uniform float uPickRange;",
+          "uniform float uNearCut;",
           "varying vec3 vWorld;",
           "void main() {",
           "#include <clipping_planes_fragment>",
+          "  if (uNearCut > 0.0 && length(vWorld - cameraPosition) < uNearCut) discard;",
           "  if (!uPacked) { gl_FragColor = vec4(vWorld, 1.0); return; }",
           "  float q = floor(clamp(length(vWorld - cameraPosition) / uPickRange, 0.0, 1.0) * 16777215.0);",
           "  float r = floor(q / 65536.0), g = floor((q - r * 65536.0) / 256.0), b = q - r * 65536.0 - g * 256.0;",
@@ -649,6 +685,7 @@ export class Engine {
       })
     }
     const rt = this.meshPickRT, mat = this.meshPickMat!
+    mat.uniforms.uNearCut.value = this.nearCut
     const planes = layer.clip
     if ((mat.clippingPlanes?.length ?? 0) !== planes.length) { mat.clippingPlanes = planes.length ? planes : null; mat.needsUpdate = true }
     else if (planes.length) mat.clippingPlanes = planes
@@ -656,6 +693,7 @@ export class Engine {
     const hidden: THREE.Object3D[] = []
     const hide = (o: THREE.Object3D) => { if (o.visible) { o.visible = false; hidden.push(o) } }
     for (const m of layer.meshes.values()) if ((m.material as THREE.Material).transparent) hide(m)
+    for (const id of vp.inside) { const m = layer.meshes.get(id); if (m) hide(m) }
     hide(this.overlays)
     if (this.slices) hide(this.slices.group)
     const mask = cam.layers.mask
@@ -773,17 +811,35 @@ export class Engine {
   }
 
   /** both passes of one viewport into `out` (null = the canvas) at `vp` (buffer px of `out`) */
+  /** draw the structures `vp` is inside see-through for one render; returns the undo */
+  private fadeInside(vp: Viewport): () => void {
+    const layer = this.meshes
+    if (!layer || !vp.inside.size) return () => {}
+    const saved: [THREE.MeshPhongMaterial, boolean, number, boolean][] = []
+    for (const id of vp.inside) {
+      const mesh = layer.meshes.get(id)
+      if (!mesh?.visible) continue
+      const m = mesh.material as THREE.MeshPhongMaterial
+      if (m.transparent) continue
+      saved.push([m, m.transparent, m.opacity, m.depthWrite])
+      m.transparent = true; m.opacity = INSIDE_OPACITY; m.depthWrite = false
+    }
+    return () => { for (const [m, t, o, d] of saved) { m.transparent = t; m.opacity = o; m.depthWrite = d } }
+  }
+
   private drawViewport(vp: Viewport, out: THREE.WebGLRenderTarget | null, buf: THREE.Vector2, px: THREE.Vector4, sceneTarget = this.target) {
     const r = this.renderer
     const cam = vp.camera
     if (vp.mode === "free") { vp.persp.aspect = px.z / Math.max(1, px.w); vp.persp.updateProjectionMatrix() }
     cam.layers.set(0)
     cam.layers.enable(vp.mode === "free" ? LAYER_3D : LAYER_SLICE[vp.mode])
-    // head light from the camera
+    // key light from just above-left of the camera: lit straight from the eye every surface
+    // facing it is equally bright and shapes look flat
     cam.updateMatrixWorld()
     const fwd = new THREE.Vector3(0, 0, -1).transformDirection(cam.matrixWorld)
+    const lightDir = new THREE.Vector3(0.35, -0.45, -1).normalize().transformDirection(cam.matrixWorld)
     this.head.position.copy(cam.position)
-    this.head.target.position.copy(cam.position).add(fwd)
+    this.head.target.position.copy(cam.position).add(lightDir)
     this.head.target.updateMatrixWorld()
     // slice views draw only a thin slab of the structures around the slice
     if (vp.mode !== "free") {
@@ -792,7 +848,12 @@ export class Engine {
       r.clippingPlanes = [new THREE.Plane(n.clone(), -(c - SLAB_MM)), new THREE.Plane(n.clone().negate(), c + SLAB_MM)]
     } else r.clippingPlanes = []
 
-    // 1. scene → offscreen colour + depth
+    // 1. scene → offscreen colour + depth (structures this camera is inside: see-through)
+    vp.updateInside()
+    const restore = this.fadeInside(vp)
+    const cut = vp.mode === "free" ? this.nearCut : 0
+    if (this.meshes) this.meshes.nearCut.value = cut
+    this.volume?.setNearCut(cut)
     sceneTarget.viewport.copy(px)
     sceneTarget.scissor.copy(px)
     sceneTarget.scissorTest = true
@@ -800,6 +861,7 @@ export class Engine {
     r.clear()
     r.render(this.scene, cam)
     r.clippingPlanes = []
+    restore()
 
     // 2. copy to the output, then the scan on top
     r.setRenderTarget(out)

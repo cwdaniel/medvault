@@ -15,6 +15,7 @@ import { Badge } from "@/components/ui/badge"
 import { api, enc, fmtDate, post, type Study } from "@/lib/api"
 import type { Candidate } from "@/lib/compare-api"
 import { cn } from "@/lib/utils"
+import { useIsMobile } from "@/hooks/use-mobile"
 import { useMV } from "./store"
 import { Viewer } from "./viewer"
 import { RichText } from "./rich-text"
@@ -99,16 +100,17 @@ function Summary() {
   )
 }
 
-function SeriesStrip() {
+function SeriesStrip({ row = false }: { row?: boolean }) {
   const { study, series, openSeries } = useMV()
   if (!study) return null
   return (
-    <div className="h-full overflow-auto p-3">
-      <div className="mb-2 px-1 text-xs font-medium tracking-wide text-muted-foreground uppercase">Series</div>
-      <div className="grid grid-cols-[repeat(auto-fill,minmax(118px,1fr))] gap-2.5">
+    <div className={row ? "p-3" : "h-full overflow-auto p-3"}>
+      <div className="mb-2 px-1 text-xs font-medium tracking-wide text-muted-foreground uppercase">Series{row && " — tap one to view it"}</div>
+      <div className={row ? "flex snap-x gap-2.5 overflow-x-auto pb-1" : "grid grid-cols-[repeat(auto-fill,minmax(118px,1fr))] gap-2.5"}>
         {study.series.map((s) => (
           <button key={s.series_uid} title={s.description || ""} onClick={() => openSeries(s.series_uid)}
             className={cn("relative rounded-lg border-2 border-transparent bg-card p-1 text-left transition-colors hover:border-muted-foreground/40",
+              row && "w-28 shrink-0 snap-start",
               series?.series_uid === s.series_uid && "border-info hover:border-info", s.hidden && "opacity-40")}>
             {!!s.flags && <Badge className="absolute top-2 right-2 h-4 bg-flag/90 px-1.5 text-[10px] text-black">{s.flags}</Badge>}
             {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -122,7 +124,29 @@ function SeriesStrip() {
   )
 }
 
+const DISCLAIMER = "AI output from research models — it misses things and invents things. The radiologist’s report is the reference; use this to prepare questions for your doctor."
+
+/** Phones: one scrolling page instead of resizable panes that would each be a few px wide. */
+function MobileStudyView() {
+  const { series } = useMV()
+  return (
+    <div className="h-full min-h-0 overflow-y-auto">
+      <StudyHeader />
+      <div className="no-print border-b"><SeriesStrip row /></div>
+      <div className="no-print h-[75svh] border-b"><Viewer key={series?.series_uid ?? "none"} /></div>
+      <div className="no-print h-[70svh] border-b"><SidePanel /></div>
+      <div className="border-b"><Summary /></div>
+      <div className="no-print px-4 py-2 text-[11.5px] text-muted-foreground">{DISCLAIMER}</div>
+    </div>
+  )
+}
+
 export function StudyView() {
+  const mobile = useIsMobile()
+  return mobile ? <MobileStudyView /> : <DesktopStudyView />
+}
+
+function DesktopStudyView() {
   const { series, tagDraft, tagFocus } = useMV()
   // a tag card (Tags tab) opening must be visible: re-open the side panel if it was collapsed
   const sideRef = usePanelRef()
@@ -153,7 +177,7 @@ export function StudyView() {
         </ResizablePanel>
       </ResizablePanelGroup>
       <div className="no-print border-t px-4 py-2 text-[11.5px] text-muted-foreground lg:px-6">
-        AI output from research models — it misses things and invents things. The radiologist&apos;s report is the reference; use this to prepare questions for your doctor.
+        {DISCLAIMER}
       </div>
     </div>
   )
