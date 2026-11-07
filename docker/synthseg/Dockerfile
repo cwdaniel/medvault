@@ -2,8 +2,9 @@
 # Pinned FreeSurfer release (the image is ~14 GB; downloaded once by `docker compose up -d`).
 FROM freesurfer/freesurfer:8.2.0
 
-ENV FREESURFER_HOME=/usr/local/freesurfer \
-    SYNTHSEG_PORT=8771 \
+# Note: don't set FREESURFER_HOME here — the base image sets it to its versioned install
+# (e.g. /usr/local/freesurfer/8.2.0-1) and mri_synthseg needs $FREESURFER_HOME/bin/fspython.
+ENV SYNTHSEG_PORT=8771 \
     SYNTHSEG_HOST=0.0.0.0 \
     SYNTHSEG_TIMEOUT=3600 \
     # CPU only: TensorFlow must not try (and fail) to use the GPU
