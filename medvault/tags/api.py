@@ -20,6 +20,7 @@ from fastapi import APIRouter, Body
 from fastapi.responses import JSONResponse
 
 from .. import db, imaging
+from ..compare import store as compare_store
 from . import geometry, mapping, store
 
 log = logging.getLogger("medvault.tags.api")
@@ -29,6 +30,10 @@ MAX_RAW_OUTLINE = 2000
 MAX_OUTLINE = 200
 PX_SIMPLIFY_TOL = 0.25   # px: freehand jitter below this is dropped before the 200-point cap
 MM_SIMPLIFY_TOL = 0.1    # mm, for outlines drawn in the 3D view
+MAX_TITLE = 120
+MAX_TEXT = 4000
+PALETTE = ("#ef4444", "#f59e0b", "#22c55e", "#06b6d4", "#3b82f6", "#a855f7", "#ec4899")
+_HEX = re.compile(r"#[0-9a-fA-F]{6}")
 EDITABLE = ("title", "note", "question", "status", "answer", "color")
 _NO_STORE = {"Cache-Control": "no-store"}
 
@@ -204,6 +209,8 @@ def _from_ras(uid, body, fields):
     if outline:
         outline = geometry.simplify(outline, MAX_OUTLINE, MM_SIMPLIFY_TOL)
     normal = None
+    if outline and body.get("plane_normal_ras") is None:
+        raise _Bad("plane_normal_ras is required with outline_ras")
     if body.get("plane_normal_ras") is not None:
         n = np.asarray(geometry.ras_to_lps(_vec(body["plane_normal_ras"], 3, "plane_normal_ras")))
         if np.linalg.norm(n) < 1e-9:
@@ -218,7 +225,21 @@ def _opt_text(body, key):
         return None
     if not isinstance(v, str):
         raise _Bad(f"{key} must be text")
-    return v.strip()
+    v = v.strip()
+    limit = MAX_TITLE if key == "title" else MAX_TEXT
+    if len(v) > limit:
+        raise _Bad(f"{key} is too long (at most {limit} characters)")
+    return v
+
+
+def _color(body):
+    """#rrggbb from the body (400 when malformed); None when absent."""
+    v = _opt_text(body, "color")
+    if v is None:
+        return None
+    if not _HEX.fullmatch(v):
+        raise _Bad("color must be like #ff0000")
+    return v.lower()
 
 
 # ---- display ------------------------------------------------------------------------------
@@ -261,9 +282,10 @@ def _image_tags(uid, i):
             out.append({"tag": t, "display": d, "mapped": False})
     if g is None:
         return out
-    for src in mapping.linked_series(uid):
+    sets = compare_store.list_sets()  # once per request: this runs on every slice scroll
+    for src in mapping.linked_series(uid, sets):
         for t in store.tags_for_series(src):
-            m = mapping.map_tag(t, uid)
+            m = mapping.map_tag(t, uid, sets)
             if not m:
                 continue
             d = geometry.display_on_image(_mapped_geo(t, m), g)
@@ -296,7 +318,7 @@ def _locate(tag_id, series_uid):
             return {"image_index": i, "x": x, "y": y}
         geo = t
     else:
-        m = mapping.map_tag(t, uid)
+        m = mapping.map_tag(t, uid, compare_store.list_sets())
         if not m:
             raise _Bad("this tag is not shown on that series", 404)
         geo = _mapped_geo(t, m)
@@ -366,8 +388,9 @@ def create_tag(body: dict = Body(...)):
         if not title:
             raise _Bad("A tag needs a title")
         fields = {"study_uid": study_uid, "series_uid": uid, "title": title}
-        for k in ("note", "question", "color", "preset"):
+        for k in ("note", "question", "preset"):
             fields[k] = _opt_text(body, k)
+        fields["color"] = _color(body) or PALETTE[len(store.list_tags()) % len(PALETTE)]
         for k in ("wc", "ww"):
             fields[k] = None if body.get(k) is None else _num(body[k], k)
         if body.get("point_ras") is not None:
@@ -392,7 +415,11 @@ def update_tag(tag_id: int, body: dict = Body(...)):
         bad = set(body) - set(EDITABLE)
         if bad:
             raise _Bad(f"can't change: {', '.join(sorted(bad))}")
-        fields = {k: _opt_text(body, k) for k in body}
+        fields = {k: _opt_text(body, k) for k in body if k != "color"}
+        if "color" in body:
+            fields["color"] = _color(body)
+            if fields["color"] is None:
+                raise _Bad("color must be like #ff0000")
         store.update_tag(tag_id, **fields)
         return store.get_tag(tag_id)
     return _guard(go)

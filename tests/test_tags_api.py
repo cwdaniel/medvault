@@ -312,3 +312,125 @@ def test_locate(mv, client):
     r = client.get(f"/api/tags/{t['id']}/locate", params={"series": "UB"})
     assert r.status_code == 404 and "error" in r.json()
     assert client.get("/api/tags/9999/locate").status_code == 404
+
+
+# ---------------------------------------------------------------------------
+# Hardening from the Task 2 review: rotation, earlier<->earlier, perf, validation
+# ---------------------------------------------------------------------------
+
+def _rz(deg):
+    a = np.radians(deg)
+    return np.array([[np.cos(a), -np.sin(a), 0], [np.sin(a), np.cos(a), 0], [0, 0, 1]])
+
+
+def _tx(deg, center, trans):
+    """(sitk transform written to disk, numpy callable) for a rotation about z + translation."""
+    import SimpleITK as sitk
+    t = sitk.Euler3DTransform()
+    t.SetCenter([float(v) for v in center])
+    t.SetRotation(0.0, 0.0, float(np.radians(deg)))
+    t.SetTranslation([float(v) for v in trans])
+    R, c, tr = _rz(deg), np.asarray(center, float), np.asarray(trans, float)
+    return t, (lambda p: R @ (np.asarray(p, float) - c) + c + tr)
+
+
+@pytest.fixture
+def trio(mv, client):
+    """Reference UR plus two earlier scans UA, UB in one ready set whose tx.tfm files are
+    constructed with known rotations (5 deg and -3 deg about z) and translations."""
+    from medvault.compare import store as cs
+    import SimpleITK as sitk
+    v = phantom(shape=(40, 40, 40), spacing=(1.5, 1.5, 1.5))
+    for tag, date in (("R", "20260130"), ("A", "20250206"), ("B", "20240206")):
+        write_series(mv, study_uid=f"S{tag}", series_uid=f"U{tag}", study_date=date,
+                     study_desc="MRI BRAIN", series_desc="T1 MPRAGE 3D", volume=v,
+                     spacing=(1.5, 1.5, 1.5))
+    sid = cs.create_set("brain", "UR", ["UA", "UB"], "same", "T1 MPRAGE 3D")
+    center = (29.0, 29.0, 29.0)
+    fa, na = _tx(5.0, center, (4.0, -3.0, 2.0))
+    fb, nb = _tx(-3.0, center, (-2.0, 5.0, -4.0))
+    for uid, f in (("UA", fa), ("UB", fb)):
+        d = prepare.cache_dir(sid, uid, None)
+        d.mkdir(parents=True, exist_ok=True)
+        sitk.WriteTransform(f, str(d / "tx.tfm"))
+        cs.update_member(sid, uid, status="ready", info={"dims": "3d"})
+    cs.update_set(sid, status="ready")
+    return client, na, nb
+
+
+def test_mapping_rotated_reference_to_earlier(trio):
+    c, na, nb = trio
+    t = _tag(c, study_uid="SR", series_uid="UR", image_index=22, point_px=[30, 12],
+             outline_px=[[27, 9], [33, 9], [33, 15]]).json()
+    tag = tag_store.get_tag(t["id"])
+    for target, f in (("UA", na), ("UB", nb)):
+        m = mapping.map_tag(tag, target)
+        assert np.linalg.norm(np.array(m["point_lps"]) - f(tag["point_lps"])) < 1.0
+        for got, src in zip(m["outline_lps"], tag["outline_lps"]):
+            assert np.linalg.norm(np.array(got) - f(src)) < 1.0
+        # the drawing-plane normal turns with the transform (z axis stays z for a z rotation)
+        assert m["plane_normal"] == pytest.approx([0, 0, 1], abs=1e-6)
+    # rotation really matters here: more than 1 mm from a translation-only guess
+    assert np.linalg.norm(na(tag["point_lps"]) - (np.array(tag["point_lps"]) + [4, -3, 2])) > 1.0
+
+
+def test_mapping_earlier_to_earlier_composes(trio):
+    c, na, nb = trio
+    t = _tag(c, study_uid="SA", series_uid="UA", title="On A", image_index=18,
+             point_px=[10, 31]).json()
+    tag = tag_store.get_tag(t["id"])
+    # A -> reference is inverse(T_A); reference -> B is T_B
+    ref = np.linalg.solve(_rz(5.0), np.array(tag["point_lps"]) - [4, -3, 2] - 29.0) + 29.0
+    expected = nb(ref)
+    m = mapping.map_tag(tag, "UB")
+    assert m is not None
+    assert np.linalg.norm(np.array(m["point_lps"]) - expected) < 1.0
+    # and back again lands on the original point
+    back = mapping.map_tag({**tag, "series_uid": "UB", "point_lps": m["point_lps"],
+                            "outline_lps": None}, "UA")
+    assert np.linalg.norm(np.array(back["point_lps"]) - tag["point_lps"]) < 1.0
+
+
+def test_image_tags_reads_compare_sets_once(trio, monkeypatch):
+    from medvault.compare import store as cs
+    c, _, _ = trio
+    for uid, st in (("UR", "SR"), ("UA", "SA"), ("UB", "SB")):
+        _tag(c, study_uid=st, series_uid=uid, image_index=20, point_px=[10, 10])
+    real, calls = cs.list_sets, []
+    monkeypatch.setattr(cs, "list_sets", lambda: (calls.append(1), real())[1])
+    out = _image_tags(c, "UB", 20)
+    assert len(calls) <= 1 and any(o["mapped"] for o in out)
+
+
+def test_outline_ras_needs_plane_normal(mv, client):
+    _mr(mv)
+    ring = [[-4, -4, 0], [4, -4, 0], [4, 4, 0]]
+    r = _tag(client, point_ras=[0, 0, 0], outline_ras=ring)
+    assert r.status_code == 400 and r.json()["error"] == "plane_normal_ras is required with outline_ras"
+    assert _tag(client, point_ras=[0, 0, 0], outline_ras=ring,
+                plane_normal_ras=[0, 0, 1]).status_code == 200
+    assert _tag(client, point_ras=[0, 0, 0]).status_code == 200  # a point alone needs no normal
+
+
+def test_color_and_length_validation(mv, client):
+    _mr(mv)
+    ok = _tag(client, image_index=2, point_px=[5, 5])
+    assert ok.status_code == 200 and __import__("re").fullmatch(r"#[0-9a-f]{6}", ok.json()["color"])
+    for bad in ("red", "#fff", "#gggggg", "ff0000", "#ff00000", "javascript:1"):
+        r = _tag(client, image_index=2, point_px=[5, 5], color=bad)
+        assert r.status_code == 400 and "color" in r.json()["error"], bad
+    assert _tag(client, image_index=2, point_px=[5, 5], color="#AbCdEf").json()["color"] == "#abcdef"
+    tid = ok.json()["id"]
+    assert client.put(f"/api/tags/{tid}", json={"color": "nope"}).status_code == 400
+    assert client.put(f"/api/tags/{tid}", json={"color": "#00ff00"}).json()["color"] == "#00ff00"
+    r = _tag(client, image_index=2, point_px=[5, 5], title="x" * 121)
+    assert r.status_code == 400 and "120" in r.json()["error"]
+    assert _tag(client, image_index=2, point_px=[5, 5], title="x" * 120).status_code == 200
+    for k in ("note", "question"):
+        r = _tag(client, image_index=2, point_px=[5, 5], **{k: "y" * 4001})
+        assert r.status_code == 400 and "4000" in r.json()["error"]
+        assert _tag(client, image_index=2, point_px=[5, 5], **{k: "y" * 4000}).status_code == 200
+    for k in ("note", "question", "answer"):
+        r = client.put(f"/api/tags/{tid}", json={k: "z" * 4001})
+        assert r.status_code == 400 and "4000" in r.json()["error"]
+    assert client.put(f"/api/tags/{tid}", json={"answer": "z" * 4000}).status_code == 200

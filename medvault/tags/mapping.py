@@ -69,10 +69,10 @@ def _worse(a, b):
     return "ok" if "ok" in (a, b) else "good"
 
 
-def _chain(source, target):
+def _chain(source, target, sets=None):
     """[(set, [transforms...], quality_state)] for each ready set linking source -> target."""
     out = []
-    for s in compare_store.list_sets():
+    for s in (compare_store.list_sets() if sets is None else sets):
         members = _usable_members(s)
         ref = s["reference_series_uid"]
         sid = s["id"]
@@ -94,10 +94,11 @@ def _chain(source, target):
     return out
 
 
-def linked_series(series_uid):
-    """Series a tag on series_uid could be mapped to / from (any ready set, usable members)."""
+def linked_series(series_uid, sets=None):
+    """Series a tag on series_uid could be mapped to / from (any ready set, usable members).
+    Pass sets (compare_store.list_sets()) to avoid re-reading them for every call."""
     out = []
-    for s in compare_store.list_sets():
+    for s in (compare_store.list_sets() if sets is None else sets):
         members = _usable_members(s)
         uids = [s["reference_series_uid"], *members]
         if series_uid in uids:
@@ -112,16 +113,16 @@ def _apply(txs, p):
     return [float(v) for v in q]
 
 
-def map_tag(tag, target_series_uid):
+def map_tag(tag, target_series_uid, sets=None):
     """{"point_lps", "outline_lps", "plane_normal", "set_id", "quality_state"} of the tag on
-    target_series_uid, or None when no ready set with usable quality links the two series, the
+    target_series_uid (sets: optional pre-fetched compare sets), or None when no ready set with usable quality links the two series, the
     tag has no LPS geometry, or the target is the tag's own series."""
     if not tag or tag.get("point_lps") is None:
         return None
     source = tag.get("series_uid")
     if not source or source == target_series_uid:
         return None
-    chains = _chain(source, target_series_uid)
+    chains = _chain(source, target_series_uid, sets)
     if not chains:
         return None
     s, txs, quality = chains[0]  # newest set first (list_sets orders by id DESC)
