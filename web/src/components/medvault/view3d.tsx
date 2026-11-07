@@ -53,10 +53,30 @@ type Voxels = Float32Array | Float64Array | Int8Array | Uint8Array | Int16Array 
  * and the background value hidden voxels are set to. */
 type Mask = { labels: Voxels; max: number; orig: Voxels | null; bg: number | null; lutFiltered: boolean }
 
-/** label colour table with the structures "Show only" leaves out made transparent */
+/**
+ * NiiVue gets the structure map renumbered 1..n (in `list` order; 0 = background), not the map's
+ * own ids: with sparse ids (the brain map's lobes are 101..206) NiiVue 0.69's 3D render shows the
+ * background as a grey box over the whole scan, worse the larger the id range. `ids` (dense → id)
+ * turns a voxel value back into the structure id everything else uses. Voxels with an id not in
+ * the list become background. In place; returns ids.
+ */
+function denseLabels(img: Voxels, list: Structure[]): number[] {
+  const ids = [0, ...list.map((s) => s.id)]
+  const top = Math.max(0, ...ids)
+  const lut = new Uint16Array(top + 1)
+  ids.forEach((id, k) => { if (k) lut[id] = k })
+  for (let i = 0; i < img.length; i++) {
+    const v = Math.round(img[i])
+    img[i] = v > 0 && v <= top ? lut[v] : 0
+  }
+  return ids
+}
+
+/** label colour table (renumbered, see denseLabels) with the structures "Show only" leaves out
+ * made transparent */
 function setLabelLut(lab: NVImage, list: Structure[], only: ReadonlySet<number> | null) {
   lab.setColormapLabel({
-    I: [0, ...list.map((s) => s.id)], R: [0, ...list.map((s) => s.rgb[0])], G: [0, ...list.map((s) => s.rgb[1])],
+    I: [0, ...list.map((_, k) => k + 1)], R: [0, ...list.map((s) => s.rgb[0])], G: [0, ...list.map((s) => s.rgb[1])],
     B: [0, ...list.map((s) => s.rgb[2])], A: [0, ...list.map((s) => (!only || only.has(s.id) ? 255 : 0))],
     labels: ["", ...list.map((s) => s.name)],
   })
@@ -214,6 +234,8 @@ export function View3D({ series, initialLayout = "render" }: { series: SeriesDet
   const [gridOff, setGridOff] = React.useState(false) // labels exist but don't line up with the scan
   const [winTick, setWinTick] = React.useState(0) // NiiVue right-drag changed the display window
   const maskRef = React.useRef<Mask | null>(null)
+  /** nv.volumes[1]'s voxel value → structure id (see denseLabels) */
+  const labelIdsRef = React.useRef<number[]>([0])
   const onlyRef = React.useRef<ReadonlySet<number> | null>(null)
   // Map structures (MR without labels): POST /segment, then follow the job in the store's polling
   const mv = useMV()
@@ -298,7 +320,8 @@ export function View3D({ series, initialLayout = "render" }: { series: SeriesDet
       const v = lab.mm2vox(Array.from(mm).slice(0, 3)) as ArrayLike<number>
       const d = lab.dimsRAS
       if (!d || v[0] < 0 || v[1] < 0 || v[2] < 0 || v[0] >= d[1] || v[1] >= d[2] || v[2] >= d[3]) return p
-      const val = Math.round(lab.getValue(v[0], v[1], v[2]))
+      const raw = Math.round(lab.getValue(v[0], v[1], v[2]))
+      const val = labelIdsRef.current[raw] ?? 0
       // a structure "Show only" leaves out is not named (it's hidden or faded on screen)
       const sel = onlyRef.current
       if (val > 0 && sel && !sel.has(val)) return { ...p, inLabels: true, hidden: true }
@@ -573,6 +596,8 @@ export function View3D({ series, initialLayout = "render" }: { series: SeriesDet
     ;(async () => {
       try {
         await nv.attachToCanvas(canvas)
+        // reachable from devtools / scripted checks as canvas.niivue (read-only)
+        if (!("niivue" in canvas)) Object.defineProperty(canvas, "niivue", { value: nv })
       } catch (e) {
         if (alive) { setError(`This browser can't show 3D (WebGL 2 unavailable): ${(e as Error).message}`); setPhase("error") }
         return
@@ -682,7 +707,6 @@ export function View3D({ series, initialLayout = "render" }: { series: SeriesDet
       if (m?.orig) (nv.volumes[0].img as Voxels).set(m.orig)
       maskRef.current = null
       while (nv.volumes.length > 1) nv.removeVolume(nv.volumes[nv.volumes.length - 1])
-      nv.addVolume(lab)
       // ids have gaps (e.g. 2,3,4,5): build the table from the keys; 0 = background, transparent
       const raw = got.names
       const ids = Object.keys(raw).map(Number).filter((n) => Number.isInteger(n) && n > 0).sort((a, b) => a - b)
@@ -698,12 +722,14 @@ export function View3D({ series, initialLayout = "render" }: { series: SeriesDet
       const names: Record<number, string> = {}
       for (const l of list) names[l.id] = l.name
       namesRef.current = names
+      labelIdsRef.current = denseLabels(lab.img as Voxels, list)
+      nv.addVolume(lab)
       setLabelLut(lab, list, null)
       nv.updateGLVolume()
       // Show only needs the labels on the scan's own voxel grid. selected[] is sized by the
       // largest id; a stray voxel value above it simply counts as "not selected".
       const same = sameGrid(lab, nv.volumes[0])
-      if (same) maskRef.current = { labels: lab.img as Voxels, max: ids.length ? ids[ids.length - 1] : 0, orig: null, bg: null, lutFiltered: false }
+      if (same) maskRef.current = { labels: lab.img as Voxels, max: list.length, orig: null, bg: null, lutFiltered: false }
       setOnly(null)
       setHover(null)
       setPicked(null)
@@ -761,8 +787,9 @@ export function View3D({ series, initialLayout = "render" }: { series: SeriesDet
       } else {
         if (!m.orig) m.orig = img.slice() as Voxels
         if (m.bg === null) m.bg = minOf(m.orig)
+        // the label voxels are renumbered (denseLabels): select by position
         const sel = new Uint8Array(m.max + 1)
-        for (const id of only) if (id >= 0 && id <= m.max) sel[id] = 1
+        labelIdsRef.current.forEach((id, k) => { if (k && only.has(id)) sel[k] = 1 })
         // Fade dims toward the display window's floor (cal_min, converted to raw voxel units)
         const v0 = nv.volumes[0], slope = v0.hdr?.scl_slope || 1, inter = v0.hdr?.scl_inter || 0
         const lo = Math.max(m.bg, ((v0.cal_min ?? m.bg) - inter) / slope)
