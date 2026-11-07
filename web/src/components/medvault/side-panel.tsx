@@ -6,10 +6,11 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Button } from "@/components/ui/button"
 import { Textarea } from "@/components/ui/textarea"
 import { Alert, AlertDescription } from "@/components/ui/alert"
-import { post, type Finding, type SeriesDetail } from "@/lib/api"
+import { post, type BrainResult, type Finding, type SeriesDetail } from "@/lib/api"
 import { parseNote, type NotePart } from "@/lib/notes"
 import { cn } from "@/lib/utils"
 import { segResult, useMV, visionNotes, type Tab } from "./store"
+import { brainHint, fmtMl, groupVolumes } from "./brain-map"
 import { RichText } from "./rich-text"
 import { prettyName } from "./show-only"
 import { TagsPanel } from "./tags-panel"
@@ -64,7 +65,51 @@ function Notes({ s }: { s: SeriesDetail }) {
   )
 }
 
+/** the "synthseg" finding: brain structures with their volumes, by group */
+function BrainDetail({ r }: { r: BrainResult }) {
+  const groups = groupVolumes(r)
+  if (!groups.length) return null
+  return (
+    <section aria-labelledby="brain-detail-h" className="flex flex-col gap-1.5">
+      <h3 id="brain-detail-h" className="text-[13px] font-semibold">Brain detail</h3>
+      <p className="text-xs text-muted-foreground">
+        Volumes are automatic estimates by {r.source || "SynthSeg"}, measured on this scan — not a clinical measurement.
+        See them in 3D with Brain detail → Show only.
+      </p>
+      <table className="w-full text-[12.5px]">
+        <thead><tr className="text-left text-muted-foreground"><th className="py-1 font-medium">Structure</th><th className="text-right font-medium">Volume</th></tr></thead>
+        {groups.map((g) => (
+          <tbody key={g.id}>
+            <tr className="border-t">
+              <th colSpan={2} scope="colgroup" className="pt-2 pb-0.5 text-left text-[11.5px] font-semibold text-muted-foreground">
+                {g.label}{brainHint(g.id) ? <span className="font-normal"> · {brainHint(g.id)}</span> : null}
+              </th>
+            </tr>
+            {g.rows.map((x) => (
+              <tr key={x.id} className="border-t border-border/50">
+                <td className="py-0.5">{x.name}</td><td className="text-right tabular-nums">{fmtMl(x.volume_ml)}</td>
+              </tr>
+            ))}
+          </tbody>
+        ))}
+      </table>
+    </section>
+  )
+}
+
 function Organs({ s }: { s: SeriesDetail }) {
+  const brain = s.findings.find((f) => f.kind === "synthseg")?.content as BrainResult | undefined
+  const b = brain && typeof brain === "object" && (brain.structures?.length || brain.lobes?.length) ? brain : null
+  if (!b) return <BodyOrgans s={s} />
+  return (
+    <div className="flex flex-col gap-4">
+      <BrainDetail r={b} />
+      {segResult(s) && <BodyOrgans s={s} />}
+    </div>
+  )
+}
+
+function BodyOrgans({ s }: { s: SeriesDetail }) {
   const { setIdx, idx, setFocusFid, status } = useMV()
   const r = segResult(s)
   if (s.modality !== "CT" && !r) return <p className="text-sm text-muted-foreground">Organ mapping (TotalSegmentator) runs on CT scans{s.modality === "MR" ? " and on one MRI series per study (other MRI series: map structures from the 3D view)" : ""}. This series is {s.modality}.</p>

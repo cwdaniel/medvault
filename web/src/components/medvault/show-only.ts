@@ -2,7 +2,11 @@
 // voxel masking that strips everything else (skin, skull, muscle) out of the grayscale scan.
 // Pure logic, no React / NiiVue: View3D owns the state and the NiiVue volume.
 
-export type Structure = { id: number; name: string; raw: string; rgb: [number, number, number] }
+export type Structure = {
+  id: number; name: string; raw: string; rgb: [number, number, number]
+  /** brain map only (brain-map.ts): its group and measured volume */
+  group?: string; ml?: number
+}
 
 /** "autochthon_left" -> "autochthon (left)", "spinal_cord" -> "spinal cord" */
 export function prettyName(raw: string): string {

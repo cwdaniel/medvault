@@ -223,6 +223,7 @@ def test_routes_flags_and_headers(service, mv, client):
     uid = _write_head(mv, thick="1.0")
     s = client.get(f"/api/series/{uid}").json()
     assert s["has_brain_detail"] is False and s["can_brain_detail"] is True
+    assert s["brain_detail_eligible"] is True
     assert s["brain_detail_job"] is None
     for name in ("synthseg-labels.nii.gz", "synthseg-labels.json", "synthseg-labels-colors.json",
                  "synthseg-volumes.json"):
@@ -231,6 +232,7 @@ def test_routes_flags_and_headers(service, mv, client):
     assert synthseg.segment_series(uid)
     s = client.get(f"/api/series/{uid}").json()
     assert s["has_brain_detail"] is True and s["can_brain_detail"] is False
+    assert s["brain_detail_eligible"] is False  # done: nothing to offer
     assert [f for f in s["findings"] if f["kind"] == "synthseg"][0]["content"]["lobes"]
     r = client.get(f"/api/series/{uid}/synthseg-labels.nii.gz")
     assert r.status_code == 200 and r.content[:2] == b"\x1f\x8b"
@@ -275,7 +277,9 @@ def test_brain_detail_post_job_and_409(service, mv, client):
 def test_503_when_service_down(down, mv, client):
     uid = _write_head(mv, thick="1.0")
     assert synthseg.available() is False
-    assert client.get(f"/api/series/{uid}").json()["can_brain_detail"] is False
+    s = client.get(f"/api/series/{uid}").json()
+    # the 3D view still offers the button, so the patient learns how to start the service
+    assert s["can_brain_detail"] is False and s["brain_detail_eligible"] is True
     r = client.post(f"/api/series/{uid}/brain-detail")
     assert r.status_code == 503 and r.json()["detail"] == "Start the SynthSeg service: docker compose up -d"
     assert jobs._ai_q.empty()
@@ -295,7 +299,8 @@ def test_not_eligible_400(service, mv, client):
         r = client.post(f"/api/series/{bad}/brain-detail")
         assert r.status_code == 400 and why in r.json()["detail"], r.json()
         assert synthseg.segment_series(bad) is False
-        assert client.get(f"/api/series/{bad}").json()["can_brain_detail"] is False
+        s = client.get(f"/api/series/{bad}").json()
+        assert s["can_brain_detail"] is False and s["brain_detail_eligible"] is False
     assert service.calls == [] and jobs._ai_q.empty()
 
 

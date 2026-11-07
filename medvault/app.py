@@ -176,7 +176,7 @@ def series(uid: str):
         s.update(synthseg.flags(s))
     except Exception:
         log.exception("brain detail availability check failed for %s", uid)
-        s.update({"has_brain_detail": False, "can_brain_detail": False})
+        s.update({"has_brain_detail": False, "can_brain_detail": False, "brain_detail_eligible": False})
     s["brain_detail_job"] = jobs.brain_detail_pending(uid)
     fs = db.rows("SELECT * FROM findings WHERE series_uid=? ORDER BY kind, image_index, created_at", (uid,))
     for f in fs:

@@ -60,6 +60,13 @@ export type SegResult = {
   at_edge?: string[]
 }
 
+/** "synthseg" finding: FreeSurfer SynthSeg brain-structure volumes (medvault/synthseg.py) */
+export type BrainResult = {
+  structures: { id: number; name: string; group?: string; volume_ml: number }[]
+  lobes: { id: number; name: string; group?: string; volume_ml: number }[]
+  source?: string
+}
+
 export type Finding = {
   id: number
   study_uid: string
@@ -67,7 +74,7 @@ export type Finding = {
   kind: "vision" | "totalseg" | "synthseg" | "summary" | "question"
   image_index: number | null
   title: string | null
-  content: string | SegResult
+  content: string | SegResult | BrainResult
   created_at: number
 }
 
@@ -83,6 +90,14 @@ export type SeriesDetail = SeriesRow & {
   can_segment: boolean
   /** job id of a queued/running structure-mapping job for this series, else null */
   segment_job: number | null
+  /** a SynthSeg brain map (synthseg-labels.*) exists and matches the served volume */
+  has_brain_detail?: boolean
+  /** POST /api/series/{uid}/brain-detail can run now (brain MR, service up, not done yet) */
+  can_brain_detail?: boolean
+  /** a brain MR that brain detail could run on, whether or not the service is up (not done yet) */
+  brain_detail_eligible?: boolean
+  /** job id of a queued/running brain-detail job for this series, else null */
+  brain_detail_job?: number | null
 }
 
 export type Job = {

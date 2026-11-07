@@ -319,12 +319,15 @@ def available(fresh=True) -> bool:
 
 
 def flags(row):
-    """has_brain_detail / can_brain_detail for GET /api/series/{uid}."""
+    """has_brain_detail / can_brain_detail / brain_detail_eligible for GET /api/series/{uid}.
+    eligible = a brain MR without a current map, whether or not the service is up (the 3D view
+    then still offers the button; POST answers 503 with START_MSG while the service is down)."""
     uid = row["series_uid"]
     # out of date (the volume changed) counts as not done, so it can be run again
     has = has_labels(uid) and volume3d.eligible(row) and labels_current(uid)
-    can = bool(not has and why_not(row) is None and available(fresh=False))
-    return {"has_brain_detail": bool(has), "can_brain_detail": can}
+    eligible = bool(not has and why_not(row) is None)
+    can = bool(eligible and available(fresh=False))
+    return {"has_brain_detail": bool(has), "can_brain_detail": can, "brain_detail_eligible": eligible}
 
 
 class SynthSegError(RuntimeError):

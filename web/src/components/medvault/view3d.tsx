@@ -1,8 +1,10 @@
 "use client"
 
-// Interactive 3D view of one series: a volume rendering you can rotate, optionally with the
-// TotalSegmentator organ labels in colour, and an "all slices + 3D" layout with L/R/A/P/S/I
-// letters so sides can be checked. Loaded on demand (next/dynamic, ssr:false) by viewer.tsx.
+// Interactive 3D view of one series: a volume rendering you can rotate, optionally with a structure
+// map in colour (the TotalSegmentator organ labels, "Body", or the SynthSeg brain map, "Brain
+// detail": lobes, ventricles, deep structures, see brain-map.ts; swapped in place), and an
+// "all slices + 3D" layout with L/R/A/P/S/I letters so sides can be checked. Loaded on demand
+// (next/dynamic, ssr:false) by viewer.tsx.
 //
 // NiiVue 0.69.0 (pinned; bundled into web/out so it works offline). It reads the NIfTI affines
 // (RAS+) itself — nothing here flips or reorients anything.
@@ -18,7 +20,7 @@
 
 import * as React from "react"
 import { Niivue, NVImage, NVMesh, SHOW_RENDER, MULTIPLANAR_TYPE, type NiiVueLocation } from "@niivue/niivue"
-import { BoxIcon, LayoutGridIcon, LayersIcon, ListFilterIcon, Loader2Icon, MapPinIcon, RotateCcwIcon, ScissorsIcon, SparklesIcon, TagIcon } from "lucide-react"
+import { BoxIcon, BrainIcon, LayoutGridIcon, LayersIcon, ListFilterIcon, Loader2Icon, MapPinIcon, RotateCcwIcon, ScissorsIcon, SparklesIcon, TagIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Separator } from "@/components/ui/separator"
 import { Slider } from "@/components/ui/slider"
@@ -29,6 +31,7 @@ import {
   AXES, AXIS_INDEX, EXPLORE_DEFAULT, NO_CLIP, cameraDir, clipPlanesFor, crossForDepth, dominantAxis, facingOctant,
   isRemoved, linkedDepth, planeMesh, type Explore, type Vec3,
 } from "./explore3d"
+import { brainGroup, brainHint, brainPresets, fmtMl, volumeIndex, type BrainVolumes } from "./brain-map"
 import { minOf, prettyName, sameGrid, presetsFor, writeMasked, type OnlyMode, type Structure } from "./show-only"
 import { ShowOnlyPanel } from "./show-only-panel"
 import { useMV } from "./store"
@@ -36,7 +39,12 @@ import { dist, marksFrom, tagsMesh, tileNormal, type Mark3D } from "./tags3d"
 
 export type Layout = "render" | "multi"
 /** hidden: the voxel is a structure that "Show only" leaves out (so it isn't named) */
-type Probe = { name: string | null; mm: [number, number, number]; inLabels: boolean; hidden?: boolean }
+type Probe = { name: string | null; id?: number; mm: [number, number, number]; inLabels: boolean; hidden?: boolean }
+
+/** which structure map colours the 3D view: TotalSegmentator ("body", labels.*) or the SynthSeg
+ * brain map ("brain", synthseg-labels.*). Both are on the served volume's grid. */
+export type MapKind = "body" | "brain"
+type LabelSet = { buf: ArrayBuffer; names: Record<string, string>; colors: Record<string, [number, number, number]> | null; vols: BrainVolumes | null }
 
 type Voxels = Float32Array | Float64Array | Int8Array | Uint8Array | Int16Array | Uint16Array | Int32Array | Uint32Array
 /** "Show only" masking state: the label voxels (same grid as the scan), an untouched copy of the
@@ -150,6 +158,19 @@ async function fetchOk(url: string, signal: AbortSignal): Promise<Response> {
   return r
 }
 
+/** one structure map's label volume, names, colours (+ volumes for the brain map) */
+async function fetchLabelSet(uid: string, kind: MapKind, signal: AbortSignal): Promise<LabelSet> {
+  const base = seriesUrl(uid), p = kind === "brain" ? "synthseg-labels" : "labels"
+  const [buf, names, colors, vols] = await Promise.all([
+    fetchOk(`${base}/${p}.nii.gz`, signal).then((r) => r.arrayBuffer()),
+    fetchOk(`${base}/${p}.json`, signal).then((r) => r.json() as Promise<Record<string, string>>),
+    // the 2D overlay's colours (FreeSurfer's LUT for the brain map); without them our own palette
+    fetchOk(`${base}/${p}-colors.json`, signal).then((r) => r.json() as Promise<Record<string, [number, number, number]>>).catch(() => null),
+    kind === "brain" ? fetchOk(`${base}/synthseg-volumes.json`, signal).then((r) => r.json() as Promise<BrainVolumes>).catch(() => null) : null,
+  ])
+  return { buf, names, colors, vols }
+}
+
 export function View3D({ series, initialLayout = "render" }: { series: SeriesDetail; initialLayout?: Layout }) {
   const uid = series.series_uid
   const isCT = series.modality === "CT"
@@ -162,6 +183,9 @@ export function View3D({ series, initialLayout = "render" }: { series: SeriesDet
   const [error, setError] = React.useState("")
   const [labelNote, setLabelNote] = React.useState("")
   const [hasLabelVol, setHasLabelVol] = React.useState(false)
+  // the structure map now in nv.volumes[1] (key = labelKey below), and a bump per scan load
+  const [loaded, setLoaded] = React.useState<{ key: string; kind: MapKind } | null>(null)
+  const [scanTick, setScanTick] = React.useState(0)
   const [legend, setLegend] = React.useState<Structure[]>([])
   const [layout, setLayout] = React.useState<Layout>(initialLayout)
   const [showLabels, setShowLabels] = React.useState(true)
@@ -213,6 +237,15 @@ export function View3D({ series, initialLayout = "render" }: { series: SeriesDet
 
   // a new structure map (e.g. re-mapped after a mismatch) replaces the totalseg finding: reload
   const segStamp = series.findings.find((f) => f.kind === "totalseg")?.created_at ?? 0
+  const brainStamp = series.findings.find((f) => f.kind === "synthseg")?.created_at ?? 0
+  // Structure map: Brain detail by default where it exists (brain MRs), else Body. The choice is
+  // per series ({uid, map}: another series starts from its own default again).
+  const hasBrain = !!series.has_brain_detail
+  const [mapPick, setMapPick] = React.useState<{ uid: string; map: MapKind } | null>(null)
+  const picked3d = mapPick?.uid === uid ? mapPick.map : null
+  const map: MapKind = hasBrain && (picked3d !== "body" || !series.has_labels) ? "brain" : "body"
+  const labelSrc: MapKind | null = map === "brain" ? "brain" : series.has_labels ? "body" : null
+  const labelKey = labelSrc ? `${uid}|${labelSrc}|${labelSrc === "brain" ? brainStamp : segStamp}` : ""
 
   // ---- create NiiVue on a fresh canvas, load volume (+ labels); dispose on unmount ----------
   React.useEffect(() => {
@@ -267,7 +300,7 @@ export function View3D({ series, initialLayout = "render" }: { series: SeriesDet
       // a structure "Show only" leaves out is not named (it's hidden or faded on screen)
       const sel = onlyRef.current
       if (val > 0 && sel && !sel.has(val)) return { ...p, inLabels: true, hidden: true }
-      return { ...p, inLabels: true, name: val > 0 ? (namesRef.current[val] ?? `label ${val}`) : null }
+      return { ...p, inLabels: true, id: val > 0 ? val : undefined, name: val > 0 ? (namesRef.current[val] ?? `label ${val}`) : null }
     }
     // a click on the 3D render (see onUp) depth-picks a point. With a cut, NiiVue 0.69's picking
     // shader still finds label voxels inside the removed part (its overlay pass ignores the clip
@@ -546,65 +579,25 @@ export function View3D({ series, initialLayout = "render" }: { series: SeriesDet
       // and re-run the "apply controls" effects once the new volumes are in
       if (alive) setPhase((p) => (p === "ready" ? "building" : p))
       try {
-        const base = seriesUrl(uid), signal = abort.signal
-        const volP = fetchOk(`${base}/volume.nii.gz`, signal).then((r) => r.arrayBuffer())
-        const labP = series.has_labels
-          ? Promise.all([
-              fetchOk(`${base}/labels.nii.gz`, signal).then((r) => r.arrayBuffer()),
-              fetchOk(`${base}/labels.json`, signal).then((r) => r.json() as Promise<Record<string, string>>),
-              // the 2D overlay's colours; without them fall back to our own palette
-              fetchOk(`${base}/labels-colors.json`, signal)
-                .then((r) => r.json() as Promise<Record<string, [number, number, number]>>).catch(() => null),
-            ])
-          : null
-        labP?.catch(() => {}) // handled below; don't let an early rejection go unobserved
-        const vol = await volP
+        const vol = await fetchOk(`${seriesUrl(uid)}/volume.nii.gz`, abort.signal).then((r) => r.arrayBuffer())
         if (!alive) return
         setPhase("loading")
-        let lab: [ArrayBuffer, Record<string, string>, Record<string, [number, number, number]> | null] | null = null
-        if (labP) {
-          try { lab = await labP } catch (e) { if (alive) setLabelNote(`Organ labels unavailable: ${(e as Error).message}`) }
-        }
-        if (!alive) return
         // we fetched the bytes ourselves (to show the API's error text); nv.loadVolumes() would
-        // drop `buffer` and re-fetch, so build the NVImages directly. The .nii.gz name drives
+        // drop `buffer` and re-fetch, so build the NVImage directly. The .nii.gz name drives
         // format detection; NiiVue decompresses the gzip itself.
         const img = await NVImage.loadFromUrl({ url: "volume.nii.gz", name: "volume.nii.gz", buffer: vol, colormap: "gray", opacity: 1 })
-        const labImg = lab
-          ? await NVImage.loadFromUrl({ url: "labels.nii.gz", name: "labels.nii.gz", buffer: lab[0], colormap: "gray", opacity: 0.8 })
-          : null
         if (!alive) return
         nv.addVolume(img)
-        if (labImg) nv.addVolume(labImg)
         const v0 = nv.volumes[0]
         autoRef.current = { min: v0.cal_min ?? 0, max: v0.cal_max ?? 1 }
-        if (lab && nv.volumes[1]) {
-          // ids have gaps (e.g. 2,3,4,5): build the table from the keys; 0 = background, transparent
-          const ids = Object.keys(lab[1]).map(Number).filter((n) => Number.isInteger(n) && n > 0).sort((a, b) => a - b)
-          const names: Record<number, string> = {}
-          ids.forEach((id) => { names[id] = prettyName(lab![1][String(id)]) })
-          namesRef.current = names
-          const served = lab[2]
-          const list: Structure[] = ids.map((id) => {
-            const c = served?.[String(id)]
-            const rgb = Array.isArray(c) && c.length === 3 ? [c[0], c[1], c[2]] as [number, number, number] : labelColour(id)
-            return { id, name: names[id], raw: lab![1][String(id)], rgb }
-          })
-          setLabelLut(nv.volumes[1], list, null)
-          nv.updateGLVolume()
-          // Show only needs the labels on the scan's own voxel grid. selected[] is sized by the
-          // largest labels.json id; a stray voxel value above it simply counts as "not selected".
-          const same = sameGrid(nv.volumes[1], nv.volumes[0])
-          if (same) maskRef.current = { labels: nv.volumes[1].img as Voxels, max: ids.length ? ids[ids.length - 1] : 0, orig: null, bg: null, lutFiltered: false }
-          setCanFilter(same)
-          setGridOff(!same)
-          setLegend(list)
-          setHasLabelVol(true)
-        }
+        // the structure map (labels) is loaded, and swapped, by the effect below, on this scan
+        setHasLabelVol(false)
+        setLoaded(null)
         nv.setClipPlaneColor([0, 0, 0, 0])
         nv.setRenderAzimuthElevation(...FRONT)
         nv.setSliceType(nv.sliceTypeRender)
         setCross(crossOf(nv))
+        setScanTick((t) => t + 1)
         setPhase("ready")
       } catch (e) {
         if (alive && !abort.signal.aborted) { setError((e as Error).message); setPhase("error") }
@@ -641,6 +634,66 @@ export function View3D({ series, initialLayout = "render" }: { series: SeriesDet
     }
   }, [uid, series.has_labels, segStamp])
 
+  // ---- the structure map: load it onto the scan, or swap Body <-> Brain detail in place ----------
+  // Only nv.volumes[1] changes: camera, cut, slice positions (crosshair) and tag meshes stay.
+  // Show only is reset (its selection is per map): the scan is restored from the untouched copy
+  // before the new labels go in.
+  React.useEffect(() => {
+    const nv = nvRef.current
+    if (phase !== "ready" || !nv || !nv.volumes.length || !labelSrc) return
+    let alive = true
+    const abort = new AbortController()
+    const current = () => alive && nvRef.current === nv && nv.volumes.length > 0
+    ;(async () => {
+      let got: LabelSet | null = null
+      try { got = await fetchLabelSet(uid, labelSrc, abort.signal) } catch (e) {
+        if (current() && !abort.signal.aborted) {
+          setLabelNote(`${labelSrc === "brain" ? "Brain detail" : "Organ labels"} unavailable: ${(e as Error).message}`)
+        }
+        return
+      }
+      const lab = await NVImage.loadFromUrl({ url: "labels.nii.gz", name: "labels.nii.gz", buffer: got.buf, colormap: "gray", opacity: 0.8 })
+      if (!current()) return
+      // put the scan back the way it was (Show only rewrote its voxels), then swap the label volume
+      const m = maskRef.current
+      if (m?.orig) (nv.volumes[0].img as Voxels).set(m.orig)
+      maskRef.current = null
+      while (nv.volumes.length > 1) nv.removeVolume(nv.volumes[nv.volumes.length - 1])
+      nv.addVolume(lab)
+      // ids have gaps (e.g. 2,3,4,5): build the table from the keys; 0 = background, transparent
+      const raw = got.names
+      const ids = Object.keys(raw).map(Number).filter((n) => Number.isInteger(n) && n > 0).sort((a, b) => a - b)
+      const vols = volumeIndex(got.vols)
+      const list: Structure[] = ids.map((id) => {
+        const c = got.colors?.[String(id)]
+        const rgb = Array.isArray(c) && c.length === 3 ? [c[0], c[1], c[2]] as [number, number, number] : labelColour(id)
+        const r = raw[String(id)]
+        if (labelSrc === "body") return { id, name: prettyName(r), raw: r, rgb }
+        const v = vols[id]
+        return { id, name: r, raw: r, rgb, group: brainGroup(r, v?.group), ...(v ? { ml: v.volume_ml } : {}) }
+      })
+      const names: Record<number, string> = {}
+      for (const l of list) names[l.id] = l.name
+      namesRef.current = names
+      setLabelLut(lab, list, null)
+      nv.updateGLVolume()
+      // Show only needs the labels on the scan's own voxel grid. selected[] is sized by the
+      // largest id; a stray voxel value above it simply counts as "not selected".
+      const same = sameGrid(lab, nv.volumes[0])
+      if (same) maskRef.current = { labels: lab.img as Voxels, max: ids.length ? ids[ids.length - 1] : 0, orig: null, bg: null, lutFiltered: false }
+      setOnly(null)
+      setHover(null)
+      setPicked(null)
+      setLabelNote("")
+      setCanFilter(same)
+      setGridOff(!same)
+      setLegend(list)
+      setHasLabelVol(true)
+      setLoaded({ key: labelKey, kind: labelSrc })
+    })()
+    return () => { alive = false; abort.abort() }
+  }, [phase, scanTick, uid, labelSrc, labelKey])
+
   // the canvas is created by the effect above; keep its accessible name current separately
   const desc = series.description
   React.useEffect(() => {
@@ -659,7 +712,7 @@ export function View3D({ series, initialLayout = "render" }: { series: SeriesDet
     const nv = nvRef.current
     if (phase !== "ready" || !nv || !hasLabelVol || nv.volumes.length < 2) return
     nv.setOpacity(1, showLabels ? labelOpacity : 0)
-  }, [showLabels, labelOpacity, hasLabelVol, phase])
+  }, [showLabels, labelOpacity, hasLabelVol, phase, loaded])
 
   React.useEffect(() => { exploreRef.current = explore }, [explore])
   React.useEffect(() => { onlyRef.current = only }, [only])
@@ -835,7 +888,19 @@ export function View3D({ series, initialLayout = "render" }: { series: SeriesDet
     const octant = nv ? facingOctant(nv.scene.renderAzimuth, nv.scene.renderElevation) : EXPLORE_DEFAULT.octant
     setExplore((x) => ({ ...x, cut: true, linked: true, corner: true, octant, flip: false }))
   }
-  const onlyPresets = React.useMemo(() => presetsFor(legend, isCT), [legend, isCT])
+  const loadedKind = loaded?.kind
+  const onlyPresets = React.useMemo(() => (loadedKind === "brain" ? brainPresets(legend) : presetsFor(legend, isCT)), [legend, isCT, loadedKind])
+  const isBrainMap = loadedKind === "brain"
+  // the new map is on its way (a switch, or brain detail just finished)
+  const swapping = ready && !!labelKey && loaded?.key !== labelKey && !labelNote
+  const chooseMap = (m: MapKind) => {
+    if (m === map) return
+    setMapPick({ uid, map: m })
+    setOnly(null) // a selection belongs to one map's ids
+  }
+  // the structure under the pointer / last click, with its volume and a hint (brain map)
+  const infoStruct = isBrainMap && info?.id != null ? legend.find((l) => l.id === info.id) : undefined
+  const infoHint = brainHint(infoStruct?.group)
   const shownLegend = only ? legend.filter((l) => only.has(l.id)) : legend
 
   // Map structures: our POSTed job, or one already queued/running when the view opened
@@ -860,6 +925,34 @@ export function View3D({ series, initialLayout = "render" }: { series: SeriesDet
       setSegJob(r.job)
     } catch (e) { setSegErr((e as Error).message) }
     setSegBusy(false)
+  }
+
+  // Map brain detail (SynthSeg, local Docker service): POST /brain-detail, then follow the job in
+  // the store's polling (it re-opens the series when the job is done, so has_brain_detail flips
+  // and the effect above loads the brain map in place). The same done-but-nothing pattern as above.
+  const [bdJob, setBdJob] = React.useState<{ uid: string; id: number } | null>(null)
+  const [bdErr, setBdErr] = React.useState<{ uid: string; msg: string } | null>(null)
+  const [bdBusy, setBdBusy] = React.useState(false)
+  const [bdDone, setBdDone] = React.useState<SeriesDetail | null>(null)
+  const bdJobId = (bdJob?.uid === uid ? bdJob.id : null) ?? series.brain_detail_job ?? null
+  const bdJobRow = bdJobId != null ? mv.jobs.find((j) => j.id === bdJobId) : undefined
+  if (bdJobRow?.status === "done" && !bdDone) setBdDone(series)
+  const bdDoneNone = bdJobRow?.status === "done" && !hasBrain && !!bdDone && bdDone !== series
+  const bdRunning = bdJobId != null && !hasBrain && !bdDoneNone &&
+    (!bdJobRow || bdJobRow.status === "queued" || bdJobRow.status === "running" || bdJobRow.status === "done")
+  const bdMsg = (bdErr?.uid === uid ? bdErr.msg : "") ||
+    (bdJobRow?.status === "error" && !hasBrain ? bdJobRow.message
+      : bdDoneNone ? "Brain detail finished, but no brain map was made for this series." : "")
+  const offerBrain = !hasBrain && (!!series.can_brain_detail || !!series.brain_detail_eligible)
+  const mapBrain = async () => {
+    setBdBusy(true)
+    setBdErr(null)
+    setBdDone(null)
+    try {
+      const r = await post<{ job: number }>(`${seriesUrl(uid)}/brain-detail`, {})
+      setBdJob({ uid, id: r.job })
+    } catch (e) { setBdErr({ uid, msg: (e as Error).message }) } // 503 = how to start the service; 400 = why not
+    setBdBusy(false)
   }
 
   const where = `${series.body_part ?? ""} ${series.description ?? ""}`
@@ -908,12 +1001,45 @@ export function View3D({ series, initialLayout = "render" }: { series: SeriesDet
             </label>
           </>
         )}
+        {(hasBrain || offerBrain || bdRunning || bdMsg) && (
+          <>
+            <Separator orientation="vertical" className="mx-1 h-4 data-vertical:self-auto" />
+            {hasBrain && (
+              <div role="group" aria-label="Structure map" className="flex items-center gap-1">
+                <Button size="xs" variant={map === "body" ? "secondary" : "ghost"} aria-pressed={map === "body"}
+                  onClick={() => chooseMap("body")} disabled={!ready || !series.has_labels}
+                  title={series.has_labels ? "Body structures (TotalSegmentator): the whole brain, skull, spine, muscles…" : "No body structure map for this series yet (Map structures)"}>
+                  Body
+                </Button>
+                <Button size="xs" variant={map === "brain" ? "secondary" : "ghost"} aria-pressed={map === "brain"}
+                  onClick={() => chooseMap("brain")} disabled={!ready}
+                  title="Brain detail (FreeSurfer SynthSeg): lobes, ventricles and deep brain structures">
+                  <BrainIcon /> Brain detail
+                </Button>
+                {swapping && <Loader2Icon className="size-3.5 animate-spin text-muted-foreground" aria-label="Loading the structure map" />}
+              </div>
+            )}
+            {!hasBrain && (bdRunning ? (
+              <span className="flex items-center gap-1.5 text-[11px] text-muted-foreground" aria-live="polite">
+                <Loader2Icon className="size-3.5 animate-spin" />
+                {bdJobRow?.status === "done" ? "Brain mapped, loading it…"
+                  : <>Mapping brain detail… this runs on your PC{bdJobRow?.status === "running" ? ` (${Math.round(bdJobRow.progress * 100)}%${bdJobRow.message ? ` · ${bdJobRow.message}` : ""})` : " (waiting to start)"}</>}
+              </span>
+            ) : offerBrain && (
+              <Button size="xs" variant="ghost" onClick={mapBrain} disabled={!ready || bdBusy}
+                title="Map the lobes, ventricles and deep brain structures with FreeSurfer SynthSeg (local Docker service; a few minutes on CPU)">
+                {bdBusy ? <Loader2Icon className="animate-spin" /> : <BrainIcon />} Map brain detail
+              </Button>
+            ))}
+            {bdMsg && !hasBrain && <span className="text-[11px] text-flag" role="alert">{bdMsg}</span>}
+          </>
+        )}
         {hasLabelVol && (
           <>
             <Separator orientation="vertical" className="mx-1 h-4 data-vertical:self-auto" />
             <Button size="xs" variant={showLabels ? "secondary" : "ghost"} aria-pressed={showLabels}
-              onClick={() => setShowLabels(!showLabels)} title="Colour the organs TotalSegmentator found">
-              <LayersIcon /> Organ labels
+              onClick={() => setShowLabels(!showLabels)} title={isBrainMap ? "Colour the brain structures SynthSeg found" : "Colour the organs TotalSegmentator found"}>
+              <LayersIcon /> {isBrainMap ? "Brain labels" : "Organ labels"}
             </Button>
             <label className="flex shrink-0 items-center gap-1.5 text-[11px] text-muted-foreground">Opacity
               <Slider className="w-20 shrink-0 data-horizontal:w-20" min={0} max={1} step={0.05} value={[labelOpacity]} disabled={!showLabels} aria-label="Organ label opacity"
@@ -922,7 +1048,8 @@ export function View3D({ series, initialLayout = "render" }: { series: SeriesDet
             {canFilter && (
               <Button size="xs" variant={onlyOpen || only ? "secondary" : "ghost"} aria-expanded={onlyOpen} className="ml-1"
                 onClick={() => setOnlyOpen(!onlyOpen)} disabled={!ready}
-                title="Show only some structures (e.g. just the brain or the spine): strip skin, skull and the rest away">
+                title={isBrainMap ? "Show only some brain structures (e.g. the ventricles or the lobes): strip the rest away"
+                  : "Show only some structures (e.g. just the brain or the spine): strip skin, skull and the rest away"}>
                 <ListFilterIcon /> Show only…{only && !onlyOpen ? ` (${only.size} of ${legend.length})` : ""}
               </Button>
             )}
@@ -944,7 +1071,7 @@ export function View3D({ series, initialLayout = "render" }: { series: SeriesDet
             )}
           </>
         )}
-        {!hasLabelVol && !series.has_labels && (series.can_segment || mapping || jobErr) && (
+        {!series.has_labels && (series.can_segment || mapping || jobErr) && (
           <>
             <Separator orientation="vertical" className="mx-1 h-4 data-vertical:self-auto" />
             {mapping ? (
@@ -994,6 +1121,8 @@ export function View3D({ series, initialLayout = "render" }: { series: SeriesDet
             ) : info ? (
               <>
                 {hasLabelVol && <b className="font-medium">{info.name ?? (info.hidden ? "not one of the structures shown" : info.inLabels ? "no labelled structure" : "outside the scan")}</b>}
+                {infoStruct?.ml != null && ` · ${fmtMl(infoStruct.ml)}`}
+                {infoHint && <> · <span className="text-white/75">{infoHint}</span></>}
                 {hasLabelVol && " · "}{rasText(info.mm)}
               </>
             ) : layout === "render" ? `Click the 3D view, or switch to Slices + 3D, to ${hasLabelVol ? "name a structure" : "read the position"}` : "Hover or click a slice"}
