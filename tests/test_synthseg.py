@@ -304,6 +304,20 @@ def test_not_eligible_400(service, mv, client):
     assert service.calls == [] and jobs._ai_q.empty()
 
 
+def test_diffusion_and_derived_series_refused(service, mv, client):
+    """ADC / DWI / SWI / b0 are not structural scans: 400 with a plain reason, no button."""
+    for uid, desc in (("ADC", "dADC"), ("DWI", "B1000"), ("SWI", "SWI"), ("B0", "B0.")):
+        _write_plain(mv, uid, desc, 24, 4.0)
+        r = client.post(f"/api/series/{uid}/brain-detail")
+        assert r.status_code == 400 and "structural scan" in r.json()["detail"], (desc, r.json())
+        s = client.get(f"/api/series/{uid}").json()
+        assert s["brain_detail_eligible"] is False and s["can_brain_detail"] is False
+        assert synthseg.segment_series(uid) is False
+    t2 = _write_plain(mv, "T2AX", "AX T2", 24, 4.0)
+    assert synthseg.why_not(db.one("SELECT * FROM series WHERE series_uid=?", (t2,))) is None
+    assert service.calls == [] and jobs._ai_q.empty()
+
+
 def test_non_brain_mr_excluded_but_total_mr_brain_counts(service, mv):
     _drain()
     spine = write_series(mv, study_uid="SPINE", series_uid="LSP", study_date="20260101",

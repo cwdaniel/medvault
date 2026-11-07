@@ -337,9 +337,24 @@ _MR_NOT_ANATOMY = re.compile(r"localiz|localis|scout|survey|calibrat|paperwork|p
 _MR_3D_NAME = re.compile(r"(?<![a-z])(bravo|spgr|fspgr|vibe|cube|space|tfe|mprage|3d)", re.I)
 
 
+def mr_not_structural(row, study, head):
+    """(classify() info, True when this MR series is not a structural anatomical stack):
+    diffusion / ADC / SWI, or an unnamed series that is a localizer, reconstruction, b0 or a
+    DERIVED / SECONDARY image. Shared by mr_auto_pick and brain detail (synthseg.why_not)."""
+    from .compare.pairing import classify
+    info = classify(row, study, head)
+    if info.kind in _MR_AUTO_SKIP:
+        return info, True
+    if info.kind is None:
+        image_type = [str(v).upper() for v in (getattr(head, "ImageType", None) or [])]
+        if (_MR_NOT_ANATOMY.search(row.get("description") or "")
+                or "DERIVED" in image_type or "SECONDARY" in image_type):
+            return info, True
+    return info, False
+
+
 def _mr_candidate(row, study):
     """Sort key for mr_auto_pick (smaller = better), or None if the series is not a candidate."""
-    from .compare.pairing import classify
     if (row.get("modality") or "").upper() != "MR" or not volume3d.eligible(row):
         return None
     try:
@@ -347,14 +362,10 @@ def _mr_candidate(row, study):
         head = idx.first
     except Exception:
         return None
-    info = classify(row, study, head)
-    desc = row.get("description") or ""
-    if info.kind in _MR_AUTO_SKIP:
+    info, skip = mr_not_structural(row, study, head)
+    if skip:
         return None
-    if info.kind is None:
-        image_type = [str(v).upper() for v in (getattr(head, "ImageType", None) or [])]
-        if _MR_NOT_ANATOMY.search(desc) or "DERIVED" in image_type or "SECONDARY" in image_type:
-            return None
+    desc = row.get("description") or ""
     n = len(idx.entries)
 
     def num(v, default):

@@ -279,7 +279,24 @@ def why_not(row):
         return reason
     if not is_brain(row):
         return "this doesn't look like a brain/head scan"
+    if not is_structural(row):
+        return NOT_STRUCTURAL
     return None
+
+
+NOT_STRUCTURAL = ("brain detail needs a structural scan (T1, T2 or FLAIR); diffusion and map "
+                  "series give unreliable structure maps")
+
+
+def is_structural(row):
+    """Not diffusion / ADC / SWI / derived (analysis.mr_not_structural, as mr_auto_pick)."""
+    from . import analysis, imaging
+    study = db.one("SELECT * FROM studies WHERE study_uid=?", (row.get("study_uid"),)) or {}
+    try:
+        head = imaging.get_index(row["series_uid"]).first
+    except Exception:
+        return False
+    return not analysis.mr_not_structural(row, study, head)[1]
 
 
 _avail = {}

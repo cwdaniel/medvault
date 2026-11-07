@@ -186,6 +186,7 @@ export function View3D({ series, initialLayout = "render" }: { series: SeriesDet
   // the structure map now in nv.volumes[1] (key = labelKey below), and a bump per scan load
   const [loaded, setLoaded] = React.useState<{ key: string; kind: MapKind } | null>(null)
   const [scanTick, setScanTick] = React.useState(0)
+  const shownRef = React.useRef<{ key: string; kind: MapKind } | null>(null) // = loaded, for the effects
   const [legend, setLegend] = React.useState<Structure[]>([])
   const [layout, setLayout] = React.useState<Layout>(initialLayout)
   const [showLabels, setShowLabels] = React.useState(true)
@@ -575,8 +576,8 @@ export function View3D({ series, initialLayout = "render" }: { series: SeriesDet
         if (alive) { setError(`This browser can't show 3D (WebGL 2 unavailable): ${(e as Error).message}`); setPhase("error") }
         return
       }
-      // reloading in place (labels just arrived after "Map structures"): show the loading state
-      // and re-run the "apply controls" effects once the new volumes are in
+      // another series in the same view: show the loading state and re-run the "apply controls"
+      // effects once its scan is in
       if (alive) setPhase((p) => (p === "ready" ? "building" : p))
       try {
         const vol = await fetchOk(`${seriesUrl(uid)}/volume.nii.gz`, abort.signal).then((r) => r.arrayBuffer())
@@ -593,6 +594,7 @@ export function View3D({ series, initialLayout = "render" }: { series: SeriesDet
         // the structure map (labels) is loaded, and swapped, by the effect below, on this scan
         setHasLabelVol(false)
         setLoaded(null)
+        shownRef.current = null
         nv.setClipPlaneColor([0, 0, 0, 0])
         nv.setRenderAzimuthElevation(...FRONT)
         nv.setSliceType(nv.sliceTypeRender)
@@ -632,7 +634,9 @@ export function View3D({ series, initialLayout = "render" }: { series: SeriesDet
       } catch { /* ignore */ }
       canvas.remove()
     }
-  }, [uid, series.has_labels, segStamp])
+    // only a new series rebuilds the view: labels arriving after Map structures / Brain detail, or a
+    // re-map, are swapped in place by the effect below (camera, cut and slices kept)
+  }, [uid])
 
   // ---- the structure map: load it onto the scan, or swap Body <-> Brain detail in place ----------
   // Only nv.volumes[1] changes: camera, cut, slice positions (crosshair) and tag meshes stay.
@@ -640,19 +644,37 @@ export function View3D({ series, initialLayout = "render" }: { series: SeriesDet
   // before the new labels go in.
   React.useEffect(() => {
     const nv = nvRef.current
-    if (phase !== "ready" || !nv || !nv.volumes.length || !labelSrc) return
+    if (phase !== "ready" || !nv || !nv.volumes.length) return
+    if ((shownRef.current?.key ?? "") === labelKey) return // already on screen (e.g. a reverted switch)
     let alive = true
     const abort = new AbortController()
     const current = () => alive && nvRef.current === nv && nv.volumes.length > 0
     ;(async () => {
-      let got: LabelSet | null = null
-      try { got = await fetchLabelSet(uid, labelSrc, abort.signal) } catch (e) {
+      if (!labelSrc) { // the map went away (no labels any more): drop it from the view
+        await Promise.resolve()
+        if (!current()) return
+        const m = maskRef.current
+        if (m?.orig) (nv.volumes[0].img as Voxels).set(m.orig)
+        maskRef.current = null
+        while (nv.volumes.length > 1) nv.removeVolume(nv.volumes[nv.volumes.length - 1])
+        shownRef.current = null
+        setOnly(null); setLegend([]); setCanFilter(false); setGridOff(false); setHasLabelVol(false); setLoaded(null)
+        return
+      }
+      let got: LabelSet
+      let lab: NVImage
+      try {
+        got = await fetchLabelSet(uid, labelSrc, abort.signal)
+        lab = await NVImage.loadFromUrl({ url: "labels.nii.gz", name: "labels.nii.gz", buffer: got.buf, colormap: "gray", opacity: 0.8 })
+      } catch (e) {
         if (current() && !abort.signal.aborted) {
           setLabelNote(`${labelSrc === "brain" ? "Brain detail" : "Organ labels"} unavailable: ${(e as Error).message}`)
+          // a failed switch: the toggle goes back to the map that is still on screen
+          const shown = shownRef.current
+          if (shown && shown.kind !== labelSrc) setMapPick({ uid, map: shown.kind })
         }
         return
       }
-      const lab = await NVImage.loadFromUrl({ url: "labels.nii.gz", name: "labels.nii.gz", buffer: got.buf, colormap: "gray", opacity: 0.8 })
       if (!current()) return
       // put the scan back the way it was (Show only rewrote its voxels), then swap the label volume
       const m = maskRef.current
@@ -689,6 +711,7 @@ export function View3D({ series, initialLayout = "render" }: { series: SeriesDet
       setGridOff(!same)
       setLegend(list)
       setHasLabelVol(true)
+      shownRef.current = { key: labelKey, kind: labelSrc }
       setLoaded({ key: labelKey, kind: labelSrc })
     })()
     return () => { alive = false; abort.abort() }
@@ -897,6 +920,7 @@ export function View3D({ series, initialLayout = "render" }: { series: SeriesDet
     if (m === map) return
     setMapPick({ uid, map: m })
     setOnly(null) // a selection belongs to one map's ids
+    setLabelNote("") // a new attempt (an earlier failure's note would hide its spinner)
   }
   // the structure under the pointer / last click, with its volume and a hint (brain map)
   const infoStruct = isBrainMap && info?.id != null ? legend.find((l) => l.id === info.id) : undefined
