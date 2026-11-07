@@ -18,7 +18,7 @@ import { lpsToRas, type ClipPlane } from "./state"
 
 export const TEXTURE_BUDGET = 256 * 1024 * 1024
 /** the scan's default look: 1 = surfaces only (uniform tissue clear), 0 = solid (the old look) */
-export const SURFACE_DEFAULT = 0.9
+export const SURFACE_DEFAULT = 0 // solid: from outside, the scan looks like the 3D view's render
 const BYTES = 2 // R16F
 
 /** the parts of an NVImage this reads */
@@ -268,6 +268,7 @@ uniform float uSurfGapMM;
 uniform float uSurface;
 uniform float uNearMM;
 uniform float uNearCut;
+uniform vec3 uLight; // world direction towards the key light (above-left of the camera)
 varying vec3 vTex;
 
 vec2 hitBox(vec3 o, vec3 d) {
@@ -333,8 +334,17 @@ void main() {
     a *= mix(mix(0.01, 1.6, edge * edge), 1.0, solid);
     if (a < 0.0005) continue;
     a = 1.0 - pow(1.0 - min(a, 0.999), stepMM);
-    float shade = ln > 1e-4 ? 0.3 + 0.7 * abs(dot(n / ln, dirW)) : 0.8;
-    acc.rgb += (1.0 - acc.a) * a * vec3(x * shade);
+    // lit like a surface: the normal faces out of the tissue (against the gradient), turned
+    // towards the eye; diffuse from the key light plus a little shine, as in the 3D view's render
+    float shade = 0.8;
+    if (ln > 1e-4) {
+      vec3 nn = -n / ln;
+      if (dot(nn, dirW) > 0.0) nn = -nn;
+      float diff = max(dot(nn, uLight), 0.0);
+      float spec = pow(max(dot(reflect(-uLight, nn), -dirW), 0.0), 24.0);
+      shade = 0.3 + 0.85 * diff + 0.35 * spec;
+    }
+    acc.rgb += (1.0 - acc.a) * a * vec3(min(x * shade * 1.15, 1.0));
     acc.a += (1.0 - acc.a) * a;
     if (uPick > 0 && acc.a > 0.3) { hit = p; break; }
     if (acc.a > 0.97) break;
@@ -433,7 +443,7 @@ export class VolumeRender {
         uVP: { value: new THREE.Vector4(0, 0, 1, 1) }, uClipToTex: { value: new THREE.Matrix4() },
         uCamTex: { value: new THREE.Vector3() }, uDirTex: { value: new THREE.Vector3(0, 0, 1) }, uOrtho: { value: false },
         uDims: { value: new THREE.Vector3(...p.dims) }, uTexToWorld3: { value: tw3 },
-        uNormalM: { value: tw3.clone().invert().transpose() }, uOpacity: { value: 0.15 }, uStep: { value: 0.8 }, uPick: { value: 0 }, uPickRange: { value: 4096 }, uSurfGapMM: { value: 1.5 }, uSurface: { value: SURFACE_DEFAULT }, uNearMM: { value: 8 }, uNearCut: { value: 0 },
+        uNormalM: { value: tw3.clone().invert().transpose() }, uOpacity: { value: 0.15 }, uStep: { value: 0.8 }, uPick: { value: 0 }, uPickRange: { value: 4096 }, uSurfGapMM: { value: 1.5 }, uSurface: { value: SURFACE_DEFAULT }, uNearMM: { value: 8 }, uNearCut: { value: 0 }, uLight: { value: new THREE.Vector3(0, 0, 1) },
       },
       side: THREE.BackSide, transparent: true, depthTest: false, depthWrite: false,
       blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor,
@@ -549,6 +559,7 @@ export class VolumeRender {
     const camWorld = new THREE.Vector3().setFromMatrixPosition(camera.matrixWorld)
     u.uCamTex.value.copy(camWorld.applyMatrix4(this.worldToTex))
     const dirW = new THREE.Vector3(0, 0, -1).transformDirection(camera.matrixWorld)
+    u.uLight.value.set(-0.35, 0.45, 1).normalize().transformDirection(camera.matrixWorld)
     // a direction maps with the linear part only
     const lin = new THREE.Matrix3().setFromMatrix4(this.worldToTex)
     u.uDirTex.value.copy(dirW.applyMatrix3(lin))

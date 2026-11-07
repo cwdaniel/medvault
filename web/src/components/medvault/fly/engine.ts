@@ -312,10 +312,11 @@ export class Engine {
     this.scene.add(new THREE.AmbientLight(0xffffff, 0.6))
     this.head.layers.enableAll()
     this.scene.add(this.head, this.head.target)
+    // tags are drawn in the last pass with the measurements (topScene), over the scan: they mark
+    // spots inside the body, which the (solid) scan would otherwise hide, as in the 3D view
     this.overlays.name = "overlays"
-    this.scene.add(this.overlays)
     this.measures.name = "measurements"
-    this.topScene.add(new THREE.AmbientLight(0xffffff, 1.2), this.topHead, this.topHead.target, this.measures)
+    this.topScene.add(new THREE.AmbientLight(0xffffff, 1.2), this.topHead, this.topHead.target, this.overlays, this.measures)
     // a lost WebGL context: the scan's and labels' CPU copies were dropped after upload, so the
     // view can't be rebuilt in place; tell the owner (fly-view remounts and re-fetches)
     this.onLost = (e: Event) => { e.preventDefault(); for (const cb of this.lostCbs) cb() }
@@ -342,14 +343,25 @@ export class Engine {
       this.last = t
       for (const k of [...this.tickers]) if (!k(dt)) this.tickers.delete(k); else this.dirty = true
       if (this.dirty) {
+        // moving again after a sharp still frame: back to the adaptive scale
+        if (this.sharp) this.applyPixelRatio()
         const t0 = performance.now()
         this.renderNow()
+        this.lastDrawn = t
         // frame time: while frames are drawn back to back, the interval between them (the GPU
         // holds the animation frames back when it can't keep up), else this frame's CPU time
         const b2b = !!this.prevTick && this.prevDrawn
         this.sample(b2b ? t - this.prevTick : performance.now() - t0, b2b)
         this.prevDrawn = true
-      } else this.prevDrawn = false
+      } else {
+        this.prevDrawn = false
+        // the camera has stopped (nothing drawn for 250 ms) while the adaptive scale is below
+        // full: draw one frame at full resolution, so a still view is as sharp as the GPU allows
+        if (!this.sharp && this.renderScale < this.maxRenderScale && this.lastDrawn && t - this.lastDrawn > 250) {
+          this.applyPixelRatio(this.maxRenderScale)
+          this.renderNow()
+        }
+      }
       this.prevTick = t
     }
     this.raf = requestAnimationFrame(loop)
@@ -416,9 +428,13 @@ export class Engine {
     }
   }
 
-  private applyPixelRatio() {
+  /** the last frame was the full-resolution still frame (see the loop) */
+  private sharp = false
+  private lastDrawn = 0
+  private applyPixelRatio(scale = this.renderScale) {
+    this.sharp = scale > this.renderScale
     const dpr = (typeof window !== "undefined" ? window.devicePixelRatio : 1) || 1
-    this.renderer.setPixelRatio(dpr * this.renderScale)
+    this.renderer.setPixelRatio(dpr * scale)
     this.renderer.setSize(this.size.w, this.size.h, false)
     const buf = this.renderer.getDrawingBufferSize(new THREE.Vector2())
     this.target.setSize(buf.x, buf.y)
@@ -879,8 +895,9 @@ export class Engine {
       this.volume.prepareCamera(cam, px, buf, sceneTarget.depthTexture)
       r.render(this.volScene, cam)
     }
-    // 3. measurements over everything (slice views: only where they cross the slice)
-    if (this.measures.visible && this.measures.children.length) {
+    // 3. tags and measurements over everything (slice views: only where they cross the slice)
+    const tagsOn = this.overlays.visible && !!this.tags?.visible && this.tags.children.length > 0
+    if ((this.measures.visible && this.measures.children.length) || tagsOn) {
       this.topHead.position.copy(cam.position)
       this.topHead.target.position.copy(cam.position).add(fwd)
       this.topHead.target.updateMatrixWorld()

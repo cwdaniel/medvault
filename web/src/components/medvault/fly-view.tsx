@@ -117,6 +117,8 @@ type DraftPoint = PickHit & { view: THREE.Vector3; up: THREE.Vector3 }
 /** the plane of 3D Diameters: through the long axis and the view direction at the 3rd click */
 const planeOf = (d: DraftPoint[]) => (d.length >= 3 ? diametersPlane(d[0].point_ras, d[1].point_ras, d[2].view, d[2].up) : null)
 
+/** "Clear in front" slider's far end, mm (the starting camera is ~2 scan sizes away) */
+const CLEAR_MAX_MM = 600
 const PICK_WORD: Record<PickSource, string> = { mesh: "structure", plane: "slice", volume: "scan surface" }
 const HINT_LINES = CONTROLS_HINT.map((h) => `${h.keys} — ${h.what}`)
 const addV = (a: ArrayLike<number>, d: Vec3): Vec3 => [a[0] + d[0], a[1] + d[1], a[2] + d[2]]
@@ -334,7 +336,7 @@ function FlyInner({ seriesUid, init, resume, recovered, budget, lowRes, volKeep,
   const [onlyMode, setOnlyMode] = React.useState<OnlyMode>(init?.onlyMode ?? "hide")
   const [fade, setFade] = React.useState(init?.fade ?? 0.7)
   const [showScan, setShowScan] = React.useState(true)
-  const [opacity, setOpacity] = React.useState(0.5)
+  const [opacity, setOpacity] = React.useState(1)
   const [surface, setSurface] = React.useState(SURFACE_DEFAULT)
   /** "Clear in front": mm cut away in front of each 3D camera (0 = off) */
   const [clear, setClear] = React.useState(0)
@@ -1140,7 +1142,7 @@ function FlyInner({ seriesUid, init, resume, recovered, budget, lowRes, volKeep,
             onValueChange={(v) => setOpacity(Array.isArray(v) ? v[0] : (v as number))} />
         </label>
         <label className="flex shrink-0 items-center gap-1 text-[11px] text-muted-foreground"
-          title="Surface: uniform tissue is see-through and only its boundaries show, so you can fly inside. Solid: the scan as a dense volume (the old look).">
+          title="Surface: uniform tissue is see-through and only its boundaries show, so you can fly inside. Solid (the default): the scan as a dense, lit volume, like the 3D view.">
           Surface
           <Slider className="w-14 shrink-0 data-horizontal:w-14" min={0} max={1} step={0.05} value={[1 - surface]} disabled={!ready || !showScan} aria-label="Scan look: surface to solid"
             onValueChange={(v) => setSurface(1 - (Array.isArray(v) ? v[0] : (v as number)))} />
@@ -1150,8 +1152,9 @@ function FlyInner({ seriesUid, init, resume, recovered, budget, lowRes, volKeep,
         <label className="flex shrink-0 items-center gap-1 text-[11px] text-muted-foreground"
           title="Clear in front: cut away everything (structures and scan) nearer the camera than this, to see what is behind it. 0 = off. Structures you fly inside are see-through anyway.">
           Clear in front
-          <Slider className="w-16 shrink-0 data-horizontal:w-16" min={0} max={120} step={2} value={[clear]} disabled={!ready} aria-label="Clear in front of the camera, mm"
-            onValueChange={(v) => setClear(Array.isArray(v) ? v[0] : (v as number))} />
+          {/* squared: fine steps near the camera, and still the whole way in from the starting view */}
+          <Slider className="w-20 shrink-0 data-horizontal:w-20" min={0} max={1} step={0.005} value={[Math.sqrt(clear / CLEAR_MAX_MM)]} disabled={!ready} aria-label="Clear in front of the camera, mm"
+            onValueChange={(v) => { const f = Array.isArray(v) ? v[0] : (v as number); setClear(Math.round(CLEAR_MAX_MM * f * f)) }} />
           <span className="w-10 tabular-nums">{clear ? `${clear} mm` : "off"}</span>
         </label>
         {isCT && CT_WINDOWS.map((w) => (
