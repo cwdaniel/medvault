@@ -7,7 +7,7 @@ from pathlib import Path
 from fastapi import Body, FastAPI, HTTPException
 from fastapi.responses import FileResponse, JSONResponse, Response
 
-from . import analysis, config, db, imaging, jobs, ollama_client, volume3d, volume3d_api
+from . import analysis, config, db, imaging, jobs, ollama_client, synthseg, volume3d, volume3d_api
 from .compare import api as compare_api, store as compare_store
 
 log = logging.getLogger("medvault.app")
@@ -46,6 +46,7 @@ def status():
     return {
         "ollama": ollama_client.status(),
         "totalseg": analysis.totalseg_available(),
+        "synthseg": synthseg.available(fresh=False),
         "watcher": getattr(watcher, "status", "off"),
         "media": watcher.current_media() if watcher else [],
         "data_dir": str(config.DATA_DIR),
@@ -168,11 +169,17 @@ def series(uid: str):
         log.exception("3D availability check failed for %s", uid)
         s.update({"has_3d": False, "has_labels": False, "can_segment": False})
     s["segment_job"] = jobs.segment_pending(uid)  # queued/running MR structure mapping, or None
+    try:  # brain detail (SynthSeg): done, or could be started now (service up + brain MR)
+        s.update(synthseg.flags(s))
+    except Exception:
+        log.exception("brain detail availability check failed for %s", uid)
+        s.update({"has_brain_detail": False, "can_brain_detail": False})
+    s["brain_detail_job"] = jobs.brain_detail_pending(uid)
     fs = db.rows("SELECT * FROM findings WHERE series_uid=? ORDER BY kind, image_index, created_at", (uid,))
     for f in fs:
         if f["kind"] in ("vision", "question"):
             f["content"] = analysis.clean_repeats(f["content"])  # also tidies notes saved before the fix
-        if f["kind"] == "totalseg":
+        if f["kind"] in ("totalseg", "synthseg"):
             try:
                 f["content"] = json.loads(f["content"])
             except Exception:
@@ -266,6 +273,22 @@ def segment(uid: str):
     jid = jobs.enqueue_segment(s["study_uid"], uid)
     if jid is None:
         raise HTTPException(409, "Structure mapping is already queued or running for this series")
+    return {"job": jid}
+
+
+@app.post("/api/series/{uid}/brain-detail")
+def brain_detail(uid: str):
+    """Detailed brain map (lobes, ventricles, thalamus, hippocampus, ...) with FreeSurfer
+    SynthSeg, run by the local Docker service, on the AI worker like any analysis."""
+    s = _series_or_404(uid)
+    reason = synthseg.why_not(s)
+    if reason:
+        raise HTTPException(400, f"Can't map brain detail on this series: {reason}")
+    if not synthseg.available():
+        raise HTTPException(503, synthseg.START_MSG)
+    jid = jobs.enqueue_brain_detail(s["study_uid"], uid)
+    if jid is None:
+        raise HTTPException(409, "Brain detail is already queued or running for this series")
     return {"job": jid}
 
 

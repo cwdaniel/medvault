@@ -1,5 +1,6 @@
 """FastAPI router for the 3D viewer's data: /api/series/{uid}/volume.nii.gz, labels.nii.gz,
-labels.json. See volume3d for the geometry rules.
+labels.json, and the SynthSeg brain map (synthseg-labels.nii.gz / .json / -colors.json,
+synthseg-volumes.json). See volume3d and synthseg for the geometry rules.
 
 The .nii.gz files are sent as plain application/octet-stream with no Content-Encoding: the
 browser must hand the raw gzip bytes to NiiVue, which decompresses them itself. (A
@@ -11,7 +12,7 @@ import logging
 from fastapi import APIRouter
 from fastapi.responses import FileResponse, JSONResponse
 
-from . import analysis, volume3d
+from . import analysis, db, synthseg, volume3d
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api")
@@ -78,3 +79,58 @@ def labels_colors(uid: str):
     if not got:
         return _err("No structure labels for this series (only analysed CT scans and MRIs with mapped structures have them)")
     return JSONResponse(analysis.label_colors(got[1].keys()), headers=_HEADERS)
+
+
+# ---------------------------------------------------------------------------
+# SynthSeg brain detail (medvault/synthseg.py): its own label numbering, same headers
+# ---------------------------------------------------------------------------
+
+_NO_BRAIN = "No brain detail for this series (run Brain detail / Run AI on a brain MRI first)"
+
+
+def _brain(uid):
+    """(labels path, mapping) or (None, error response)."""
+    row = db.one("SELECT * FROM series WHERE series_uid=?", (uid,))
+    if not row or not volume3d.eligible(row) or not synthseg.has_labels(uid):
+        return None, _err(_NO_BRAIN)
+    if not synthseg.labels_current(uid):
+        return None, _err("The brain detail is out of date (the scan's 3D volume changed); "
+                          "run Brain detail again")
+    try:
+        import json
+        return (synthseg.labels_path(uid),
+                json.loads(synthseg.labels_json_path(uid).read_text())), None
+    except Exception as e:
+        log.exception("brain detail unreadable for %s", uid)
+        return None, _err(f"The brain detail could not be read: {e}")
+
+
+@router.get("/series/{uid}/synthseg-labels.nii.gz")
+def synthseg_labels(uid: str):
+    got, err = _brain(uid)
+    return err or _nifti(got[0])
+
+
+@router.get("/series/{uid}/synthseg-labels.json")
+def synthseg_labels_json(uid: str):
+    got, err = _brain(uid)
+    return err or JSONResponse(got[1], headers=_HEADERS)
+
+
+@router.get("/series/{uid}/synthseg-labels-colors.json")
+def synthseg_labels_colors(uid: str):
+    """{"<id>": [r, g, b]}: FreeSurfer LUT colours, one colour per lobe (see synthseg)."""
+    got, err = _brain(uid)
+    return err or JSONResponse(synthseg.colors(got[1].keys()), headers=_HEADERS)
+
+
+@router.get("/series/{uid}/synthseg-volumes.json")
+def synthseg_volumes(uid: str):
+    got, err = _brain(uid)
+    if err:
+        return err
+    import json
+    try:
+        return JSONResponse(json.loads(synthseg.volumes_path(uid).read_text()), headers=_HEADERS)
+    except (OSError, ValueError):
+        return _err(_NO_BRAIN)
