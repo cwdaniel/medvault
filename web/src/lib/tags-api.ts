@@ -120,7 +120,12 @@ export const locateTag = (id: number, series?: string) =>
 export const snapshotUrl = (t: Pick<Tag, "id" | "updated_at">, o: { mapped?: boolean; size?: number } = {}) =>
   `${tagUrl(t.id)}/snapshot.png?v=${Math.round(t.updated_at * 1000)}${o.mapped ? "&mapped=1" : ""}${o.size ? `&size=${o.size}` : ""}`
 export type MappedTarget = { series_uid: string; study_uid: string; date: string; set_id: number; quality_state: string }
-export const mappedTarget = (id: number) => api<{ mapped: MappedTarget | null }>(`${tagUrl(id)}/mapped`).then((r) => r.mapped)
+/** the other date the tag maps onto but whose scan doesn't reach the spot (only when nothing is mapped) */
+export type Uncovered = { series_uid: string; study_uid: string | null; date: string }
+export type MappedInfo = { mapped: MappedTarget | null; uncovered: Uncovered | null }
+/** "same spot on the other date": an image of a linked scan that contains the mapped spot, or the date that doesn't reach it */
+export const mappedInfo = (id: number) =>
+  api<Partial<MappedInfo>>(`${tagUrl(id)}/mapped`).then((r): MappedInfo => ({ mapped: r.mapped ?? null, uncovered: r.uncovered ?? null }))
 /** tags to draw in a series' 3D view (LPS mm): its own, and mapped ones from linked dates */
 export type Tag3D = { tag: Tag; point_lps: number[]; outline_lps: number[][] | null; mapped: boolean; from_date?: string }
 export const tags3d = (uid: string) => api<Tag3D[]>(`${seriesUrl(uid)}/tags3d`)

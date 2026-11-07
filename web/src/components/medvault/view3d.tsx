@@ -736,6 +736,22 @@ export function View3D({ series, initialLayout = "render" }: { series: SeriesDet
     tagMeshRef.current = syncPlaneMesh(nv, tagMeshRef.current, g, 1, "scan tags")
     nv.drawScene()
   }, [marks, showTags, draft3d, tagFocus, phase])
+  // "Show in 3D" / "Open in 3D": move the crosshair to the focused tag once, so the slice tiles
+  // pass through it (the inverse of the Tag tool's frac2mm(f, 0, true))
+  const centredOn = React.useRef<string | null>(null)
+  React.useEffect(() => {
+    const nv = nvRef.current
+    if (phase !== "ready" || !nv || !nv.volumes.length || tagFocus == null) return
+    const m = marks.find((x) => x.id === tagFocus && !x.mapped)
+    const key = `${uid}:${tagFocus}`
+    if (!m || centredOn.current === key) return
+    centredOn.current = key
+    const f = nv.mm2frac([m.point[0], m.point[1], m.point[2]], 0, true)
+    if (![0, 1, 2].every((i) => Number.isFinite(f[i]) && f[i] >= 0 && f[i] <= 1)) return
+    for (let i = 0; i < 3; i++) nv.scene.crosshairPos[i] = f[i]
+    nv.createOnLocationChange()
+    nv.drawScene()
+  }, [marks, tagFocus, phase, uid])
   // where on screen the draft was drawn (the overlay below), valid while the tiles stay put
   const tilesAt = `${layout}|${cross.join(",")}`
   React.useEffect(() => {

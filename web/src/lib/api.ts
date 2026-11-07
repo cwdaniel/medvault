@@ -103,10 +103,23 @@ export type ChatMessage = { role: "user" | "assistant"; content: string; created
 export type Conversation = { conv_id: number; first: string; updated: number }
 export type Highlight = { label: string; note: string; box: [number, number, number, number] }
 
+/** A request the server answered with an error status (a dropped connection throws a plain TypeError instead). */
+export class ApiError extends Error {
+  status: number
+  constructor(message: string, status: number) {
+    super(message)
+    this.name = "ApiError"
+    this.status = status
+  }
+}
+
+/** true only when the server said the thing is gone (404) — not for a network or server error */
+export const isNotFound = (e: unknown) => e instanceof ApiError && e.status === 404
+
 export async function api<T = unknown>(url: string, opts: RequestInit = {}): Promise<T> {
   const r = await fetch(url, { headers: { "Content-Type": "application/json" }, ...opts })
   const j = await r.json().catch(() => ({}))
-  if (!r.ok) throw new Error(j.detail || j.error || r.statusText)
+  if (!r.ok) throw new ApiError(j.detail || j.error || r.statusText || `HTTP ${r.status}`, r.status)
   return j as T
 }
 

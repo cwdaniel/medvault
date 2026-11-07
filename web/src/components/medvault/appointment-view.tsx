@@ -9,18 +9,18 @@
 
 import * as React from "react"
 import {
-  ArrowLeftIcon, ArrowRightIcon, BoxIcon, CalendarClockIcon, LoaderIcon, MapPinIcon, MessageCircleQuestionMarkIcon, XIcon,
+  ArrowLeftIcon, ArrowRightIcon, BoxIcon, CalendarClockIcon, CalendarOffIcon, LoaderIcon, MapPinIcon, MessageCircleQuestionMarkIcon, RotateCwIcon, XIcon,
 } from "lucide-react"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
-import { api, fmtDate, post, seriesUrl, type SeriesDetail } from "@/lib/api"
-import type { Report } from "@/lib/compare-api"
+import { api, fmtDate, isNotFound, post, seriesUrl, type SeriesDetail } from "@/lib/api"
+import { QUALITY, type QualityState, type Report } from "@/lib/compare-api"
 import {
-  MAX_TEXT, STATUSES, getTag, mappedTarget, snapshotUrl, tagColor, updateTag,
-  type MappedTarget, type Tag, type TagStatus,
+  MAX_TEXT, STATUSES, getTag, mappedInfo, snapshotUrl, tagColor, updateTag,
+  type MappedInfo, type Tag, type TagStatus,
 } from "@/lib/tags-api"
 import { cn } from "@/lib/utils"
 import { useMV } from "./store"
@@ -30,31 +30,40 @@ const POS_KEY = (id: number) => `mv-appt-${id}`
 const readPos = (id: number) => { try { return Number(sessionStorage.getItem(POS_KEY(id))) || 0 } catch { return 0 } }
 const writePos = (id: number, k: number) => { try { sessionStorage.setItem(POS_KEY(id), String(k)) } catch { /* private mode */ } }
 
-type Slide = { itemId: number; tagId: number; tag: Tag | null } // tag null = deleted
+/** tag null = deleted (the server said 404); err = it couldn't be loaded (connection, server error) */
+type Slide = { itemId: number; tagId: number; tag: Tag | null; err?: string }
+
+/** drop #appointment/<id> from the address where the walkthrough is left — not on unmount, which
+ * StrictMode simulates and which also runs when another walkthrough replaces this one */
+const clearHash = () => {
+  if (location.hash.startsWith("#appointment/")) history.replaceState(null, "", location.pathname + location.search)
+}
 
 const inField = () => {
   const a = document.activeElement as HTMLElement | null
   return !!a && (a.tagName === "INPUT" || a.tagName === "TEXTAREA" || a.tagName === "SELECT" || a.isContentEditable)
 }
 
-function TagSlide({ slide, onTag, onLeave }: {
+function TagSlide({ slide, onTag, onLeave, onRetry }: {
   slide: Slide
   onTag: (t: Tag) => void
   onLeave: () => void
+  onRetry: () => void
 }) {
   const { studies, openTag, setWant3d, bumpTags } = useMV()
   const t = slide.tag
-  const [other, setOther] = React.useState<{ id: number; m: MappedTarget | null } | null>(null)
+  const [other, setOther] = React.useState<{ id: number; m: MappedInfo | null } | null>(null)
   const [series, setSeries] = React.useState<{ uid: string; s: SeriesDetail | null } | null>(null)
   const [showOther, setShowOther] = React.useState(false)
-  const [answer, setAnswer] = React.useState(t?.answer ?? "")
+  // undefined = not edited: shows the saved answer, so a refetch (tagTick) never leaves a stale copy to save
+  const [answerEdit, setAnswerEdit] = React.useState<string | undefined>(undefined)
   const [saving, setSaving] = React.useState(false)
   const [imgOk, setImgOk] = React.useState<string | null>(null) // the src that has loaded
   const tagId = t?.id, uid = t?.series_uid
   React.useEffect(() => {
     if (tagId == null) return
     let alive = true
-    mappedTarget(tagId).then((m) => alive && setOther({ id: tagId, m })).catch(() => alive && setOther({ id: tagId, m: null }))
+    mappedInfo(tagId).then((m) => alive && setOther({ id: tagId, m })).catch(() => alive && setOther({ id: tagId, m: null }))
     return () => { alive = false }
   }, [tagId])
   React.useEffect(() => {
@@ -64,6 +73,14 @@ function TagSlide({ slide, onTag, onLeave }: {
     return () => { alive = false }
   }, [uid])
 
+  if (slide.err) {
+    return (
+      <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center text-lg text-muted-foreground">
+        <p>Couldn&apos;t load this tag — check the connection.</p>
+        <Button variant="outline" onClick={onRetry}><RotateCwIcon /> Retry</Button>
+      </div>
+    )
+  }
   if (!t) {
     return (
       <div className="flex flex-1 items-center justify-center p-8 text-center text-lg text-muted-foreground">
@@ -71,7 +88,11 @@ function TagSlide({ slide, onTag, onLeave }: {
       </div>
     )
   }
-  const mapped = other?.id === t.id ? other.m : null
+  const info = other?.id === t.id ? other.m : null
+  const mapped = info?.mapped ?? null
+  const uncovered = info?.uncovered ?? null
+  const quality = mapped ? QUALITY[mapped.quality_state as QualityState]?.text : undefined
+  const answer = answerEdit ?? t.answer ?? ""
   const sd = series?.uid === t.series_uid ? series.s : null
   const date = fmtDate(studies.find((s) => s.study_uid === t.study_uid)?.study_date)
   const alt = showOther && mapped
@@ -80,7 +101,7 @@ function TagSlide({ slide, onTag, onLeave }: {
 
   const save = async (f: Partial<Pick<Tag, "status" | "answer">>) => {
     setSaving(true)
-    try { const n = await updateTag(t.id, f); onTag(n); bumpTags() }
+    try { const n = await updateTag(t.id, f); onTag(n); if ("answer" in f) setAnswerEdit(undefined); bumpTags() }
     catch (e) { toast.error((e as Error).message) } finally { setSaving(false) }
   }
   const openViewer = async (in3d: boolean) => {
@@ -99,6 +120,11 @@ function TagSlide({ slide, onTag, onLeave }: {
             <ToggleGroupItem value="own" className="px-3">This scan{date ? ` · ${date}` : ""}</ToggleGroupItem>
             {mapped && <ToggleGroupItem value="other" className="px-3"><CalendarClockIcon /> Same spot on {fmtDate(mapped.date) || mapped.date}</ToggleGroupItem>}
           </ToggleGroup>
+          {!mapped && uncovered && (
+            <span className="flex items-center gap-1 text-sm text-muted-foreground" title={`The ${uncovered.date} scan does not reach this spot`}>
+              <CalendarOffIcon className="size-4" /> Not covered on {fmtDate(uncovered.date) || uncovered.date}
+            </span>
+          )}
         </div>
         <div className="relative min-h-0 flex-1 overflow-hidden rounded-lg bg-black">
           {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -112,7 +138,7 @@ function TagSlide({ slide, onTag, onLeave }: {
           )}
         </div>
         <p className="text-sm text-muted-foreground">
-          {alt ? <><b className="text-flag">Position approximate</b> — mapped from the {date || "tagged"} scan through the comparison&apos;s alignment.</>
+          {alt ? <><b className="text-flag">Position approximate</b> — mapped from the {date || "tagged"} scan through the comparison&apos;s alignment{quality ? ` (${quality.toLowerCase()})` : ""}.</>
             : <>{[date, sd?.description, sd?.modality].filter(Boolean).join(" · ")}{t.outline_lps || t.pixel_outline ? " · outline drawn in the tag's colour" : ""}</>}
         </p>
       </section>
@@ -140,9 +166,13 @@ function TagSlide({ slide, onTag, onLeave }: {
         <div className="grid gap-1.5">
           <Label htmlFor={`mv-appt-answer-${t.id}`}>Doctor&apos;s answer {saving && <LoaderIcon className="size-3.5 animate-spin text-muted-foreground" />}</Label>
           <Textarea id={`mv-appt-answer-${t.id}`} rows={5} maxLength={MAX_TEXT} value={answer} placeholder="What the doctor said (saved when you click elsewhere)"
-            className="text-base" onChange={(e) => setAnswer(e.target.value)}
+            className="text-base" onChange={(e) => setAnswerEdit(e.target.value)}
             onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); e.currentTarget.blur() } }}
-            onBlur={() => { if (answer.trim() !== (t.answer ?? "").trim()) save({ answer: answer.trim() }) }} />
+            onBlur={() => {
+              if (answerEdit === undefined) return
+              if (answerEdit.trim() !== (t.answer ?? "").trim()) save({ answer: answerEdit.trim() })
+              else setAnswerEdit(undefined)
+            }} />
         </div>
         <div className="mt-auto flex flex-wrap gap-2 pt-1">
           <Button variant="outline" onClick={() => openViewer(false)}><MapPinIcon /> Open in viewer</Button>
@@ -167,8 +197,20 @@ export function AppointmentView({ reportId }: { reportId: number }) {
       try {
         const r = await api<Report>(`/api/reports/${reportId}`)
         const items = (r.items || []).filter((i) => i.kind === "tag" && i.tag_id != null)
-        const tags = await Promise.all(items.map((i) => getTag(i.tag_id!).catch(() => null)))
-        if (alive) setGot({ id: reportId, report: r, slides: items.map((i, k) => ({ itemId: i.id, tagId: i.tag_id!, tag: tags[k] })) })
+        // only a 404 means deleted; a dropped connection / server error offers a Retry instead
+        const tags = await Promise.all(items.map((i) => getTag(i.tag_id!).then(
+          (tag): { tag: Tag | null; err?: string } => ({ tag }),
+          (e) => (isNotFound(e) ? { tag: null } : { tag: null, err: (e as Error).message || "error" }))))
+        if (alive) setGot((g) => {
+          const before = new Map(g?.id === reportId ? g.slides.map((s) => [s.tagId, s.tag] as const) : [])
+          return {
+            id: reportId, report: r,
+            slides: items.map((i, k) => {
+              const was = before.get(i.tag_id!)
+              return tags[k].err && was ? { itemId: i.id, tagId: i.tag_id!, tag: was } : { itemId: i.id, tagId: i.tag_id!, ...tags[k] } // a failed refresh keeps what is shown
+            }),
+          }
+        })
       } catch (e) { if (alive) setGot({ id: reportId, report: null, slides: [], err: (e as Error).message }) }
     })()
     return () => { alive = false }
@@ -179,7 +221,7 @@ export function AppointmentView({ reportId }: { reportId: number }) {
   const k = Math.min(pos, Math.max(n - 1, 0))
   React.useEffect(() => { if (n) writePos(reportId, k) }, [reportId, k, n])
   const go = React.useCallback((d: number) => setPos((p) => Math.max(0, Math.min(n - 1, Math.min(p, n - 1) + d))), [n])
-  const exit = React.useCallback(() => openReport(reportId), [openReport, reportId])
+  const exit = React.useCallback(() => { clearHash(); openReport(reportId) }, [openReport, reportId])
 
   // ← / → step, Esc leaves (all ignored while typing in a field). Not gated on defaultPrevented:
   // the status toggle group's own arrow-key focus handling must not swallow "next".
@@ -193,10 +235,6 @@ export function AppointmentView({ reportId }: { reportId: number }) {
     window.addEventListener("keydown", h)
     return () => window.removeEventListener("keydown", h)
   }, [go, exit])
-  // leaving the walkthrough: drop #appointment/<id> from the address
-  React.useEffect(() => () => {
-    if (location.hash.startsWith("#appointment/")) history.replaceState(null, "", location.pathname + location.search)
-  }, [])
 
   const addOpen = async () => {
     setBusy(true)
@@ -228,7 +266,8 @@ export function AppointmentView({ reportId }: { reportId: number }) {
           <Button className="justify-self-center" onClick={addOpen} disabled={busy}>{busy && <LoaderIcon className="animate-spin" />} Add all open questions</Button>
         </div>
       ) : (
-        <TagSlide key={cur.itemId} slide={cur} onTag={setTag} onLeave={() => setApptReturn(reportId)} />
+        <TagSlide key={cur.itemId} slide={cur} onTag={setTag} onRetry={() => setNonce((x) => x + 1)}
+          onLeave={() => { clearHash(); setApptReturn(reportId) }} />
       )}
 
       {n > 0 && (

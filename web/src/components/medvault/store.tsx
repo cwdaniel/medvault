@@ -167,17 +167,19 @@ export function MVProvider({ children }: { children: React.ReactNode }) {
     } catch { /* ignore */ }
   }, [])
 
-  const openChat = React.useCallback(() => { setView({ kind: "chat" }) }, [])
-  const openCompare = React.useCallback((setId?: number) => { setView({ kind: "compare", setId }) }, [])
-  const openReport = React.useCallback((reportId?: number) => { setView({ kind: "report", reportId }) }, [])
-  const openQuestions = React.useCallback(() => { setView({ kind: "questions" }) }, [])
+  // leaving for another part of the app ends "Back to the walkthrough" (browsing studies, series
+  // and tags keeps it: the user may look at a few series before going back)
+  const openChat = React.useCallback(() => { setApptReturn(null); setView({ kind: "chat" }) }, [])
+  const openCompare = React.useCallback((setId?: number) => { setApptReturn(null); setView({ kind: "compare", setId }) }, [])
+  const openReport = React.useCallback((reportId?: number) => { setApptReturn(null); setView({ kind: "report", reportId }) }, [])
+  const openQuestions = React.useCallback(() => { setApptReturn(null); setView({ kind: "questions" }) }, [])
   const openAppointment = React.useCallback((reportId: number) => {
     setApptReturn(null)
     setView({ kind: "appointment", reportId })
     // keep the address in step (replaceState: no hashchange), so a reload stays in the walkthrough
     history.replaceState(null, "", `${location.pathname}${location.search}#appointment/${reportId}`)
   }, [])
-  const closeStudy = React.useCallback(() => { setStudy(null); setSeries(null); setTagFocus(null); setTagDraft(null); setView({ kind: "empty" }) }, [])
+  const closeStudy = React.useCallback(() => { setApptReturn(null); setStudy(null); setSeries(null); setTagFocus(null); setTagDraft(null); setView({ kind: "empty" }) }, [])
 
   // each openTag call takes a number; an older call that finishes late stops at its next step
   const openTagSeq = React.useRef(0)

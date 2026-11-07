@@ -10,7 +10,7 @@
 import * as React from "react"
 import { useDefaultLayout } from "react-resizable-panels"
 import {
-  ArrowDownIcon, ArrowUpIcon, CalendarClockIcon, CircleAlertIcon, DownloadIcon, FilePlusIcon, ListPlusIcon, LoaderIcon,
+  ArrowDownIcon, ArrowUpIcon, CalendarClockIcon, CalendarOffIcon, CircleAlertIcon, DownloadIcon, FilePlusIcon, ListPlusIcon, LoaderIcon,
   MapPinIcon, MessageCircleQuestionMarkIcon, PresentationIcon, RotateCcwIcon, Trash2Icon,
 } from "lucide-react"
 import { toast } from "sonner"
@@ -21,14 +21,14 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
-import { api, fmtDate, post } from "@/lib/api"
+import { api, fmtDate, isNotFound, post } from "@/lib/api"
 import {
   DISCLAIMER, KIND_BADGE, QUALITY, diffUrl, imageUrl, needsPrepareAgain, reportPdfUrl, setUrl,
-  type CompareSet, type Member, type Report, type ReportItem,
+  type CompareSet, type Member, type QualityState, type Report, type ReportItem,
 } from "@/lib/compare-api"
 import {
-  MAX_TEXT, MAX_TITLE, STATUSES, getTag, mappedTarget, snapshotUrl, tagColor, updateTag,
-  type MappedTarget, type Tag, type TagStatus,
+  MAX_TEXT, MAX_TITLE, STATUSES, getTag, mappedInfo, snapshotUrl, tagColor, updateTag,
+  type MappedInfo, type Tag, type TagStatus,
 } from "@/lib/tags-api"
 import { cn } from "@/lib/utils"
 import { RichText } from "./rich-text"
@@ -216,18 +216,28 @@ function TagItemCard({ item, index, count, onMove, onRemove }: {
 }) {
   const { studies, tagTick, bumpTags, openTag } = useMV()
   const id = item.tag_id ?? -1
-  const [got, setGot] = React.useState<{ id: number; tag: Tag | null } | null>(null)
-  const [other, setOther] = React.useState<{ id: number; m: MappedTarget | null } | null>(null)
+  // tag null = deleted (404); err = couldn't load it (connection, server error) — offer a Retry
+  const [got, setGot] = React.useState<{ id: number; tag: Tag | null; err?: string } | null>(null)
+  const [other, setOther] = React.useState<{ id: number; m: MappedInfo | null } | null>(null)
+  const [retry, setRetry] = React.useState(0)
   // unsaved edits per field (a refetch after someone else's edit doesn't wipe what is being typed)
   const [edit, setEdit] = React.useState<Partial<Record<TagText, string>>>({})
   React.useEffect(() => {
     let alive = true
-    getTag(id).then((t) => alive && setGot({ id, tag: t })).catch(() => alive && setGot({ id, tag: null }))
-    mappedTarget(id).then((m) => alive && setOther({ id, m })).catch(() => alive && setOther({ id, m: null }))
+    getTag(id).then((t) => alive && setGot({ id, tag: t }))
+      .catch((e) => alive && setGot((g) => {
+        if (isNotFound(e)) return { id, tag: null }
+        return g?.id === id && g.tag ? g : { id, tag: null, err: (e as Error).message || "error" } // a failed refresh keeps what is shown
+      }))
+    mappedInfo(id).then((m) => alive && setOther({ id, m })).catch(() => alive && setOther({ id, m: null }))
     return () => { alive = false }
-  }, [id, tagTick])
+  }, [id, tagTick, retry])
+  const failed = got?.id === id && !!got.err
   const tag = got?.id === id ? got.tag : undefined // undefined = loading, null = deleted
-  const mapped = other?.id === id ? other.m : null
+  const info = other?.id === id ? other.m : null
+  const mapped = info?.mapped ?? null
+  const uncovered = info?.uncovered ?? null
+  const quality = mapped ? QUALITY[mapped.quality_state as QualityState]?.text : undefined
 
   const head = (title: React.ReactNode) => (
     <div className="flex items-start gap-2">
@@ -237,6 +247,17 @@ function TagItemCard({ item, index, count, onMove, onRemove }: {
       <Button size="icon-xs" variant="ghost" title="Remove from report (the tag itself is kept)" onClick={onRemove}><Trash2Icon /></Button>
     </div>
   )
+  if (failed) {
+    return (
+      <article className="grid gap-2 rounded-lg border border-dashed bg-card p-3">
+        {head(<h3 className="text-sm font-semibold text-muted-foreground">Tag</h3>)}
+        <p className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
+          Couldn&apos;t load this tag — check the connection.
+          <Button size="xs" variant="outline" onClick={() => setRetry((x) => x + 1)}><RotateCcwIcon /> Retry</Button>
+        </p>
+      </article>
+    )
+  }
   if (tag === undefined) {
     return <article className="grid gap-3 rounded-lg border bg-card p-3">{head(<span className="flex items-center gap-2 text-sm text-muted-foreground"><LoaderIcon className="size-4 animate-spin" /> Loading tag…</span>)}</article>
   }
@@ -306,8 +327,15 @@ function TagItemCard({ item, index, count, onMove, onRemove }: {
             <figcaption className="mt-1 text-[11px] leading-snug">
               <div className="flex items-center gap-1 font-medium tabular-nums"><CalendarClockIcon className="size-3" /> Same spot on {mapped.date}</div>
               <div className="text-flag">position approximate</div>
+              {quality && <div className="text-muted-foreground">{quality}</div>}
             </figcaption>
           </figure>
+        )}
+        {!mapped && uncovered && (
+          <div className="flex w-40 shrink-0 flex-col items-center justify-center gap-1 rounded-md border border-dashed p-2 text-center text-[11px] text-muted-foreground"
+            title={`The ${uncovered.date} scan does not reach this spot`}>
+            <CalendarOffIcon className="size-4" /> Not covered on {uncovered.date}
+          </div>
         )}
         <div className="grid min-w-56 flex-1 content-start gap-2.5">
           <div className="grid gap-1">
