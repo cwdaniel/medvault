@@ -13,7 +13,7 @@ import { useMV } from "./store"
 import { StatusFilterBar, TagRow, useTagMover, type StatusFilter } from "./tags-panel"
 
 export function QuestionsView() {
-  const { studies, tagTick, openTag, bumpTags } = useMV()
+  const { studies, tagTick, openTag, bumpTags, openAppointment } = useMV()
   const [filter, setFilter] = React.useState<StatusFilter>("all")
   const [list, setList] = React.useState<Tag[] | null>(null)
   React.useEffect(() => {
@@ -46,6 +46,14 @@ export function QuestionsView() {
             send={async (id) => {
               const r = await post<{ added: number }>(`/api/reports/${id}/tags`, {})
               return r.added ? `Added ${r.added} open question${r.added === 1 ? "" : "s"}` : "Those questions are already in that report"
+            }} />
+          <AddToReportButton compact label="Walk through with my doctor…" disabled={!list?.length}
+            heading="Walk through with my doctor"
+            description="Pick the report for this appointment (or name a new one). Your open questions are added to it, then the walkthrough opens full screen, one tag at a time."
+            send={async (id) => {
+              const r = await post<{ added: number }>(`/api/reports/${id}/tags`, {})
+              openAppointment(id)
+              return r.added ? `Added ${r.added} open question${r.added === 1 ? "" : "s"} — walking through` : "Walking through this report"
             }} />
         </div>
         <StatusFilterBar value={filter} onChange={setFilter} />

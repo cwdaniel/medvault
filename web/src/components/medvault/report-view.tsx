@@ -1,14 +1,17 @@
 "use client"
 
-// Reports: the slices the patient collects for a doctor's appointment, exported as a PDF.
+// Reports: the slices and scan tags the patient collects for a doctor's appointment, exported as
+// a PDF, and walked through full screen (appointment-view.tsx).
 //   left:  the list of reports (new / delete, item counts)
-//   right: the selected report: title, "about this appointment", the item cards, Download PDF
+//   right: the selected report: title, "about this appointment", the item cards (comparison slices
+//          and tags, in one order), Download PDF, Add all open questions, Walk through
 // Panel sizes are remembered in this browser (useDefaultLayout).
 
 import * as React from "react"
 import { useDefaultLayout } from "react-resizable-panels"
 import {
-  ArrowDownIcon, ArrowUpIcon, CircleAlertIcon, DownloadIcon, FilePlusIcon, LoaderIcon, RotateCcwIcon, Trash2Icon,
+  ArrowDownIcon, ArrowUpIcon, CalendarClockIcon, CircleAlertIcon, DownloadIcon, FilePlusIcon, ListPlusIcon, LoaderIcon,
+  MapPinIcon, MessageCircleQuestionMarkIcon, PresentationIcon, RotateCcwIcon, Trash2Icon,
 } from "lucide-react"
 import { toast } from "sonner"
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable"
@@ -17,11 +20,16 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { api, fmtDate, post } from "@/lib/api"
 import {
   DISCLAIMER, KIND_BADGE, QUALITY, diffUrl, imageUrl, needsPrepareAgain, reportPdfUrl, setUrl,
   type CompareSet, type Member, type Report, type ReportItem,
 } from "@/lib/compare-api"
+import {
+  MAX_TEXT, MAX_TITLE, STATUSES, getTag, mappedTarget, snapshotUrl, tagColor, updateTag,
+  type MappedTarget, type Tag, type TagStatus,
+} from "@/lib/tags-api"
 import { cn } from "@/lib/utils"
 import { RichText } from "./rich-text"
 import { useMV } from "./store"
@@ -196,10 +204,137 @@ function ItemCard({ item, index, count, onMove, onRemove, onSave }: {
   )
 }
 
+// ---- one tag item ---------------------------------------------------------------------------------
+
+type TagText = "title" | "note" | "question" | "answer"
+
+/** A tag in the report: live-linked (what is edited here is the tag itself, PUT /api/tags/{id}),
+ * like the PDF block — snapshot (+ the same spot on the other date), title, status, note,
+ * question, the doctor's answer. A deleted tag says so. */
+function TagItemCard({ item, index, count, onMove, onRemove }: {
+  item: ReportItem; index: number; count: number; onMove: (d: -1 | 1) => void; onRemove: () => void
+}) {
+  const { studies, tagTick, bumpTags, openTag } = useMV()
+  const id = item.tag_id ?? -1
+  const [got, setGot] = React.useState<{ id: number; tag: Tag | null } | null>(null)
+  const [other, setOther] = React.useState<{ id: number; m: MappedTarget | null } | null>(null)
+  // unsaved edits per field (a refetch after someone else's edit doesn't wipe what is being typed)
+  const [edit, setEdit] = React.useState<Partial<Record<TagText, string>>>({})
+  React.useEffect(() => {
+    let alive = true
+    getTag(id).then((t) => alive && setGot({ id, tag: t })).catch(() => alive && setGot({ id, tag: null }))
+    mappedTarget(id).then((m) => alive && setOther({ id, m })).catch(() => alive && setOther({ id, m: null }))
+    return () => { alive = false }
+  }, [id, tagTick])
+  const tag = got?.id === id ? got.tag : undefined // undefined = loading, null = deleted
+  const mapped = other?.id === id ? other.m : null
+
+  const head = (title: React.ReactNode) => (
+    <div className="flex items-start gap-2">
+      <div className="grid flex-1 gap-1">{title}</div>
+      <Button size="icon-xs" variant="ghost" title="Move up" disabled={index === 0} onClick={() => onMove(-1)}><ArrowUpIcon /></Button>
+      <Button size="icon-xs" variant="ghost" title="Move down" disabled={index === count - 1} onClick={() => onMove(1)}><ArrowDownIcon /></Button>
+      <Button size="icon-xs" variant="ghost" title="Remove from report (the tag itself is kept)" onClick={onRemove}><Trash2Icon /></Button>
+    </div>
+  )
+  if (tag === undefined) {
+    return <article className="grid gap-3 rounded-lg border bg-card p-3">{head(<span className="flex items-center gap-2 text-sm text-muted-foreground"><LoaderIcon className="size-4 animate-spin" /> Loading tag…</span>)}</article>
+  }
+  if (tag === null) {
+    return (
+      <article className="grid gap-2 rounded-lg border border-dashed bg-card p-3">
+        {head(<h3 className="text-sm font-semibold text-muted-foreground">Deleted tag</h3>)}
+        <p className="text-sm text-muted-foreground">This tag was deleted.</p>
+      </article>
+    )
+  }
+
+  const val = (k: TagText) => edit[k] ?? tag[k] ?? ""
+  const put = async (f: Partial<Pick<Tag, TagText | "status">>) => {
+    try {
+      const t = await updateTag(tag.id, f)
+      setGot({ id, tag: t })
+      setEdit((e) => { const n = { ...e }; for (const k of Object.keys(f)) delete n[k as TagText]; return n })
+      bumpTags()
+      toast.success("Saved", { duration: 1200 })
+    } catch (e) { toast.error((e as Error).message) }
+  }
+  const blur = (k: TagText) => {
+    const v = edit[k]
+    if (v === undefined) return
+    if (k === "title" && !v.trim()) { setEdit((e) => { const n = { ...e }; delete n.title; return n }); return } // a tag needs a title
+    if (v.trim() !== (tag[k] ?? "").trim()) put({ [k]: v.trim() })
+    else setEdit((e) => { const n = { ...e }; delete n[k]; return n })
+  }
+  const field = (k: TagText, label: React.ReactNode, ph: string, rows = 2) => (
+    <div className="grid gap-1">
+      <Label htmlFor={`mv-ti-${k}-${item.id}`} className="text-xs text-muted-foreground">{label}</Label>
+      <Textarea id={`mv-ti-${k}-${item.id}`} rows={rows} maxLength={MAX_TEXT} value={val(k)} placeholder={ph}
+        onChange={(e) => setEdit((x) => ({ ...x, [k]: e.target.value }))} onBlur={() => blur(k)} />
+    </div>
+  )
+  const date = fmtDate(studies.find((s) => s.study_uid === tag.study_uid)?.study_date)
+
+  return (
+    <article className="grid gap-3 rounded-lg border bg-card p-3">
+      {head(
+        <div className="flex items-center gap-2">
+          <span className="size-3 shrink-0 rounded-full" style={{ background: tagColor(tag) }} />
+          <Input aria-label="Tag title" maxLength={MAX_TITLE} value={val("title")} className="h-8 border-transparent bg-transparent px-1 text-sm font-semibold shadow-none hover:border-input focus-visible:border-input dark:bg-transparent"
+            onChange={(e) => setEdit((x) => ({ ...x, title: e.target.value }))} onBlur={() => blur("title")}
+            onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur() }} />
+          <Badge variant="outline" className="shrink-0 text-[10px]">Tag</Badge>
+        </div>,
+      )}
+      <div className="flex flex-wrap gap-3">
+        <figure className="w-40 shrink-0">
+          <div className="relative aspect-square overflow-hidden rounded-md bg-black">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img src={snapshotUrl(tag, { size: 320 })} alt={`${tag.title} on the ${date || ""} scan`} loading="lazy" className="absolute inset-0 size-full object-contain" />
+          </div>
+          <figcaption className="mt-1 text-[11px] leading-snug">
+            <div className="font-medium tabular-nums">{date || "Scan"}</div>
+            <div className="text-muted-foreground">{tag.outline_lps || tag.pixel_outline ? "outline" : "point"}</div>
+          </figcaption>
+        </figure>
+        {mapped && (
+          <figure className="w-40 shrink-0">
+            <div className="relative aspect-square overflow-hidden rounded-md bg-black">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src={snapshotUrl(tag, { mapped: true, size: 320 })} alt={`Same spot on ${mapped.date}`} loading="lazy" className="absolute inset-0 size-full object-contain" />
+            </div>
+            <figcaption className="mt-1 text-[11px] leading-snug">
+              <div className="flex items-center gap-1 font-medium tabular-nums"><CalendarClockIcon className="size-3" /> Same spot on {mapped.date}</div>
+              <div className="text-flag">position approximate</div>
+            </figcaption>
+          </figure>
+        )}
+        <div className="grid min-w-56 flex-1 content-start gap-2.5">
+          <div className="grid gap-1">
+            <Label id={`mv-ti-status-${item.id}`} className="text-xs text-muted-foreground">Status</Label>
+            <ToggleGroup aria-labelledby={`mv-ti-status-${item.id}`} size="sm" variant="outline" spacing={0} value={[tag.status]}
+              onValueChange={(v) => v[0] && v[0] !== tag.status && put({ status: v[0] as TagStatus })}>
+              {STATUSES.map((st) => <ToggleGroupItem key={st.v} value={st.v} className="px-2.5 text-xs">{st.label}</ToggleGroupItem>)}
+            </ToggleGroup>
+          </div>
+          {field("question", <span className="flex items-center gap-1"><MessageCircleQuestionMarkIcon className="size-3.5 text-info" /> Question for my doctor</span>, "e.g. Is this new since 2024?")}
+          <Button size="xs" variant="ghost" className="justify-self-start px-1 text-info" onClick={() => openTag(tag)}><MapPinIcon /> Open on the scan</Button>
+        </div>
+      </div>
+      <div className="grid gap-2.5 md:grid-cols-2">
+        {field("note", "Note", "What you noticed")}
+        {field("answer", "Doctor's answer", "What the doctor said")}
+      </div>
+    </article>
+  )
+}
+
 // ---- the selected report --------------------------------------------------------------------------
 
 function ReportEditor({ report, reload }: { report: Report; reload: () => void }) {
+  const { openAppointment } = useMV()
   const [title, setTitle] = React.useState(report.title)
+  const [adding, setAdding] = React.useState(false)
   const [appt, setAppt] = React.useState(report.appointment || "")
   const items = React.useMemo(() => report.items || [], [report.items])
 
@@ -220,11 +355,22 @@ function ReportEditor({ report, reload }: { report: Report; reload: () => void }
     try { await post(`/api/reports/${report.id}/order`, { item_ids: ids }); reload() }
     catch (e) { toast.error((e as Error).message) }
   }
-  const remove = async (id: number) => {
-    if (!confirm("Remove this slice from the report? The comparison itself is not affected.")) return
+  const remove = async (id: number, kind?: string) => {
+    if (!confirm(kind === "tag" ? "Remove this tag from the report? The tag itself is kept."
+      : "Remove this slice from the report? The comparison itself is not affected.")) return
     try { await api(`/api/reports/${report.id}/items/${id}`, { method: "DELETE" }); reload() }
     catch (e) { toast.error((e as Error).message) }
   }
+
+  const addOpen = async () => {
+    setAdding(true)
+    try {
+      const r = await post<{ added: number }>(`/api/reports/${report.id}/tags`, {})
+      toast.success(r.added ? `Added ${r.added} open question${r.added === 1 ? "" : "s"}` : "No open questions to add — they are all in this report already")
+      if (r.added) reload()
+    } catch (e) { toast.error((e as Error).message) } finally { setAdding(false) }
+  }
+  const nTags = items.filter((x) => x.kind === "tag").length
 
   return (
     <div className="h-full overflow-auto">
@@ -241,10 +387,20 @@ function ReportEditor({ report, reload }: { report: Report; reload: () => void }
           {items.length ? (
             <Button nativeButton={false} render={<a href={reportPdfUrl(report.id)} download />}><DownloadIcon /> Download PDF</Button>
           ) : (
-            <Button disabled title="Add at least one slice first"><DownloadIcon /> Download PDF</Button>
+            <Button disabled title="Add at least one slice or tag first"><DownloadIcon /> Download PDF</Button>
           )}
         </div>
-        {!items.length && <p className="-mt-2 text-xs text-muted-foreground">Add at least one slice to download the PDF.</p>}
+        <div className="-mt-1 flex flex-wrap items-center gap-2">
+          <Button size="sm" variant="secondary" disabled={!nTags} onClick={() => openAppointment(report.id)}
+            title={nTags ? "Go through this report's tags full screen, one at a time, with your doctor" : "Add tags to this report first"}>
+            <PresentationIcon /> Walk through with my doctor{nTags ? ` (${nTags} tag${nTags === 1 ? "" : "s"})` : ""}
+          </Button>
+          <Button size="sm" variant="outline" disabled={adding} onClick={addOpen}
+            title="Add every tag that is still open and has a question (tags already here are skipped)">
+            {adding ? <LoaderIcon className="animate-spin" /> : <ListPlusIcon />} Add all open questions
+          </Button>
+        </div>
+        {!items.length && <p className="-mt-2 text-xs text-muted-foreground">Add at least one slice or tag to download the PDF.</p>}
 
         <div className="grid gap-1">
           <Label htmlFor="mv-report-appt" className="text-xs text-muted-foreground">About this appointment / my questions</Label>
@@ -255,11 +411,14 @@ function ReportEditor({ report, reload }: { report: Report; reload: () => void }
 
         {!items.length ? (
           <div className="rounded-lg border border-dashed p-6 text-center text-sm leading-relaxed text-muted-foreground">
-            No slices in this report yet. Open <b>Compare over time</b>, find the slice you want to show, and press <b>Add to report</b>.
+            Nothing in this report yet. Press <b>Add all open questions</b> to bring in the spots you tagged, or open <b>Compare over time</b>, find the slice you want to show, and press <b>Add to report</b>.
           </div>
         ) : (
           <div className="grid gap-3">
-            {items.map((it, k) => (
+            {items.map((it, k) => it.kind === "tag" ? (
+              <TagItemCard key={it.id} item={it} index={k} count={items.length}
+                onMove={(d) => move(k, d)} onRemove={() => remove(it.id, "tag")} />
+            ) : (
               <ItemCard key={it.id} item={it} index={k} count={items.length}
                 onMove={(d) => move(k, d)} onRemove={() => remove(it.id)} onSave={(n) => saveItem(it.id, n)} />
             ))}
@@ -352,7 +511,7 @@ export function ReportView() {
                   current === r.id && "border-info hover:border-info")}>
                 <div className="pr-6 font-medium">{r.title}</div>
                 <div className="text-xs text-muted-foreground">
-                  {r.n_items ?? 0} {r.n_items === 1 ? "slice" : "slices"}
+                  {r.n_items ?? 0} {r.n_items === 1 ? "item" : "items"}
                   {r.appointment ? ` · ${r.appointment.slice(0, 40)}` : ""}
                 </div>
                 <Button size="icon-xs" variant="ghost" title="Delete this report"
@@ -368,7 +527,7 @@ export function ReportView() {
         {current != null ? <Selected key={current} id={current} onChanged={() => setTick((t) => t + 1)} /> : (
           <div className="m-auto max-w-md p-6 text-center leading-relaxed text-muted-foreground">
             <h2 className="mb-2 text-xl font-semibold text-foreground">Reports</h2>
-            <p>{reports === null ? "Loading…" : "A report collects the slices you want to show your doctor, with your notes, as a PDF. Open Compare over time and press Add to report to start one."}</p>
+            <p>{reports === null ? "Loading…" : "A report collects the slices and tagged spots you want to show your doctor, with your notes and questions, as a PDF — and is what you walk through at the appointment. Press New, or Add to report on a tag or in Compare over time."}</p>
             <p className="mt-4 text-xs">{DISCLAIMER}</p>
           </div>
         )}

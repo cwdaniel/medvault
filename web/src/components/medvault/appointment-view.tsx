@@ -1,0 +1,249 @@
+"use client"
+
+// Appointment mode: a full-screen walkthrough of a report's tags, one per screen in the report's
+// order (the report is the appointment — spec decision 8). Big snapshot of the tag on its image
+// (or the same spot on the other date, captioned approximate), title, note, the question, status
+// buttons, the doctor's answer (saved when the box loses focus), Back / Next and ← / →.
+// "Open in viewer" / "Open in 3D" step out to the study; the site header then offers a way back.
+// Laid out for a 1280×800 laptop shown to the doctor.
+
+import * as React from "react"
+import {
+  ArrowLeftIcon, ArrowRightIcon, BoxIcon, CalendarClockIcon, LoaderIcon, MapPinIcon, MessageCircleQuestionMarkIcon, XIcon,
+} from "lucide-react"
+import { toast } from "sonner"
+import { Button } from "@/components/ui/button"
+import { Label } from "@/components/ui/label"
+import { Textarea } from "@/components/ui/textarea"
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
+import { api, fmtDate, post, seriesUrl, type SeriesDetail } from "@/lib/api"
+import type { Report } from "@/lib/compare-api"
+import {
+  MAX_TEXT, STATUSES, getTag, mappedTarget, snapshotUrl, tagColor, updateTag,
+  type MappedTarget, type Tag, type TagStatus,
+} from "@/lib/tags-api"
+import { cn } from "@/lib/utils"
+import { useMV } from "./store"
+
+/** where the walkthrough was, per report, so stepping out to the viewer and back resumes there */
+const POS_KEY = (id: number) => `mv-appt-${id}`
+const readPos = (id: number) => { try { return Number(sessionStorage.getItem(POS_KEY(id))) || 0 } catch { return 0 } }
+const writePos = (id: number, k: number) => { try { sessionStorage.setItem(POS_KEY(id), String(k)) } catch { /* private mode */ } }
+
+type Slide = { itemId: number; tagId: number; tag: Tag | null } // tag null = deleted
+
+const inField = () => {
+  const a = document.activeElement as HTMLElement | null
+  return !!a && (a.tagName === "INPUT" || a.tagName === "TEXTAREA" || a.tagName === "SELECT" || a.isContentEditable)
+}
+
+function TagSlide({ slide, onTag, onLeave }: {
+  slide: Slide
+  onTag: (t: Tag) => void
+  onLeave: () => void
+}) {
+  const { studies, openTag, setWant3d, bumpTags } = useMV()
+  const t = slide.tag
+  const [other, setOther] = React.useState<{ id: number; m: MappedTarget | null } | null>(null)
+  const [series, setSeries] = React.useState<{ uid: string; s: SeriesDetail | null } | null>(null)
+  const [showOther, setShowOther] = React.useState(false)
+  const [answer, setAnswer] = React.useState(t?.answer ?? "")
+  const [saving, setSaving] = React.useState(false)
+  const [imgOk, setImgOk] = React.useState<string | null>(null) // the src that has loaded
+  const tagId = t?.id, uid = t?.series_uid
+  React.useEffect(() => {
+    if (tagId == null) return
+    let alive = true
+    mappedTarget(tagId).then((m) => alive && setOther({ id: tagId, m })).catch(() => alive && setOther({ id: tagId, m: null }))
+    return () => { alive = false }
+  }, [tagId])
+  React.useEffect(() => {
+    if (!uid) return
+    let alive = true
+    api<SeriesDetail>(seriesUrl(uid)).then((s) => alive && setSeries({ uid, s })).catch(() => alive && setSeries({ uid, s: null }))
+    return () => { alive = false }
+  }, [uid])
+
+  if (!t) {
+    return (
+      <div className="flex flex-1 items-center justify-center p-8 text-center text-lg text-muted-foreground">
+        This tag was deleted.
+      </div>
+    )
+  }
+  const mapped = other?.id === t.id ? other.m : null
+  const sd = series?.uid === t.series_uid ? series.s : null
+  const date = fmtDate(studies.find((s) => s.study_uid === t.study_uid)?.study_date)
+  const alt = showOther && mapped
+  const src = snapshotUrl(t, { mapped: !!alt, size: 1024 })
+  const color = tagColor(t)
+
+  const save = async (f: Partial<Pick<Tag, "status" | "answer">>) => {
+    setSaving(true)
+    try { const n = await updateTag(t.id, f); onTag(n); bumpTags() }
+    catch (e) { toast.error((e as Error).message) } finally { setSaving(false) }
+  }
+  const openViewer = async (in3d: boolean) => {
+    onLeave()
+    await openTag(t)
+    if (in3d) setWant3d(t.series_uid)
+  }
+
+  return (
+    <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 p-4 md:grid-cols-[minmax(0,1fr)_minmax(340px,400px)]">
+      {/* the image */}
+      <section className="flex min-h-0 flex-col gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <ToggleGroup size="sm" variant="outline" spacing={0} value={[alt ? "other" : "own"]}
+            onValueChange={(v) => v[0] && setShowOther(v[0] === "other")} aria-label="Which date">
+            <ToggleGroupItem value="own" className="px-3">This scan{date ? ` · ${date}` : ""}</ToggleGroupItem>
+            {mapped && <ToggleGroupItem value="other" className="px-3"><CalendarClockIcon /> Same spot on {fmtDate(mapped.date) || mapped.date}</ToggleGroupItem>}
+          </ToggleGroup>
+        </div>
+        <div className="relative min-h-0 flex-1 overflow-hidden rounded-lg bg-black">
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img key={src} src={src} alt={`${t.title}${alt ? `, same spot on ${mapped.date}` : ""}`}
+            className="absolute inset-0 size-full object-contain" onLoad={() => setImgOk(src)} onError={() => setImgOk(`error:${src}`)} />
+          {imgOk !== src && imgOk !== `error:${src}` && (
+            <div className="absolute inset-0 flex items-center justify-center gap-2 text-sm text-white/70"><LoaderIcon className="size-4 animate-spin" /> Loading image…</div>
+          )}
+          {imgOk === `error:${src}` && (
+            <div className="absolute inset-0 flex items-center justify-center p-6 text-center text-sm text-white/70">The image for this tag is no longer available.</div>
+          )}
+        </div>
+        <p className="text-sm text-muted-foreground">
+          {alt ? <><b className="text-flag">Position approximate</b> — mapped from the {date || "tagged"} scan through the comparison&apos;s alignment.</>
+            : <>{[date, sd?.description, sd?.modality].filter(Boolean).join(" · ")}{t.outline_lps || t.pixel_outline ? " · outline drawn in the tag's colour" : ""}</>}
+        </p>
+      </section>
+
+      {/* the words */}
+      <section className="flex min-h-0 flex-col gap-4 overflow-auto pr-1">
+        <div className="flex items-start gap-2.5">
+          <span className="mt-2 size-3.5 shrink-0 rounded-full" style={{ background: color }} />
+          <h2 className="text-2xl leading-tight font-semibold break-words">{t.title}</h2>
+        </div>
+        {t.note && <p className="text-base leading-relaxed whitespace-pre-wrap">{t.note}</p>}
+        {t.question?.trim() ? (
+          <div className="rounded-lg border border-info/50 bg-info/10 p-3">
+            <div className="mb-1 flex items-center gap-1.5 text-xs font-medium tracking-wide text-info uppercase"><MessageCircleQuestionMarkIcon className="size-4" /> My question</div>
+            <p className="text-lg leading-snug whitespace-pre-wrap">{t.question}</p>
+          </div>
+        ) : <p className="text-sm text-muted-foreground">No question written for this tag.</p>}
+        <div className="grid gap-1.5">
+          <Label id={`mv-appt-status-${t.id}`}>Status</Label>
+          <ToggleGroup aria-labelledby={`mv-appt-status-${t.id}`} variant="outline" spacing={0} value={[t.status]}
+            onValueChange={(v) => v[0] && v[0] !== t.status && save({ status: v[0] as TagStatus })}>
+            {STATUSES.map((s) => <ToggleGroupItem key={s.v} value={s.v} className="px-4 aria-pressed:bg-info/20 aria-pressed:text-info">{s.label}</ToggleGroupItem>)}
+          </ToggleGroup>
+        </div>
+        <div className="grid gap-1.5">
+          <Label htmlFor={`mv-appt-answer-${t.id}`}>Doctor&apos;s answer {saving && <LoaderIcon className="size-3.5 animate-spin text-muted-foreground" />}</Label>
+          <Textarea id={`mv-appt-answer-${t.id}`} rows={5} maxLength={MAX_TEXT} value={answer} placeholder="What the doctor said (saved when you click elsewhere)"
+            className="text-base" onChange={(e) => setAnswer(e.target.value)}
+            onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); e.currentTarget.blur() } }}
+            onBlur={() => { if (answer.trim() !== (t.answer ?? "").trim()) save({ answer: answer.trim() }) }} />
+        </div>
+        <div className="mt-auto flex flex-wrap gap-2 pt-1">
+          <Button variant="outline" onClick={() => openViewer(false)}><MapPinIcon /> Open in viewer</Button>
+          {t.point_lps && sd?.has_3d && <Button variant="outline" onClick={() => openViewer(true)}><BoxIcon /> Open in 3D</Button>}
+        </div>
+      </section>
+    </div>
+  )
+}
+
+export function AppointmentView({ reportId }: { reportId: number }) {
+  const { openReport, setApptReturn, tagTick } = useMV()
+  const [got, setGot] = React.useState<{ id: number; report: Report | null; slides: Slide[]; err?: string } | null>(null)
+  const [pos, setPos] = React.useState(() => readPos(reportId))
+  const [busy, setBusy] = React.useState(false)
+  const [nonce, setNonce] = React.useState(0)
+
+  // the report's tag items in report order, each with its tag (null when it was deleted)
+  React.useEffect(() => {
+    let alive = true
+    ;(async () => {
+      try {
+        const r = await api<Report>(`/api/reports/${reportId}`)
+        const items = (r.items || []).filter((i) => i.kind === "tag" && i.tag_id != null)
+        const tags = await Promise.all(items.map((i) => getTag(i.tag_id!).catch(() => null)))
+        if (alive) setGot({ id: reportId, report: r, slides: items.map((i, k) => ({ itemId: i.id, tagId: i.tag_id!, tag: tags[k] })) })
+      } catch (e) { if (alive) setGot({ id: reportId, report: null, slides: [], err: (e as Error).message }) }
+    })()
+    return () => { alive = false }
+  }, [reportId, nonce, tagTick]) // tagTick: a tag edited anywhere in the app (the position is kept)
+
+  const slides = got?.id === reportId ? got.slides : []
+  const n = slides.length
+  const k = Math.min(pos, Math.max(n - 1, 0))
+  React.useEffect(() => { if (n) writePos(reportId, k) }, [reportId, k, n])
+  const go = React.useCallback((d: number) => setPos((p) => Math.max(0, Math.min(n - 1, Math.min(p, n - 1) + d))), [n])
+  const exit = React.useCallback(() => openReport(reportId), [openReport, reportId])
+
+  // ← / → step, Esc leaves (all ignored while typing in a field). Not gated on defaultPrevented:
+  // the status toggle group's own arrow-key focus handling must not swallow "next".
+  React.useEffect(() => {
+    const h = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey || inField()) return
+      if (e.key === "ArrowRight" || e.key === "PageDown") { e.preventDefault(); go(1) }
+      else if (e.key === "ArrowLeft" || e.key === "PageUp") { e.preventDefault(); go(-1) }
+      else if (e.key === "Escape") exit()
+    }
+    window.addEventListener("keydown", h)
+    return () => window.removeEventListener("keydown", h)
+  }, [go, exit])
+  // leaving the walkthrough: drop #appointment/<id> from the address
+  React.useEffect(() => () => {
+    if (location.hash.startsWith("#appointment/")) history.replaceState(null, "", location.pathname + location.search)
+  }, [])
+
+  const addOpen = async () => {
+    setBusy(true)
+    try {
+      const r = await post<{ added: number }>(`/api/reports/${reportId}/tags`, {})
+      toast.success(r.added ? `Added ${r.added} open question${r.added === 1 ? "" : "s"}` : "No open questions to add")
+      setNonce((x) => x + 1)
+    } catch (e) { toast.error((e as Error).message) } finally { setBusy(false) }
+  }
+  const setTag = (t: Tag) => setGot((g) => g && { ...g, slides: g.slides.map((s) => (s.tagId === t.id ? { ...s, tag: t } : s)) })
+
+  const cur = slides[k]
+  return (
+    <div className="fixed inset-0 z-50 flex flex-col bg-background text-foreground" role="dialog" aria-modal="true" aria-label="Appointment walkthrough">
+      <header className="flex h-12 shrink-0 items-center gap-3 border-b px-4">
+        <span className="text-xs font-medium tracking-wide text-muted-foreground uppercase">Appointment</span>
+        <h1 className="min-w-0 flex-1 truncate text-base font-semibold">{got?.report?.title ?? "Loading…"}</h1>
+        {n > 0 && <span className="text-sm text-muted-foreground tabular-nums" aria-live="polite">{k + 1} of {n}</span>}
+        <Button variant="ghost" size="sm" onClick={exit} title="Leave the walkthrough (Esc)"><XIcon /> Exit</Button>
+      </header>
+
+      {!got || got.id !== reportId ? (
+        <div className="flex flex-1 items-center justify-center gap-2 text-muted-foreground"><LoaderIcon className="size-4 animate-spin" /> Loading…</div>
+      ) : got.err ? (
+        <div className="flex flex-1 items-center justify-center p-6 text-destructive">{got.err}</div>
+      ) : !n ? (
+        <div className="m-auto grid max-w-md gap-3 p-6 text-center text-muted-foreground">
+          <p>This report has no tags yet. Tag spots on your scans (the <b>Tag</b> tool in the viewer), then add them here.</p>
+          <Button className="justify-self-center" onClick={addOpen} disabled={busy}>{busy && <LoaderIcon className="animate-spin" />} Add all open questions</Button>
+        </div>
+      ) : (
+        <TagSlide key={cur.itemId} slide={cur} onTag={setTag} onLeave={() => setApptReturn(reportId)} />
+      )}
+
+      {n > 0 && (
+        <footer className="flex h-14 shrink-0 items-center gap-3 border-t px-4">
+          <Button variant="outline" size="lg" onClick={() => go(-1)} disabled={k === 0} title="Previous (←)"><ArrowLeftIcon /> Back</Button>
+          <div className="flex flex-1 items-center justify-center gap-1.5" aria-hidden>
+            {slides.map((s, j) => (
+              <button key={s.itemId} tabIndex={-1} onClick={() => setPos(j)} title={s.tag?.title ?? "Deleted tag"}
+                className={cn("h-2 rounded-full transition-all", j === k ? "w-6 bg-info" : "w-2 bg-muted-foreground/40 hover:bg-muted-foreground")}
+                style={j === k && s.tag ? { background: tagColor(s.tag) } : undefined} />
+            ))}
+          </div>
+          <Button size="lg" onClick={() => go(1)} disabled={k >= n - 1} title="Next (→)">Next <ArrowRightIcon /></Button>
+        </footer>
+      )}
+    </div>
+  )
+}

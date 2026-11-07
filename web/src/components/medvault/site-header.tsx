@@ -1,5 +1,7 @@
 "use client"
 
+import { PresentationIcon } from "lucide-react"
+import { Button } from "@/components/ui/button"
 import { Separator } from "@/components/ui/separator"
 import { SidebarTrigger } from "@/components/ui/sidebar"
 import { Badge } from "@/components/ui/badge"
@@ -31,7 +33,7 @@ function Chip({ tone, label, tip }: { tone: "ok" | "warn" | "bad" | "plain"; lab
 }
 
 export function SiteHeader() {
-  const { view, study, status } = useMV()
+  const { view, study, status, apptReturn, openAppointment } = useMV()
   const title = view.kind === "chat" ? "Ask the AI" : view.kind === "study" ? study?.description || "Untitled study"
     : view.kind === "compare" ? "Compare over time" : view.kind === "report" ? "Reports" : view.kind === "questions" ? "Questions" : "MedVault"
   const o = status?.ollama
@@ -41,6 +43,12 @@ export function SiteHeader() {
         <SidebarTrigger className="-ml-1" />
         <Separator orientation="vertical" className="mx-2 h-4 data-vertical:self-auto" />
         <h1 className="truncate text-base font-medium">{title}</h1>
+        {apptReturn != null && view.kind === "study" && (
+          <Button size="sm" variant="secondary" className="ml-2 shrink-0" onClick={() => openAppointment(apptReturn)}
+            title="Back to the appointment walkthrough, where you left it">
+            <PresentationIcon /> Back to the walkthrough
+          </Button>
+        )}
         <div className="ml-auto flex flex-wrap items-center gap-2">
           {status && (
             <>

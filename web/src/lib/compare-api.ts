@@ -76,6 +76,9 @@ export type ReportItem = {
   ai_text: string | null
   note: string | null
   position: number
+  /** "tag": a scan tag (tag_id; the compare fields are null); absent / "compare": a comparison slice */
+  kind?: "compare" | "tag"
+  tag_id?: number | null
 }
 
 export type Report = {
@@ -88,7 +91,7 @@ export type Report = {
   n_items?: number
 }
 
-export type NewReportItem = Omit<ReportItem, "id" | "report_id" | "position">
+export type NewReportItem = Omit<ReportItem, "id" | "report_id" | "position" | "kind" | "tag_id">
 
 export const setUrl = (id: number) => `/api/compare/sets/${id}`
 
