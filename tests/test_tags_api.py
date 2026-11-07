@@ -1,0 +1,314 @@
+"""Tags API: CRUD + validation, per-image display, geometry-less series, 3D (RAS) creation,
+cross-date mapping through a prepared compare set, cascade delete with the study, locate."""
+from pathlib import Path
+
+import numpy as np
+import pydicom
+import pytest
+from fastapi.testclient import TestClient
+
+from conftest import phantom, write_series
+from medvault import app as medapp, db, imaging, jobs, volume3d
+from medvault.compare import prepare
+from medvault.tags import mapping, store as tag_store
+
+
+@pytest.fixture
+def client(mv, monkeypatch):
+    monkeypatch.setattr(jobs, "enqueue_compare", lambda sid: (prepare.prepare_set(sid), 1)[1])
+    return TestClient(medapp.app)
+
+
+def _mr(mv, study="SA", uid="UA", date="20250102", nz=24, **kw):
+    kw.setdefault("volume", phantom(shape=(nz, 48, 48)))
+    kw.setdefault("spacing", (4.0, 1.0, 1.0))
+    kw.setdefault("origin", (-24, -24, -40))
+    return write_series(mv, study_uid=study, series_uid=uid, study_date=date,
+                        study_desc="MRI BRAIN", series_desc="T1", **kw)
+
+
+def _tag(c, **body):
+    body.setdefault("study_uid", "SA")
+    body.setdefault("series_uid", "UA")
+    body.setdefault("title", "Bright spot")
+    return c.post("/api/tags", json=body)
+
+
+def _image_tags(c, uid, i):
+    r = c.get(f"/api/series/{uid}/image/{i}/tags")
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+# ---------------------------------------------------------------------------
+# CRUD + validation
+# ---------------------------------------------------------------------------
+
+def test_crud_and_validation(mv, client):
+    _mr(mv)
+    r = _tag(client, image_index=10, point_px=[20, 21], outline_px=[[18, 18], [24, 18], [24, 24]],
+             note="n", question="What is it?", color="#ff0000", preset="brain", wc=40, ww=80)
+    assert r.status_code == 200, r.text
+    t = r.json()
+    assert t["title"] == "Bright spot" and t["status"] == "open" and t["question"] == "What is it?"
+    assert t["point_lps"] == pytest.approx([-4.0, -3.0, 0.0])
+    assert t["plane_normal"] == pytest.approx([0, 0, 1])
+    assert len(t["outline_lps"]) == 3 and t["sop_instance_uid"]
+    assert t["preset"] == "brain" and t["wc"] == 40 and t["ww"] == 80
+
+    assert client.get(f"/api/tags/{t['id']}").json()["id"] == t["id"]
+    r = client.put(f"/api/tags/{t['id']}", json={"status": "answered", "answer": "Benign"})
+    assert r.status_code == 200 and r.json()["answer"] == "Benign"
+    assert client.put(f"/api/tags/{t['id']}", json={"status": "bogus"}).status_code == 400
+    assert client.put(f"/api/tags/{t['id']}", json={"title": "  "}).status_code == 400
+    assert client.put(f"/api/tags/{t['id']}", json={"point_lps": [0, 0, 0]}).status_code == 400
+
+    t2 = _tag(client, title="Second", image_index=3, point_px=[5, 5]).json()
+    assert [x["id"] for x in client.get("/api/tags", params={"study_uid": "SA"}).json()] == \
+        [t["id"], t2["id"]]
+    assert [x["id"] for x in client.get("/api/tags", params={"status": "open"}).json()] == [t2["id"]]
+    assert client.get("/api/tags", params={"status": "nope"}).status_code == 400
+    assert client.post("/api/tags/order", json={"ids": [t2["id"], t["id"]]}).json() == {"ok": True}
+    assert [x["id"] for x in client.get("/api/tags").json()] == [t2["id"], t["id"]]
+
+    # validation
+    bad = [
+        dict(title="", image_index=1, point_px=[5, 5]),
+        dict(image_index=1, point_px=[48, 5]),            # outside the 48-column image
+        dict(image_index=1, point_px=[5, -0.6]),
+        dict(image_index=99, point_px=[5, 5]),            # no such image
+        dict(image_index=1),                              # no point
+        dict(image_index=1, point_px=[5, 5], outline_px=[[1, 1], [2, 60], [3, 3]]),
+        dict(image_index=1, point_px=[5, 5], outline_px=[[1, 1]] * 2001),
+        dict(image_index=1, point_px=["a", 5]),
+        dict(series_uid="nope", image_index=1, point_px=[5, 5]),
+        dict(study_uid="nope", image_index=1, point_px=[5, 5]),
+        dict(point_ras=[500, 500, 500]),                  # 3D point outside the volume
+    ]
+    for b in bad:
+        r = _tag(client, **b)
+        assert r.status_code in (400, 404), (b, r.text)
+        assert "error" in r.json()
+
+    # a long freehand outline is simplified to <= 200 points
+    th = np.linspace(0, 2 * np.pi, 1500, endpoint=False)
+    ring = [[24 + 10 * np.cos(a), 24 + 10 * np.sin(a)] for a in th]
+    r = _tag(client, image_index=12, point_px=[24, 24], outline_px=ring)
+    assert r.status_code == 200, r.text
+    assert 3 <= len(r.json()["outline_lps"]) <= 200
+
+    assert client.delete(f"/api/tags/{t['id']}").json() == {"ok": True}
+    r = client.get(f"/api/tags/{t['id']}")
+    assert r.status_code == 404 and "error" in r.json()
+    assert client.put(f"/api/tags/{t['id']}", json={"note": "x"}).status_code == 404
+    assert client.delete(f"/api/tags/{t['id']}").status_code == 404
+
+
+def test_geometry_route(mv, client):
+    _mr(mv)
+    g = client.get("/api/series/UA/geometry/3").json()
+    assert g["rows"] == 48 and g["origin"] == pytest.approx([-24, -24, -28])
+    assert client.get("/api/series/UA/geometry/999").json() == {"geometry": None}
+    assert client.get("/api/series/nope/geometry/0").status_code == 404
+
+
+def test_display_on_own_images(mv, client):
+    _mr(mv)
+    t = _tag(client, image_index=10, point_px=[20, 21],
+             outline_px=[[18, 18], [24, 18], [24, 24]]).json()
+    on = _image_tags(client, "UA", 10)
+    assert len(on) == 1 and on[0]["tag"]["id"] == t["id"] and on[0]["mapped"] is False
+    assert on[0]["display"]["mode"] == "full"
+    assert on[0]["display"]["point"] == pytest.approx([20, 21])
+    assert _image_tags(client, "UA", 12)[0]["display"]["mode"] == "chip"  # 8 mm away
+    assert _image_tags(client, "UA", 20) == []
+    assert client.get("/api/series/UA/image/99/tags").status_code == 404
+
+
+# ---------------------------------------------------------------------------
+# Series without geometry (X-ray, cine frames)
+# ---------------------------------------------------------------------------
+
+def test_geometry_less_tag_only_on_its_image(mv, client):
+    # chest X-ray: one image, no position/orientation tags
+    write_series(mv, study_uid="SX", series_uid="X1", study_date="20240101", study_desc="Chest",
+                 series_desc="PA", volume=phantom()[20][None], spacing=(1.0, 0.5, 0.7),
+                 modality="CR")
+    r = _tag(client, study_uid="SX", series_uid="X1", image_index=0, point_px=[40, 50],
+             outline_px=[[30, 40], [50, 40], [50, 60]])
+    assert r.status_code == 200, r.text
+    t = r.json()
+    assert t["point_lps"] is None and t["outline_lps"] is None and t["plane_normal"] is None
+    assert t["pixel_point"] == [40, 50] and t["frame"] is None and t["sop_instance_uid"]
+    on = _image_tags(client, "X1", 0)
+    assert len(on) == 1 and on[0]["display"]["mode"] == "full"
+    assert on[0]["display"]["point"] == [40, 50] and len(on[0]["display"]["points"]) == 3
+    assert _tag(client, study_uid="SX", series_uid="X1", point_ras=[0, 0, 0]).status_code == 400
+    assert mapping.map_tag(tag_store.get_tag(t["id"]), "UA") is None
+
+    # cine loop: one multi-frame file -> three viewer images; a tag stays on its frame
+    write_series(mv, study_uid="SC", series_uid="C1", study_date="20240101", study_desc="Swallow",
+                 series_desc="Cine", volume=phantom(shape=(1, 32, 32)), spacing=(1, 1, 1),
+                 modality="RF")
+    f = next(Path(db.one("SELECT path FROM series WHERE series_uid='C1'")["path"]).glob("*.dcm"))
+    ds = pydicom.dcmread(str(f))
+    ds.NumberOfFrames = 3
+    ds.PixelData = ds.PixelData * 3
+    ds.save_as(str(f))
+    imaging._index_cache.clear()
+    assert len(imaging.get_index("C1")) == 3
+    t = _tag(client, study_uid="SC", series_uid="C1", image_index=1, point_px=[10, 12]).json()
+    assert t["frame"] == 1 and t["point_lps"] is None
+    assert [len(_image_tags(client, "C1", i)) for i in range(3)] == [0, 1, 0]
+    assert client.get(f"/api/tags/{t['id']}/locate").json() == {"image_index": 1, "x": 10, "y": 12}
+
+
+# ---------------------------------------------------------------------------
+# 3D view: a point picked in NIfTI RAS lands on the right 2D image and pixel
+# ---------------------------------------------------------------------------
+
+def test_create_from_ras_lands_on_right_pixel(mv, client):
+    nib = pytest.importorskip("nibabel")
+    from nibabel.affines import apply_affine
+    # rows run toward patient right, columns toward anterior, anisotropic pixels
+    d = np.array([[-1, 0, 0], [0, -1, 0], [0, 0, 1]], float)
+    sz, sy, sx = 4.0, 1.2, 0.9
+    origin = np.array([20.0, 25.0, -40.0])
+    _mr(mv, volume=phantom(shape=(24, 40, 44)), spacing=(sz, sy, sx), origin=origin, direction=d)
+    vol = nib.load(str(volume3d.ensure_volume("UA")))
+    for vox in ([10.3, 20.6, 7.0], [3.0, 30.25, 15.0]):
+        ras = apply_affine(vol.affine, vox)
+        r = _tag(client, point_ras=list(ras), plane_normal_ras=[0, 0, 1],
+                 outline_ras=[list(apply_affine(vol.affine, np.add(vox, o)))
+                              for o in ([-2, -2, 0], [2, -2, 0], [2, 2, 0])])
+        assert r.status_code == 200, r.text
+        # expected from the DICOM geometry directly: LPS = (-R, -A, S)
+        lps = np.array([-ras[0], -ras[1], ras[2]])
+        k = (lps[2] - origin[2]) / sz
+        x = (lps[0] - origin[0]) / (sx * d[0, 0])
+        y = (lps[1] - origin[1]) / (sy * d[1, 1])
+        assert abs(k - round(k)) < 1e-3
+        shown = [o for o in _image_tags(client, "UA", int(round(k)))
+                 if o["tag"]["id"] == r.json()["id"]]
+        assert shown and shown[0]["display"]["mode"] == "full"
+        px, py = shown[0]["display"]["point"]
+        assert abs(px - x) <= 0.5 and abs(py - y) <= 0.5
+        loc = client.get(f"/api/tags/{r.json()['id']}/locate").json()
+        assert loc["image_index"] == int(round(k))
+
+
+# ---------------------------------------------------------------------------
+# Other date (compare mapping)
+# ---------------------------------------------------------------------------
+
+SHIFT = np.array([3.0, -2.0, 2.0])  # the earlier scan sits here relative to the reference
+
+
+@pytest.fixture
+def pair(mv, client):
+    v = phantom(shape=(40, 40, 40), spacing=(1.5, 1.5, 1.5))
+    for tag, date, org in (("R", "20260130", (0, 0, 0)), ("E", "20240206", tuple(SHIFT))):
+        write_series(mv, study_uid=f"S{tag}", series_uid=f"U{tag}", study_date=date,
+                     study_desc="MRI BRAIN", series_desc="T1 MPRAGE 3D", volume=v,
+                     spacing=(1.5, 1.5, 1.5), origin=org)
+    r = client.post("/api/compare/sets", json={"reference_series_uid": "UR",
+                                               "earlier_series_uids": ["UE"]})
+    assert r.status_code == 200, r.text
+    sid = r.json()["id"]
+    s = client.get(f"/api/compare/sets/{sid}").json()
+    assert s["status"] == "ready" and s["members"][0]["quality_state"] == "ok"
+    return client, sid
+
+
+def _lps_of(c, uid, i, xy, dist=0.0):
+    g = c.get(f"/api/series/{uid}/geometry/{i}").json()
+    return (np.array(g["origin"]) + xy[0] * g["spacing"][1] * np.array(g["row"])
+            + xy[1] * g["spacing"][0] * np.array(g["col"]))
+
+
+def test_mapped_tag_on_other_date(pair):
+    c, sid = pair
+    t = _tag(c, study_uid="SR", series_uid="UR", image_index=20, point_px=[18, 22],
+             outline_px=[[15, 19], [21, 19], [21, 25], [15, 25]]).json()
+    want = np.array(t["point_lps"]) + SHIFT  # the same anatomy on the earlier date
+    # the earlier series' image nearest to the mapped point (1.5 mm slices from z = 2)
+    k = int(round((want[2] - SHIFT[2]) / 1.5))
+    got = [o for o in _image_tags(c, "UE", k) if o["tag"]["id"] == t["id"]]
+    assert len(got) == 1, got
+    o = got[0]
+    assert o["mapped"] is True and o["from_date"] == "2026-01-30" and o["quality_state"] == "ok"
+    assert o["set_id"] == sid and o["display"]["mode"] == "full"
+    assert len(o["display"]["points"]) == 4
+    p = _lps_of(c, "UE", k, o["display"]["point"])
+    g = c.get(f"/api/series/UE/geometry/{k}").json()
+    p_full = p + np.array(g["normal"]) * (want - p) @ np.array(g["normal"])
+    assert np.linalg.norm(p_full - want) < 1.0
+    assert abs(np.linalg.norm(p - want) - o["display"]["dist_mm"]) < 1.0
+    m = mapping.map_tag(tag_store.get_tag(t["id"]), "UE")
+    assert np.linalg.norm(np.array(m["point_lps"]) - want) < 1.0
+    # own tag on the reference is not flagged mapped; nothing is mapped onto itself
+    own = _image_tags(c, "UR", 20)
+    assert [o["mapped"] for o in own] == [False]
+    assert mapping.map_tag(tag_store.get_tag(t["id"]), "UR") is None
+
+    # the other way round: a tag on the earlier scan shows on the reference (inverse)
+    t2 = _tag(c, study_uid="SE", series_uid="UE", title="Old", image_index=10,
+              point_px=[25, 12]).json()
+    want2 = np.array(t2["point_lps"]) - SHIFT
+    m2 = mapping.map_tag(tag_store.get_tag(t2["id"]), "UR")
+    assert np.linalg.norm(np.array(m2["point_lps"]) - want2) < 1.0
+    loc = c.get(f"/api/tags/{t2['id']}/locate", params={"series": "UR"}).json()
+    assert loc["image_index"] == int(round(want2[2] / 1.5))
+    assert np.linalg.norm(_lps_of(c, "UR", loc["image_index"], (loc["x"], loc["y"]))[:2]
+                          - want2[:2]) < 1.0
+    items = _image_tags(c, "UR", loc["image_index"])
+    assert any(o["mapped"] and o["tag"]["id"] == t2["id"] and o["from_date"] == "2024-02-06"
+               for o in items)
+
+
+def test_no_mapping_when_quality_off(pair):
+    c, sid = pair
+    t = _tag(c, study_uid="SR", series_uid="UR", image_index=20, point_px=[18, 22]).json()
+    k = int(round((t["point_lps"][2]) / 1.5))
+    assert any(o["mapped"] for o in _image_tags(c, "UE", k))
+    assert c.post(f"/api/compare/sets/{sid}/members/UE/quality", json={"flag": "off"}).json() == \
+        {"ok": True}
+    assert not any(o["mapped"] for o in _image_tags(c, "UE", k))
+    assert mapping.map_tag(tag_store.get_tag(t["id"]), "UE") is None
+    assert c.get(f"/api/tags/{t['id']}/locate", params={"series": "UE"}).status_code == 404
+    c.post(f"/api/compare/sets/{sid}/members/UE/quality", json={"flag": "good"})
+    assert mapping.map_tag(tag_store.get_tag(t["id"]), "UE")["quality_state"] == "good"
+    # a set that is not ready maps nothing
+    db.execute("UPDATE compare_sets SET status='preparing' WHERE id=?", (sid,))
+    assert mapping.map_tag(tag_store.get_tag(t["id"]), "UE") is None
+
+
+# ---------------------------------------------------------------------------
+# Cascade and locate
+# ---------------------------------------------------------------------------
+
+def test_remove_study_deletes_tags(mv, client):
+    _mr(mv)
+    _mr(mv, study="SB", uid="UB", date="20240101")
+    for i in range(3):
+        _tag(client, image_index=i, point_px=[5, 5])
+    keep = _tag(client, study_uid="SB", series_uid="UB", image_index=1, point_px=[5, 5]).json()
+    assert client.get("/api/studies/SA").json()["tag_count"] == 3
+    assert client.delete("/api/studies/SA").json() == {"ok": True}
+    assert tag_store.list_tags(study_uid="SA") == []
+    assert [t["id"] for t in client.get("/api/tags").json()] == [keep["id"]]
+    assert client.get("/api/studies/SB").json()["tag_count"] == 1
+
+
+def test_locate(mv, client):
+    _mr(mv)
+    t = _tag(client, image_index=10, point_px=[20.4, 21.2],
+             outline_px=[[18, 18], [24, 18], [24, 24]]).json()
+    loc = client.get(f"/api/tags/{t['id']}/locate").json()
+    assert loc["image_index"] == 10
+    assert loc["x"] == pytest.approx(20.4) and loc["y"] == pytest.approx(21.2)
+    assert client.get(f"/api/tags/{t['id']}/locate", params={"series": "UA"}).json() == loc
+    _mr(mv, study="SB", uid="UB", date="20240101")  # not linked by any compare set
+    r = client.get(f"/api/tags/{t['id']}/locate", params={"series": "UB"})
+    assert r.status_code == 404 and "error" in r.json()
+    assert client.get("/api/tags/9999/locate").status_code == 404
