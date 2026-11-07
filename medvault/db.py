@@ -113,6 +113,32 @@ CREATE TABLE IF NOT EXISTS report_items (
     note          TEXT,
     position      INTEGER
 );
+CREATE TABLE IF NOT EXISTS tags (            -- scan tags: a note/question pinned to a spot
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    study_uid     TEXT,
+    series_uid    TEXT,
+    title         TEXT,
+    note          TEXT,
+    question      TEXT,
+    status        TEXT DEFAULT 'open',   -- open | asked | answered
+    answer        TEXT,
+    color         TEXT,
+    plane_normal  TEXT,          -- JSON [3], LPS unit normal of the plane it was drawn on
+    point_lps     TEXT,          -- JSON [3], DICOM LPS mm
+    outline_lps   TEXT,          -- JSON [[3], ...]
+    sop_instance_uid TEXT,       -- geometry-less series: the image it was drawn on
+    frame         INTEGER,
+    pixel_point   TEXT,          -- JSON [x, y] (column, row)
+    pixel_outline TEXT,          -- JSON [[x, y], ...]
+    preset        TEXT,          -- display window it was created with (for snapshots)
+    wc            REAL,
+    ww            REAL,
+    position      INTEGER,
+    created_at    REAL,
+    updated_at    REAL
+);
+CREATE INDEX IF NOT EXISTS ix_tags_study ON tags(study_uid);
+CREATE INDEX IF NOT EXISTS ix_tags_series ON tags(series_uid);
 CREATE INDEX IF NOT EXISTS ix_chat_conv ON chat_messages(conv_id);
 CREATE INDEX IF NOT EXISTS ix_series_study ON series(study_uid);
 CREATE INDEX IF NOT EXISTS ix_findings_series ON findings(series_uid);
@@ -122,6 +148,8 @@ CREATE INDEX IF NOT EXISTS ix_findings_study ON findings(study_uid);
 
 # patient_age/sex/birth come from the DICOM headers; reason/clinical_notes are typed in by the user.
 STUDY_EXTRA_COLS = ("patient_age", "patient_sex", "patient_birth", "reason", "clinical_notes")
+# Report items are either a comparison ('compare') or a scan tag ('tag', live-linked by tag_id).
+REPORT_ITEM_EXTRA_COLS = (("kind", "TEXT DEFAULT 'compare'"), ("tag_id", "INTEGER"))
 
 
 @contextmanager
@@ -144,6 +172,10 @@ def init():
         for col in STUDY_EXTRA_COLS:
             if col not in have:
                 c.execute(f"ALTER TABLE studies ADD COLUMN {col} TEXT")
+        have = {r[1] for r in c.execute("PRAGMA table_info(report_items)")}
+        for col, decl in REPORT_ITEM_EXTRA_COLS:
+            if col not in have:
+                c.execute(f"ALTER TABLE report_items ADD COLUMN {col} {decl}")
         # A job left "running" when the app was closed will never finish.
         c.execute("UPDATE jobs SET status='error', message='Interrupted (app was closed)' "
                   "WHERE status IN ('running','queued')")
