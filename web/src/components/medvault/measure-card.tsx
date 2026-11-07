@@ -110,6 +110,8 @@ export function MeasureCard({ id, onClose }: { id: number; onClose: () => void }
   const elsewhere = m && series && m.series_uid !== series.series_uid
   const label = labelEdit ?? m?.label ?? ""
   const color = m ? measureColor(m) : undefined
+  /** measured in 3D only: lies on no single 2D image, so its report picture comes from Fly */
+  const threeD = !!m && !!m.points_lps && !m.sop_instance_uid && m.kind !== "volume_outlines"
 
   return (
     <div className="flex flex-col rounded-lg border border-info/50 bg-card text-card-foreground shadow-sm"
@@ -191,8 +193,15 @@ export function MeasureCard({ id, onClose }: { id: number; onClose: () => void }
           {err && <div className="text-xs text-destructive">{err}</div>}
           <div className="flex flex-wrap items-center gap-1.5">
             <AddToReportButton compact label="Add to report…" heading="Add this measurement to a report"
-              description="The report collects what you want to go through with your doctor — the measurement prints with its picture, its numbers and how precise they are."
+              description={threeD
+                ? "It was measured in 3D, so the fly-through view opens on it for a moment to take its picture, then brings you back here."
+                : "The report collects what you want to go through with your doctor — the measurement prints with its picture, its numbers and how precise they are."}
               send={async (rid) => {
+                if (threeD) {
+                  // a 3D-only measurement gets its picture from Fly (decision 2), then back here
+                  openFly(m.series_uid, { frame: { kind: "measurement", id: m.id }, addToReport: { reportId: rid, back: () => { openMeasurement(m) } } })
+                  return "Taking its picture in the fly-through view…"
+                }
                 const r = await post<{ id: number; already?: boolean }>(`/api/reports/${rid}/items`, { kind: "measurement", measurement_id: m.id })
                 if (r.already) return "This measurement is already in that report"
               }} />

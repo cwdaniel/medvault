@@ -21,7 +21,7 @@ import { locateTag, type Draft, type Tag } from "@/lib/tags-api"
 import { hasOverlay, segResult, useMV, visionNotes } from "./store"
 import { TagLayer } from "./tag-layer"
 import { MeasureLayer } from "./measure-layer"
-import { TOOL_NAME, type Measurement, type MeasureTool } from "@/lib/measure-api"
+import { getMeasurement, TOOL_NAME, type Measurement, type MeasureTool } from "@/lib/measure-api"
 
 const TOOLS: MeasureTool[] = ["ruler", "diameters", "angle", "area", "brightness", "volume"]
 const TOOL_HINT: Record<MeasureTool, string> = {
@@ -266,7 +266,13 @@ export function Viewer() {
               {in3d ? <><ImageIcon /> Back to 2D</> : <><BoxIcon /> 3D view</>}
             </Button>
             <Button size="xs" variant="ghost"
-              onClick={() => { setPlaying(false); mv.openFly(series.series_uid, measureFocus != null ? { frame: { kind: "measurement", id: measureFocus } } : tagFocus != null ? { frame: { kind: "tag", id: tagFocus } } : undefined) }}
+              onClick={async () => {
+                setPlaying(false)
+                // the open measurement may belong to another series of the study: open that one
+                let uid = series.series_uid
+                if (measureFocus != null) uid = (await getMeasurement(measureFocus).catch(() => null))?.series_uid ?? uid
+                mv.openFly(uid, measureFocus != null ? { frame: { kind: "measurement", id: measureFocus } } : tagFocus != null ? { frame: { kind: "tag", id: tagFocus } } : undefined)
+              }}
               title={measureFocus != null ? "Open in Fly: the fly-through 3D view, framed on the open measurement"
                 : tagFocus != null ? "Open in Fly: the fly-through 3D view, framed on the open tag" : "Open in Fly: fly through this series in 3D"}>
               <PlaneIcon /> Fly

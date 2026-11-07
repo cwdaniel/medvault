@@ -155,6 +155,13 @@ export function MVProvider({ children }: { children: React.ReactNode }) {
   const idxRef = React.useRef(idx)
   const viewRef = React.useRef(view)
   React.useLayoutEffect(() => { seriesRef.current = series; studyRef.current = study; idxRef.current = idx; viewRef.current = view })
+  // a view left Fly (by any path): its #fly/<uid> must not outlive it, or a reload would go back
+  // into Fly. Only on leaving it, so a cold load of #fly/<uid> (view still "empty") keeps it.
+  const prevKind = React.useRef(view.kind)
+  React.useEffect(() => {
+    if (prevKind.current === "fly" && view.kind !== "fly" && location.hash.startsWith("#fly/")) history.replaceState(null, "", location.pathname + location.search)
+    prevKind.current = view.kind
+  }, [view.kind])
 
   const setIdx = React.useCallback((i: number) => {
     const n = seriesRef.current?.info.count || 0
@@ -230,7 +237,7 @@ export function MVProvider({ children }: { children: React.ReactNode }) {
     const seq = ++openTagSeq.current
     const stale = () => seq !== openTagSeq.current
     if (studyRef.current?.study_uid !== t.study_uid) await openStudy(t.study_uid, false, t.series_uid)
-    else setView({ kind: "study" })
+    else { dropApptHash(); setView({ kind: "study" }) } // (from Fly or the walkthrough: drop its hash)
     if (stale() || studyRef.current?.study_uid !== t.study_uid) return // superseded, or couldn't open it (openStudy toasted)
     if (seriesRef.current?.series_uid !== t.series_uid) {
       try { await openSeries(t.series_uid) } catch (e) { if (!stale()) toast.error(`Couldn't open the series: ${(e as Error).message}`); return }
@@ -250,7 +257,7 @@ export function MVProvider({ children }: { children: React.ReactNode }) {
     const seq = ++openTagSeq.current
     const stale = () => seq !== openTagSeq.current
     if (studyRef.current?.study_uid !== m.study_uid) await openStudy(m.study_uid, false, m.series_uid)
-    else setView({ kind: "study" })
+    else { dropApptHash(); setView({ kind: "study" }) } // (from Fly or the walkthrough: drop its hash)
     if (stale() || studyRef.current?.study_uid !== m.study_uid) return
     if (seriesRef.current?.series_uid !== m.series_uid) {
       try { await openSeries(m.series_uid) } catch (e) { if (!stale()) toast.error(`Couldn't open the series: ${(e as Error).message}`); return }

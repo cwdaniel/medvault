@@ -262,7 +262,8 @@ uniform mat3 uTexToWorld3;
 uniform mat3 uNormalM;
 uniform float uOpacity;
 uniform float uStep;
-uniform int uPick;
+uniform int uPick; // 1: the hit in texture space (float target); 2: its distance from the eye, packed in RGBA8
+uniform float uPickRange;
 uniform float uSurfGapMM;
 uniform float uSurface;
 uniform float uNearMM;
@@ -333,10 +334,18 @@ void main() {
     float shade = ln > 1e-4 ? 0.3 + 0.7 * abs(dot(n / ln, dirW)) : 0.8;
     acc.rgb += (1.0 - acc.a) * a * vec3(x * shade);
     acc.a += (1.0 - acc.a) * a;
-    if (uPick == 1 && acc.a > 0.3) { hit = p; break; }
+    if (uPick > 0 && acc.a > 0.3) { hit = p; break; }
     if (acc.a > 0.97) break;
   }
   if (uPick == 1) { gl_FragColor = hit.x < -0.5 ? vec4(0.0) : vec4(hit, 1.0); return; }
+  if (uPick == 2) {
+    if (hit.x < -0.5) { gl_FragColor = vec4(0.0); return; }
+    // 24 bits of distance (world mm / uPickRange) in RGB, A = hit
+    float q = floor(clamp(length(uTexToWorld3 * (hit - o)) / uPickRange, 0.0, 1.0) * 16777215.0);
+    float r = floor(q / 65536.0), g = floor((q - r * 65536.0) / 256.0), b = q - r * 65536.0 - g * 256.0;
+    gl_FragColor = vec4(r / 255.0, g / 255.0, b / 255.0, 1.0);
+    return;
+  }
   gl_FragColor = acc;
 }
 `
@@ -422,7 +431,7 @@ export class VolumeRender {
         uVP: { value: new THREE.Vector4(0, 0, 1, 1) }, uClipToTex: { value: new THREE.Matrix4() },
         uCamTex: { value: new THREE.Vector3() }, uDirTex: { value: new THREE.Vector3(0, 0, 1) }, uOrtho: { value: false },
         uDims: { value: new THREE.Vector3(...p.dims) }, uTexToWorld3: { value: tw3 },
-        uNormalM: { value: tw3.clone().invert().transpose() }, uOpacity: { value: 0.15 }, uStep: { value: 0.8 }, uPick: { value: 0 }, uSurfGapMM: { value: 1.5 }, uSurface: { value: SURFACE_DEFAULT }, uNearMM: { value: 8 },
+        uNormalM: { value: tw3.clone().invert().transpose() }, uOpacity: { value: 0.15 }, uStep: { value: 0.8 }, uPick: { value: 0 }, uPickRange: { value: 4096 }, uSurfGapMM: { value: 1.5 }, uSurface: { value: SURFACE_DEFAULT }, uNearMM: { value: 8 },
       },
       side: THREE.BackSide, transparent: true, depthTest: false, depthWrite: false,
       blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor,
@@ -548,8 +557,10 @@ export class VolumeRender {
     u.uHasDepth.value = !!depth
   }
 
-  setPick(on: boolean) {
-    this.material.uniforms.uPick.value = on ? 1 : 0
+  /** pick mode: false = off, true = the hit in texture space (float target), "packed" = its
+   * distance from the eye packed in RGBA8 (no renderable float format) */
+  setPick(on: boolean | "packed") {
+    this.material.uniforms.uPick.value = on === "packed" ? 2 : on ? 1 : 0
     this.material.blending = on ? THREE.NoBlending : THREE.CustomBlending
     this.material.needsUpdate = true
   }

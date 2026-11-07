@@ -39,6 +39,8 @@ export const SPEED_DEFAULT = 40 // mm/s
 export const FOV = 50
 export const RENDER_SCALE_MIN = 0.5
 const SLAB_MM = 0.75 // half-thickness of the structures drawn in a slice view
+/** packed picks (no renderable float format): distances up to this many mm, 24 bits */
+const PICK_RANGE_MM = 4096
 
 const FREE_UP = new THREE.Vector3(0, 0, 1) // superior
 
@@ -534,36 +536,55 @@ export class Engine {
     return this.volumePick(vp, xCss, yCss)
   }
 
+  /**
+   * How 1-pixel picks come back: float positions (EXT_color_buffer_float), half-float positions
+   * (EXT_color_buffer_half_float, about 0.1 mm over a 250 mm box), else the distance from the eye
+   * packed into RGBA8 (24 bits over PICK_RANGE_MM), turned back into a point along the pixel's ray.
+   */
+  get pickEncoding(): "float" | "half" | "packed" {
+    if (!this.pickEnc) {
+      const ex = this.renderer.extensions
+      this.pickEnc = ex.has("EXT_color_buffer_float") ? "float" : ex.has("EXT_color_buffer_half_float") ? "half" : "packed"
+      if (this.pickEnc === "packed") console.info("[fly] no renderable float format: picks use packed distances")
+    }
+    return this.pickEnc
+  }
+  private pickEnc: "float" | "half" | "packed" | null = null
+  private pickTarget(depth: boolean) {
+    const enc = this.pickEncoding
+    return new THREE.WebGLRenderTarget(1, 1, { type: enc === "float" ? THREE.FloatType : enc === "half" ? THREE.HalfFloatType : THREE.UnsignedByteType, depthBuffer: depth })
+  }
+  /** read the 1×1 pick target: [x, y, z, hit] (packed: [distance mm, 0, 0, hit]) */
+  private readPick(rt: THREE.WebGLRenderTarget): number[] {
+    const enc = this.pickEncoding
+    if (enc === "float") { const f = new Float32Array(4); this.renderer.readRenderTargetPixels(rt, 0, 0, 1, 1, f); return [...f] }
+    if (enc === "half") { const h = new Uint16Array(4); this.renderer.readRenderTargetPixels(rt, 0, 0, 1, 1, h); return Array.from(h, (x) => THREE.DataUtils.fromHalfFloat(x)) }
+    const b = new Uint8Array(4)
+    this.renderer.readRenderTargetPixels(rt, 0, 0, 1, 1, b)
+    return [((b[0] * 65536 + b[1] * 256 + b[2]) / 16777215) * PICK_RANGE_MM, 0, 0, b[3] / 255]
+  }
+
   private volumePick(vp: Viewport, xCss: number, yCss: number): THREE.Vector3 | null {
     const v = this.volume!
-    // one 1×1 target, reused (Task 6's hover marker calls this often). Float needs
-    // EXT_color_buffer_float; without it, half float (≈ 0.1 mm over a 250 mm box)
-    if (!this.pickRT) {
-      const full = this.renderer.extensions.has("EXT_color_buffer_float")
-      this.pickRT = new THREE.WebGLRenderTarget(1, 1, { type: full ? THREE.FloatType : THREE.HalfFloatType, depthBuffer: false })
-    }
+    // one 1×1 target, reused (the hover marker calls this often)
+    if (!this.pickRT) this.pickRT = this.pickTarget(false)
     const rt = this.pickRT
+    const packed = this.pickEncoding === "packed"
+    // (the pixel's ray, taken before the 1-pixel view offset changes the projection)
+    const ray = packed ? vp.ray(xCss, yCss).ray : null
     const cam = vp.persp
     try {
       cam.setViewOffset(vp.rect.w, vp.rect.h, xCss - vp.rect.x, yCss - vp.rect.y, 1, 1)
       cam.updateProjectionMatrix()
-      v.setPick(true)
+      v.setPick(packed ? "packed" : true)
       v.prepareCamera(cam, new THREE.Vector4(0, 0, 1, 1), new THREE.Vector2(1, 1), null)
       this.renderer.setRenderTarget(rt)
       this.renderer.setClearColor(0x000000, 0)
       this.renderer.clear()
       this.renderer.render(this.volScene, cam)
-      let px: ArrayLike<number>
-      if (rt.texture.type === THREE.FloatType) {
-        const f = new Float32Array(4)
-        this.renderer.readRenderTargetPixels(rt, 0, 0, 1, 1, f)
-        px = f
-      } else {
-        const h = new Uint16Array(4)
-        this.renderer.readRenderTargetPixels(rt, 0, 0, 1, 1, h)
-        px = Array.from(h, (x) => THREE.DataUtils.fromHalfFloat(x))
-      }
+      const px = this.readPick(rt)
       if (px[3] < 0.5) return null
+      if (ray) return ray.origin.clone().addScaledVector(ray.direction, px[0])
       return new THREE.Vector3(px[0], px[1], px[2]).applyMatrix4(v.texToWorld)
     } finally {
       cam.clearViewOffset()
@@ -577,17 +598,18 @@ export class Engine {
   /**
    * The nearest visible, opaque structure-mesh point under CSS px (x, y), RAS, from the GPU: one
    * pixel of the meshes drawn with a material that writes the world position (cut planes
-   * applied, faded and hidden structures left out). Cheap enough for the hover marker (the
-   * 1-pixel frustum culls almost every structure), unlike the brute-force raycast; about 0.1 mm
-   * when only half floats can be rendered to. Draws nothing on screen.
+   * applied, faded and hidden structures left out), or its packed distance (pickEncoding).
+   * Cheap enough for the hover marker (the 1-pixel frustum culls almost every structure),
+   * unlike the brute-force raycast. Draws nothing on screen.
    */
   meshPickAt(vp: Viewport, xCss: number, yCss: number): THREE.Vector3 | null {
     const layer = this.meshes
     if (!layer || !this.showMeshes || vp.mode !== "free") return null
+    const packed = this.pickEncoding === "packed"
     if (!this.meshPickRT) {
-      const full = this.renderer.extensions.has("EXT_color_buffer_float")
-      this.meshPickRT = new THREE.WebGLRenderTarget(1, 1, { type: full ? THREE.FloatType : THREE.HalfFloatType, depthBuffer: true })
+      this.meshPickRT = this.pickTarget(true)
       this.meshPickMat = new THREE.ShaderMaterial({
+        uniforms: { uPacked: { value: packed }, uPickRange: { value: PICK_RANGE_MM } },
         vertexShader: [
           "#include <clipping_planes_pars_vertex>",
           "varying vec3 vWorld;",
@@ -600,10 +622,15 @@ export class Engine {
         ].join("\n"),
         fragmentShader: [
           "#include <clipping_planes_pars_fragment>",
+          "uniform bool uPacked;",
+          "uniform float uPickRange;",
           "varying vec3 vWorld;",
           "void main() {",
           "#include <clipping_planes_fragment>",
-          "  gl_FragColor = vec4(vWorld, 1.0);",
+          "  if (!uPacked) { gl_FragColor = vec4(vWorld, 1.0); return; }",
+          "  float q = floor(clamp(length(vWorld - cameraPosition) / uPickRange, 0.0, 1.0) * 16777215.0);",
+          "  float r = floor(q / 65536.0), g = floor((q - r * 65536.0) / 256.0), b = q - r * 65536.0 - g * 256.0;",
+          "  gl_FragColor = vec4(r / 255.0, g / 255.0, b / 255.0, 1.0);",
           "}",
         ].join("\n"),
         side: THREE.DoubleSide, clipping: true, clipIntersection: true,
@@ -620,6 +647,8 @@ export class Engine {
     hide(this.overlays)
     if (this.slices) hide(this.slices.group)
     const mask = cam.layers.mask
+    // (the pixel's ray, taken before the 1-pixel view offset changes the projection)
+    const ray = packed ? vp.ray(xCss, yCss).ray : null
     try {
       cam.setViewOffset(vp.rect.w, vp.rect.h, xCss - vp.rect.x, yCss - vp.rect.y, 1, 1)
       cam.updateProjectionMatrix()
@@ -629,17 +658,9 @@ export class Engine {
       this.renderer.setClearColor(0x000000, 0)
       this.renderer.clear()
       this.renderer.render(this.scene, cam)
-      let px: ArrayLike<number>
-      if (rt.texture.type === THREE.FloatType) {
-        const f = new Float32Array(4)
-        this.renderer.readRenderTargetPixels(rt, 0, 0, 1, 1, f)
-        px = f
-      } else {
-        const h = new Uint16Array(4)
-        this.renderer.readRenderTargetPixels(rt, 0, 0, 1, 1, h)
-        px = Array.from(h, (x) => THREE.DataUtils.fromHalfFloat(x))
-      }
-      return px[3] < 0.5 ? null : new THREE.Vector3(px[0], px[1], px[2])
+      const px = this.readPick(rt)
+      if (px[3] < 0.5) return null
+      return ray ? ray.origin.clone().addScaledVector(ray.direction, px[0]) : new THREE.Vector3(px[0], px[1], px[2])
     } finally {
       this.scene.overrideMaterial = null
       for (const o of hidden) o.visible = true

@@ -57,10 +57,11 @@ import { SURFACE_DEFAULT, prepareLabels, prepareVolume, type NiftiLike, type Pre
 import { fetchMeshes, MeshLayer } from "./fly/mesh-layer"
 import { LAYOUTS, layoutRects, rectAt, type LayoutKind } from "./fly/layout"
 import { CONTROLS_HINT, SLICE_NAME } from "./fly/overlays"
-import { FLY_DEFAULT, cutAt, type ClipPlane, type FlyInit, type FlyState, type MapKind, type Vec3 } from "./fly/state"
+import { FLY_DEFAULT, cutAt, lpsToRas, rasToLps, type ClipPlane, type FlyInit, type FlyState, type MapKind, type Vec3 } from "./fly/state"
 import { pick, project, type PickHit, type PickSource } from "./fly/picking"
+import { addWithPicture } from "./fly/views-panel"
 import {
-  TOOL3D_NAME, TOOL3D_POINTS, TOOLS_3D, createMeasurement3D, disposeMeasureGroup, draftObject, drawable, fetchGrowMesh,
+  TOOL3D_NAME, TOOL3D_POINTS, TOOLS_3D, anglePlane, createMeasurement3D, diametersPlane, disposeMeasureGroup, draftObject, drawable, fetchGrowMesh,
   measureBox, measureObject, squareDiameters, toolStep, type Tool3D,
 } from "./fly/measure-tools"
 import type { GrowMesh } from "./fly/surface-nets"
@@ -110,6 +111,10 @@ type ViewState = {
 }
 type Snapshot = { layout: ViewLayout; state: ViewState }
 type CurrentView = { id: number; name: string; approx: boolean; from?: string }
+/** a clicked point, with the view direction and camera up at the click (for the diameters' plane) */
+type DraftPoint = PickHit & { view: THREE.Vector3; up: THREE.Vector3 }
+/** the plane of 3D Diameters: through the long axis and the view direction at the 3rd click */
+const planeOf = (d: DraftPoint[]) => (d.length >= 3 ? diametersPlane(d[0].point_ras, d[1].point_ras, d[2].view, d[2].up) : null)
 
 const PICK_WORD: Record<PickSource, string> = { mesh: "structure", plane: "slice", volume: "scan surface" }
 const HINT_LINES = CONTROLS_HINT.map((h) => `${h.keys} — ${h.what}`)
@@ -144,6 +149,41 @@ async function errText(r: Response) {
   try { const j = await r.json(); return (j?.error as string) || `${r.status} ${r.statusText}` } catch { return `${r.status} ${r.statusText}` }
 }
 
+/**
+ * The structure a measurement was made on: the surface its points lie closest to (the median
+ * over the points of the distance to the nearest vertex, about 1 mm apart on these meshes);
+ * null when none is within 3 mm (made on a slice or the scan, not on a structure).
+ */
+function nearestStructure(layer: MeshLayer, pts: THREE.Vector3[]): number | null {
+  if (!pts.length) return null
+  let best: { id: number; d: number } | null = null
+  for (const [id, mesh] of layer.meshes) {
+    const bb = mesh.geometry.boundingBox
+    if (!bb || !pts.some((p) => bb.distanceToPoint(p) < 3)) continue
+    const pos = mesh.geometry.getAttribute("position") as THREE.BufferAttribute
+    const arr = pos.array as Float32Array
+    const ds = pts.map((p) => {
+      let m = Infinity
+      for (let k = 0; k < arr.length; k += 3) {
+        const dx = arr[k] - p.x, dy = arr[k + 1] - p.y, dz = arr[k + 2] - p.z
+        const d = dx * dx + dy * dy + dz * dz
+        if (d < m) m = d
+      }
+      return Math.sqrt(m)
+    }).sort((a, b) => a - b)
+    const med = ds[Math.floor(ds.length / 2)]
+    if (!best || med < best.d) best = { id, d: med }
+  }
+  return best && best.d <= 3 ? best.id : null
+}
+
+/** a measurement's points (RAS; outlines: every outline point) */
+function probePoints(m: Measurement): THREE.Vector3[] {
+  if (!Array.isArray(m.points_lps)) return []
+  const flat = m.kind === "volume_outlines" ? (m.points_lps as number[][][]).flat() : (m.points_lps as number[][])
+  return flat.map((q) => lpsToRas(q))
+}
+
 /** the Fly view; a lost WebGL context remounts the inner view on a new canvas (same settings) */
 export function FlyView({ seriesUid }: { seriesUid: string }) {
   const mv = useMV()
@@ -152,7 +192,8 @@ export function FlyView({ seriesUid }: { seriesUid: string }) {
   const [gen, setGen] = React.useState(0)
   const [resume, setResume] = React.useState<Snapshot | null>(null)
   const onLost = React.useCallback((snap: Snapshot | null) => { setResume(snap); setGen((g) => g + 1) }, [])
-  return <FlyInner key={gen} seriesUid={seriesUid} init={gen === 0 ? boot : null} resume={gen === 0 ? null : resume} recovered={gen > 0} onLost={onLost} />
+  // a loss before the hand-over was applied (snapshot null) starts from the hand-over again
+  return <FlyInner key={gen} seriesUid={seriesUid} init={resume ? null : boot} resume={resume} recovered={gen > 0} onLost={onLost} />
 }
 
 function FlyInner({ seriesUid, init, resume, recovered, onLost }: {
@@ -197,9 +238,13 @@ function FlyInner({ seriesUid, init, resume, recovered, onLost }: {
 
   // measuring
   const [tool, setTool] = React.useState<Tool3D | null>(null)
-  const [draft, setDraft] = React.useState<PickHit[]>([])
+  const [draft, setDraft] = React.useState<DraftPoint[]>([])
   const [hover, setHover] = React.useState<{ x: number; y: number; source: PickSource; fx?: number; fy?: number } | null>(null)
   const [measures, setMeasures] = React.useState<Measurement[]>([])
+  const [measuresLoaded, setMeasuresLoaded] = React.useState(false)
+  const [autoMsg, setAutoMsg] = React.useState<string | null>(null)
+  /** measurements added to a report from this view (Grow again must not delete them) */
+  const reported = React.useRef(new Set<number>())
   const [selected, setSelected] = React.useState<number | null>(null)
   const [grown, setGrown] = React.useState<Map<string, GrowMesh>>(() => new Map())
   const [grow, setGrow] = React.useState<{ seed: PickHit | null; tol: number; m: Measurement | null; busy: boolean; err: string | null } | null>(null)
@@ -232,6 +277,8 @@ function FlyInner({ seriesUid, init, resume, recovered, onLost }: {
   const meshKey = map ? `${uid}|${map}` : ""
   const meshNow = meshes && meshes.key === meshKey ? meshes : null
 
+  // the hand-over (init: a saved view, something to frame, a picture for a report) is done
+  const handedOver = React.useRef(!init?.view && !init?.frame && !init?.addToReport)
   // the latest settings, for snapshots taken from event handlers (a lost context, Save view)
   const latest = React.useRef<{ map: MapKind | null; fly: FlyState; cutSide: CutSide | null; flip: boolean; customClip: ClipPlane[] | null; onlyMode: OnlyMode; fade: number; showScan: boolean; opacity: number; surface: number; slices3d: boolean; showMeshes: boolean; winId: string | null; layout: LayoutKind; modes: ViewMode[] } | null>(null)
   React.useEffect(() => {
@@ -290,7 +337,8 @@ function FlyInner({ seriesUid, init, resume, recovered, onLost }: {
     const offLost = engine.onContextLost(() => {
       if (!alive || lostTimer) return
       console.warn("[fly] WebGL context lost: reloading the view")
-      const snap = engine.volume ? snapshot() : null
+      // (not yet applied: the saved view / frame / picture for a report, which the remount redoes)
+      const snap = engine.volume && handedOver.current ? snapshot() : null
       setLost(true)
       lostTimer = window.setTimeout(() => onLostRef.current(snap), 300)
     })
@@ -315,6 +363,7 @@ function FlyInner({ seriesUid, init, resume, recovered, onLost }: {
     return () => {
       alive = false
       abort.abort()
+      clearTimeout(lostTimer)
       offState(); offFrame(); offLost()
       engineRef.current = null
       engine.dispose()
@@ -408,7 +457,7 @@ function FlyInner({ seriesUid, init, resume, recovered, onLost }: {
   React.useEffect(() => {
     if (phase !== "ready" || !studyUid) return
     let alive = true
-    listMeasurements(studyUid).then((l) => { if (alive) setMeasures(l.filter((m) => drawable(m, uid))) }).catch(() => {})
+    listMeasurements(studyUid).then((l) => { if (alive) { setMeasures(l.filter((m) => drawable(m, uid))); setMeasuresLoaded(true) } }).catch(() => {})
     return () => { alive = false }
   }, [phase, studyUid, uid, measureTick])
   const growKey = (m: Measurement) => `${m.id}@${m.updated_at}`
@@ -450,7 +499,7 @@ function FlyInner({ seriesUid, init, resume, recovered, onLost }: {
     if (phase !== "ready" || !engine || !tool || !draft.length) return
     const s = engine.bounds().getSize(new THREE.Vector3())
     const pts = draft.map((d) => d.point_ras)
-    const g = draftObject(tool, tool === "diameters" ? squareDiameters(pts) : pts, Math.max(s.x, s.y, s.z))
+    const g = draftObject(tool, tool === "diameters" ? squareDiameters(pts, planeOf(draft)).pts : pts, Math.max(s.x, s.y, s.z))
     engine.measures.add(g)
     engine.render()
     return () => { disposeMeasureGroup(g); engine.render() }
@@ -562,6 +611,34 @@ function FlyInner({ seriesUid, init, resume, recovered, onLost }: {
     return restore(lay, st, m.camera, { animate, shift })
   }, [uid, restore, mv.studies])
 
+  // "Add to report" from outside Fly (decision 2): once the view / measurement is in place and the
+  // surfaces have loaded, a 1x picture with overlays, the item with it, then back where they were
+  const meshReady = React.useRef(false)
+  React.useEffect(() => { meshReady.current = !map || meshNow?.status === "ready" || meshNow?.status === "error" })
+  const openReport = mv.openReport
+  const autoAdd = React.useCallback(async (item: { kind: "view"; view_id: number } | { kind: "measurement"; measurement_id: number }) => {
+    const task = init?.addToReport
+    if (!task) return
+    setAutoMsg("Taking a picture for the report…")
+    try {
+      for (let k = 0; k < 100 && !meshReady.current; k++) await new Promise((r) => setTimeout(r, 300))
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(null))))
+      const e = engineRef.current
+      if (!e) throw new Error("the view closed")
+      const i = Math.max(0, e.viewports.findIndex((v) => v.mode === "free"))
+      const blob = await e.captureViewport(i, 1, { overlays: true })
+      const cap = await uploadCapture(blob, { series_uid: uid, ...(item.kind === "view" ? { view_id: item.view_id } : { measurement_id: item.measurement_id }) })
+      const msg = await addWithPicture(task.reportId, item, cap)
+      if (item.kind === "measurement") reported.current.add(item.measurement_id)
+      handedOver.current = true
+      toast.success(msg || "Added to the report, with a picture from the 3D view", { action: { label: "Open report", onClick: () => openReport(task.reportId) } })
+      task.back?.()
+    } catch (err) {
+      handedOver.current = true
+      toast.error(`Couldn't add it with a picture: ${(err as Error).message}`)
+    } finally { setAutoMsg(null) }
+  }, [init, uid, openReport])
+
   // what was handed over: a saved view, a lost context's settings, or something to frame
   const started = React.useRef(false)
   React.useEffect(() => {
@@ -569,20 +646,30 @@ function FlyInner({ seriesUid, init, resume, recovered, onLost }: {
     started.current = true
     if (resume) { restore(resume.layout, resume.state, null, { animate: false }); return }
     if (init?.view) {
-      getView(init.view.id).then((v) => openView(v, false)).catch((e) => toast.error(`Couldn't open the saved view: ${(e as Error).message}`))
+      const vid = init.view.id
+      getView(vid).then((v) => openView(v, false)).then(() => {
+        if (init.addToReport) autoAdd({ kind: "view", view_id: vid })
+        else handedOver.current = true
+      }).catch((e) => { handedOver.current = true; toast.error(`Couldn't open the saved view: ${(e as Error).message}`) })
     }
-  }, [phase, resume, init, restore, openView])
+  }, [phase, resume, init, restore, openView, autoAdd])
   // a measurement / tag to frame, once it has loaded
   const framed = React.useRef(false)
   React.useEffect(() => {
     const engine = engineRef.current, f = init?.frame
     if (phase !== "ready" || !engine || !f || framed.current) return
+    // the surfaces first (what is around it is chosen from them)
+    if (map && meshNow?.status !== "ready" && meshNow?.status !== "error") return
     let box: THREE.Box3 | null = null
+    let normal: THREE.Vector3 | null = null
+    let probes: THREE.Vector3[] = []
     if (f.kind === "measurement") {
       const m = measures.find((x) => x.id === f.id)
       if (!m) return
       box = measureBox(m, grown.get(growKey(m)))
       if (m.kind === "volume_grow" && !grown.has(growKey(m))) return // wait for its mesh
+      if (m.plane_normal) normal = lpsToRas(m.plane_normal)
+      probes = probePoints(m)
       setSelected(m.id)
     } else {
       const t = tagMarks.find((x) => x.id === f.id)
@@ -592,8 +679,40 @@ function FlyInner({ seriesUid, init, resume, recovered, onLost }: {
     }
     framed.current = true
     const vp = engine.viewports.find((v) => v.mode === "free") ?? engine.viewports[0]
+    const c = box.getCenter(new THREE.Vector3())
+    if (vp.mode === "free" && normal && normal.lengthSq() > 1e-9) {
+      // face its plane (a diameters' or angle's), from the side the camera is on
+      const n = normal.clone().normalize()
+      if (n.dot(vp.persp.position.clone().sub(c)) < 0) n.negate()
+      const up = Math.abs(n.z) > 0.95 ? new THREE.Vector3(0, 1, 0) : new THREE.Vector3(0, 0, 1)
+      vp.place(c.clone().addScaledVector(n, 100), c, up)
+    }
     vp.frame(box, false)
-  }, [phase, init, measures, tagMarks, grown])
+    // what is measured or tagged usually lies inside a structure (a ventricle inside the brain):
+    // show only the structure it was measured on (or the tag sits on); with none, cut away the
+    // half between the camera and it, through its centre. So the view and the picture show it, not the outside
+    // of the brain ("Show only → All" / "No cut" undo it)
+    if (vp.mode === "free") {
+      const on = engine.meshes ? nearestStructure(engine.meshes, probes.length ? probes : [c]) : null
+      if (on != null) setFly((s) => ({ ...s, showOnly: [on] }))
+      else {
+        const n = rasToLps(vp.persp.position.clone().sub(c).normalize())
+        const cl = rasToLps(c)
+        setCutSide(null)
+        setCustomClip([{ normal_lps: n, offset_mm: n[0] * cl[0] + n[1] * cl[1] + n[2] * cl[2] }])
+      }
+    }
+    if (f.kind === "measurement" && init?.addToReport) autoAdd({ kind: "measurement", measurement_id: f.id })
+    else handedOver.current = true
+  }, [phase, init, measures, tagMarks, grown, autoAdd, map, meshNow?.status])
+  // asked to frame something that isn't on this scan's list (another series, deleted)
+  React.useEffect(() => {
+    const f = init?.frame
+    if (!f || framed.current || !measuresLoaded || f.kind !== "measurement" || measures.some((x) => x.id === f.id)) return
+    framed.current = true
+    handedOver.current = true
+    toast.message("That measurement isn't on this scan in 3D, so Fly opened without framing it")
+  }, [init, measures, measuresLoaded])
 
   const chooseLayout = (l: LayoutKind) => { setLayout(l); setModes(modesFor(l)) }
   const chooseMode = (i: number, m: ViewMode) => setModes((ms) => ms.map((x, k) => (k === i ? m : x)))
@@ -602,19 +721,32 @@ function FlyInner({ seriesUid, init, resume, recovered, onLost }: {
 
   // ---- measuring: clicks, the hover marker, keys -----------------------------------------------------
   const chooseTool = (t: Tool3D | null) => { setTool(t); setDraft([]); setHover(null); if (t !== "volume_grow") setGrow(null) }
-  const draftRef = React.useRef<PickHit[]>([])
+  const draftRef = React.useRef<DraftPoint[]>([])
   React.useEffect(() => { draftRef.current = draft })
   const growRef = React.useRef(grow)
   React.useEffect(() => { growRef.current = grow })
   const tolDefault = Math.round(winWidth * 0.12 * 100) / 100
 
   const bumpMeasures = mv.bumpMeasures
-  const finish = React.useCallback(async (t: Tool3D, hits: PickHit[]) => {
+  const finish = React.useCallback(async (t: Tool3D, hits: DraftPoint[]) => {
     if (!series) return
-    const pts = t === "diameters" ? squareDiameters(hits.map((h) => h.point_ras)) : hits.map((h) => h.point_ras)
+    // diameters and angles lie in one plane, sent with them (plane_normal_ras)
+    let pts = hits.map((h) => h.point_ras)
+    let normal: THREE.Vector3 | null = null
+    if (t === "diameters") {
+      normal = planeOf(hits)
+      const sq = squareDiameters(pts, normal)
+      if (!sq.crosses) {
+        setDraft(hits.slice(0, 2))
+        toast.error("The short axis has to cross the long one — click on both sides of it")
+        return
+      }
+      pts = sq.pts
+    } else if (t === "angle") normal = anglePlane(pts)
     try {
       const m = await createMeasurement3D({
         series_uid: series.series_uid, kind: t, points_ras: pts.map((p) => [p.x, p.y, p.z]),
+        ...(normal ? { plane_normal_ras: [normal.x, normal.y, normal.z] } : {}),
         surface_pick: hits.some((h) => h.source === "volume"),
       })
       setDraft([])
@@ -635,8 +767,13 @@ function FlyInner({ seriesUid, init, resume, recovered, onLost }: {
         series_uid: series.series_uid, kind: "volume_grow", points_ras: [[seed.point_ras.x, seed.point_ras.y, seed.point_ras.z]],
         tolerance: tol, surface_pick: seed.source === "volume",
       })
-      if (replace) await deleteMeasurement(replace.id).catch(() => {})
-      setGrow({ seed, tol, m, busy: false, err: null })
+      // the previous try goes, unless it was put in a report meanwhile (that row stays)
+      if (replace && !reported.current.has(replace.id)) await deleteMeasurement(replace.id).catch(() => {})
+      const before = replace?.values?.volume_ml, now = m.values?.volume_ml
+      const leak = before && now && now > before * 1.6
+        ? `From ${before < 1 ? before.toFixed(2) : before.toFixed(1)} to ${now < 1 ? now.toFixed(2) : now.toFixed(1)} mL: the region may have leaked into a neighbouring structure — check the surface, or lower the tolerance`
+        : null
+      setGrow({ seed, tol, m, busy: false, err: leak })
       setSelected(m.id)
       bumpMeasures()
     } catch (e) {
@@ -674,7 +811,8 @@ function FlyInner({ seriesUid, init, resume, recovered, onLost }: {
         runGrow(seed, g?.tol ?? tolDefault, null)
         return
       }
-      const next = [...draftRef.current, hit]
+      vp.camera.updateMatrixWorld()
+      const next = [...draftRef.current, { ...hit, view: vp.ray(x, y).ray.direction.clone(), up: new THREE.Vector3(0, 1, 0).transformDirection(vp.camera.matrixWorld) }]
       if (next.length >= TOOL3D_POINTS[tool]) finish(tool, next)
       else setDraft(next)
     }
@@ -798,6 +936,7 @@ function FlyInner({ seriesUid, init, resume, recovered, onLost }: {
     const box = measureBox(m, grown.get(growKey(m)))
     const c = box.getCenter(new THREE.Vector3())
     if (!project(vp, c)) vp.frame(box, false) // not in view: frame it first
+    reported.current.add(m.id) // (it is going into a report: Grow again keeps it)
     await new Promise((r) => requestAnimationFrame(() => r(null)))
     return takePicture(i, 1, { measurement_id: m.id }, { overlays: true, hint: false })
   }
@@ -992,7 +1131,7 @@ function FlyInner({ seriesUid, init, resume, recovered, onLost }: {
             {tool === "volume_grow" && (
               <>
                 <span>{grow ? "Tolerance" : toolStep(tool, 0)}</span>
-                <label className="flex items-center gap-1.5" title="How far from the brightness at the click a voxel may be and still count (in the scan's units)">
+                <label className="flex items-center gap-1.5" title={`How far from the brightness at the click a voxel may be and still count (${isCT ? "HU" : "relative brightness (no units on MRI)"})`}>
                   ±
                   <Slider className="w-28 data-horizontal:w-28" min={tolStep} max={tolMax} step={tolStep} value={[grow?.tol ?? tolDefault]} aria-label="Grow tolerance"
                     onValueChange={(v) => { const t = Array.isArray(v) ? v[0] : (v as number); setGrow((g) => (g ? { ...g, tol: t } : { seed: null, tol: t, m: null, busy: false, err: null })) }} />
@@ -1011,6 +1150,11 @@ function FlyInner({ seriesUid, init, resume, recovered, onLost }: {
               </>
             )}
             <Button size="icon-xs" variant="ghost" className="text-white/70 hover:bg-white/15" onClick={() => chooseTool(null)} title="Stop measuring (Esc)"><XIcon /></Button>
+          </div>
+        )}
+        {autoMsg && (
+          <div className="pointer-events-none absolute inset-x-0 top-10 z-20 flex justify-center px-2" role="status" aria-live="polite">
+            <span className="flex items-center gap-1.5 rounded bg-sky-600/90 px-2.5 py-1 text-[12px] font-medium text-white"><Loader2Icon className="size-3.5 animate-spin" /> {autoMsg}</span>
           </div>
         )}
         {currentView && ready && !tool && (
@@ -1034,9 +1178,9 @@ function FlyInner({ seriesUid, init, resume, recovered, onLost }: {
             onSelectMeasure={selectMeasure} onDeleteMeasure={removeMeasure} captureMeasure={captureMeasure} onClose={() => setPanelOpen(false)} />
         )}
         {hint && ready && (
-          <div className="pointer-events-auto absolute bottom-2 left-2 max-w-[22rem] rounded-md bg-black/70 px-2.5 py-2 text-[11px] leading-snug text-white/85 ring-1 ring-white/10" role="note" aria-label="Fly controls">
+          <div className="pointer-events-none absolute bottom-2 left-2 max-w-[22rem] rounded-md bg-black/70 px-2.5 py-2 text-[11px] leading-snug text-white/85 ring-1 ring-white/10" role="note" aria-label="Fly controls">
             <div className="mb-1 flex items-center justify-between"><b className="font-medium text-white">Controls</b>
-              <button type="button" className="rounded px-1 text-white/60 hover:bg-white/15" onClick={() => setHint(false)} aria-label="Hide the controls">?</button></div>
+              <button type="button" className="pointer-events-auto rounded px-1 text-white/60 hover:bg-white/15" onClick={() => setHint(false)} aria-label="Hide the controls">?</button></div>
             <ul className="space-y-0.5">
               {CONTROLS_HINT.map((h) => <li key={h.keys}><span className="text-white">{h.keys}</span> — {h.what}</li>)}
             </ul>

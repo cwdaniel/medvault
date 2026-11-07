@@ -16,6 +16,7 @@ import { RichText } from "./rich-text"
 import { prettyName } from "./show-only"
 import { TagsPanel } from "./tags-panel"
 import { MeasurementsPanel } from "./measure-card"
+import { AddToReportButton } from "./add-to-report"
 
 function NoteText({ parts, q }: { parts: NotePart[]; q?: boolean }) {
   return (
@@ -225,7 +226,7 @@ export function SidePanel() {
 
 /** the Measurements tab's "Saved views": this study's Fly views; a click opens Fly on it */
 function SavedViewsList() {
-  const { study, series, openFly } = useMV()
+  const { study, series, openFly, openStudy } = useMV()
   const studyUid = study?.study_uid
   const [got, setGot] = React.useState<{ study: string; list: SavedView[] | null } | null>(null)
   React.useEffect(() => {
@@ -247,14 +248,22 @@ function SavedViewsList() {
         </p>
       )}
       {list?.map((v) => (
-        <button key={v.id} onClick={() => openFly(v.series_uid, { view: { id: v.id } })}
-          className="flex items-center gap-2 rounded-lg border bg-card px-2.5 py-2 text-left transition-colors hover:border-info/60" title="Open this view in Fly">
-          <VideoIcon className="size-3.5 shrink-0 text-muted-foreground" />
-          <span className="min-w-0 flex-1">
-            <span className="block truncate text-[13px] font-medium">{v.name}</span>
-            <span className="block text-[11px] text-muted-foreground">{name.get(v.series_uid) || "Series"}{v.series_uid === series?.series_uid ? " · this series" : ""}</span>
-          </span>
-        </button>
+        <div key={v.id} className="grid gap-1 rounded-lg border bg-card px-2.5 py-2 transition-colors hover:border-info/60">
+          <button onClick={() => openFly(v.series_uid, { view: { id: v.id } })} className="flex items-center gap-2 text-left" title="Open this view in Fly">
+            <VideoIcon className="size-3.5 shrink-0 text-muted-foreground" />
+            <span className="min-w-0 flex-1">
+              <span className="block truncate text-[13px] font-medium">{v.name}</span>
+              <span className="block text-[11px] text-muted-foreground">{name.get(v.series_uid) || "Series"}{v.series_uid === series?.series_uid ? " · this series" : ""}</span>
+            </span>
+          </button>
+          <AddToReportButton compact label="Add to report…" className="justify-self-start" heading="Add this view to a report"
+            description="The fly-through view opens on it for a moment to take its picture, then brings you back here."
+            send={async (rid) => {
+              const back = study.study_uid
+              openFly(v.series_uid, { view: { id: v.id }, addToReport: { reportId: rid, back: () => { openStudy(back, true) } } })
+              return "Taking its picture in the fly-through view…"
+            }} />
+        </div>
       ))}
     </section>
   )

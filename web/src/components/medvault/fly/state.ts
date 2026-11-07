@@ -37,6 +37,9 @@ export type FlyInit = {
   view?: { id: number; mapped?: boolean }
   /** frame a measurement or a tag when the view opens */
   frame?: { kind: "measurement" | "tag"; id: number }
+  /** then take a picture of it (the view, or the framed measurement) and add it to this report
+   * with the picture (spec decision 2), and go `back` to where the patient was */
+  addToReport?: { reportId: number; back?: () => void }
 }
 
 export const FLY_DEFAULT: FlyState = {

@@ -32,19 +32,63 @@ export const drawable = (m: Measurement, seriesUid: string) =>
   m.series_uid === seriesUid && Array.isArray(m.points_lps) && m.points_lps.length > 0
 
 /**
- * Diameters in 3D: the short axis is kept at a right angle to the long one (the server allows
- * 10°; a free click on a surface rarely is). The second short-axis end moves along the long
- * axis direction until the short axis is perpendicular to it.
+ * The plane 3D Diameters lie in: the one through the long axis (a, b) that faces the patient at
+ * the third click, so the short axis is measured across what they see, as on a slice facing
+ * them. The short axis runs along long × view (on screen, at a right angle to the long axis);
+ * the plane's unit normal is long × that (the view direction made perpendicular to the long
+ * axis). If the patient looks along the long axis, the camera's up stands in for the view.
+ * (The plane span(long, view) would put the short axis along the line of sight, i.e. a depth
+ * the patient can't see or click across.)
  */
-export function squareDiameters(p: THREE.Vector3[]): THREE.Vector3[] {
-  if (p.length < 4) return p
-  const a = new THREE.Vector3().subVectors(p[1], p[0])
-  if (a.lengthSq() < 1e-9) return p
-  a.normalize()
-  const d = p[3].clone()
-  const s = new THREE.Vector3().subVectors(d, p[2]).dot(a)
-  d.addScaledVector(a, -s)
-  return [p[0], p[1], p[2], d]
+export function diametersPlane(a: THREE.Vector3, b: THREE.Vector3, view: THREE.Vector3, up: THREE.Vector3): THREE.Vector3 | null {
+  const l = new THREE.Vector3().subVectors(b, a)
+  if (l.lengthSq() < 1e-9) return null
+  l.normalize()
+  const s = new THREE.Vector3().crossVectors(l, view)
+  if (s.lengthSq() < 1e-4) s.crossVectors(l, up)
+  if (s.lengthSq() < 1e-9) return null
+  return new THREE.Vector3().crossVectors(l, s.normalize()).normalize()
+}
+
+/**
+ * Diameters in 3D, in one plane (`n`, see diametersPlane): the short-axis ends are projected into
+ * the plane, then moved along the long axis so the short axis is at a right angle to it and
+ * crosses it, at the clamped projection of the short axis's middle onto the long-axis segment.
+ * `crosses` is false when both short-axis ends are on the same side of the long axis.
+ */
+export function squareDiameters(p: THREE.Vector3[], n: THREE.Vector3 | null): { pts: THREE.Vector3[]; crosses: boolean } {
+  if (p.length < 3 || !n) return { pts: p, crosses: true }
+  const a = p[0], l = new THREE.Vector3().subVectors(p[1], a)
+  const len = l.length()
+  if (len < 1e-6) return { pts: p, crosses: true }
+  l.divideScalar(len)
+  const inPlane = (q: THREE.Vector3) => q.clone().addScaledVector(n, -new THREE.Vector3().subVectors(q, a).dot(n))
+  const c = inPlane(p[2])
+  // the short axis direction: in the plane, at a right angle to the long axis
+  const sdir = new THREE.Vector3().crossVectors(n, l).normalize()
+  if (p.length < 4) {
+    // while placing the 4th point: the first end, moved onto the long axis's perpendicular
+    // through the clamped foot of c
+    const t = THREE.MathUtils.clamp(new THREE.Vector3().subVectors(c, a).dot(l), 0, len)
+    const foot = a.clone().addScaledVector(l, t)
+    return { pts: [p[0], p[1], foot.addScaledVector(sdir, new THREE.Vector3().subVectors(c, foot).dot(sdir))], crosses: true }
+  }
+  const d = inPlane(p[3])
+  const m = c.clone().add(d).multiplyScalar(0.5)
+  const t = THREE.MathUtils.clamp(new THREE.Vector3().subVectors(m, a).dot(l), 0, len)
+  const foot = a.clone().addScaledVector(l, t)
+  const sc = new THREE.Vector3().subVectors(c, foot).dot(sdir), sd = new THREE.Vector3().subVectors(d, foot).dot(sdir)
+  return {
+    pts: [p[0], p[1], foot.clone().addScaledVector(sdir, sc), foot.clone().addScaledVector(sdir, sd)],
+    crosses: sc * sd < 0,
+  }
+}
+
+/** the plane of a 3D angle (its three points), unit normal; null when they are in a line */
+export function anglePlane(p: THREE.Vector3[]): THREE.Vector3 | null {
+  if (p.length < 3) return null
+  const n = new THREE.Vector3().crossVectors(new THREE.Vector3().subVectors(p[0], p[1]), new THREE.Vector3().subVectors(p[2], p[1]))
+  return n.lengthSq() < 1e-9 ? null : n.normalize()
 }
 
 const hexColor = (c: string) => new THREE.Color(c)
@@ -287,5 +331,5 @@ export async function fetchGrowMesh(m: Measurement, signal?: AbortSignal): Promi
 }
 
 /** POST helper kept here so fly-view stays about the UI */
-export const createMeasurement3D = (body: { series_uid: string; kind: Tool3D; points_ras: number[][]; tolerance?: number; surface_pick?: boolean; label?: string }) =>
+export const createMeasurement3D = (body: { series_uid: string; kind: Tool3D; points_ras: number[][]; plane_normal_ras?: number[]; tolerance?: number; surface_pick?: boolean; label?: string }) =>
   api<Measurement>("/api/measurements", { method: "POST", body: JSON.stringify(body) })
