@@ -248,6 +248,8 @@ def do_analyze(body: dict = Body(...)):
     if not db.one("SELECT 1 x FROM studies WHERE study_uid=?", (uid,)):
         raise HTTPException(404)
     steps = body.get("steps") or list(jobs.DEFAULT_STEPS)
+    if "totalseg_mr" in steps and any(jobs.segment_pending(u) for u in body.get("series_uids") or []):
+        raise HTTPException(409, "Structure mapping is already queued or running for this series")
     return {"job": jobs.enqueue_analysis(uid, body.get("series_uids"), steps)}
 
 
@@ -257,6 +259,8 @@ def segment(uid: str):
     total_mr, for the 3D view's "show only" choices. Runs on the AI worker like any analysis."""
     s = _series_or_404(uid)
     reason = analysis.can_segment_mr(s)
+    if reason == analysis.HIDDEN_REASON:
+        raise HTTPException(400, reason)
     if reason:
         raise HTTPException(400, f"Can't map structures on this series: {reason}")
     jid = jobs.enqueue_segment(s["study_uid"], uid)

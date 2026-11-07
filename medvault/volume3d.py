@@ -467,6 +467,26 @@ def ensure_labels(uid):
         return labels_path(uid), json.loads(labels_json_path(uid).read_text())
 
 
+def labels_current(uid):
+    """True if labels.nii.gz/json exist, no refusal marker, the labels are on the grid of the
+    served volume.nii.gz and that volume's DICOM stamp still matches the series. Read-only:
+    builds nothing."""
+    row = _row(uid)
+    if not row or _is_ct(row):
+        return False
+    try:
+        if labels_failed_path(uid).exists():
+            return False
+        vol = _dir(uid) / "volume.nii.gz"
+        if not (labels_path(uid).exists() and labels_json_path(uid).exists() and vol.exists()):
+            return False
+        if json.loads((_dir(uid) / "volume.json").read_text()) != _series_stamp(row):
+            return False
+        return _same_grid(_info(labels_path(uid)), _info(vol))
+    except Exception:
+        return False
+
+
 def backfill():
     """Build labels for analysed CT (and segmented MR) series that have masks but no labels."""
     built, failed, needs = [], [], []

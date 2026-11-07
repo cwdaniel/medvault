@@ -52,8 +52,17 @@ def enqueue_analysis(study_uid, series_uids=None, steps=DEFAULT_STEPS):
     "summary"."""
     study = db.one("SELECT description FROM studies WHERE study_uid=?", (study_uid,))
     jid = db.new_job("analyze", (study or {}).get("description") or study_uid, "Waiting for the AI")
-    if "totalseg_mr" in steps and series_uids:
-        _mr_mark(series_uids, jid)
+    if "totalseg_mr" in steps:
+        if series_uids:
+            _mr_mark(series_uids, jid)
+        else:
+            try:  # claim the auto-pick now, so POST /segment answers 409 while it is queued
+                pick = analysis.mr_auto_pick(study_uid)
+            except Exception:
+                log.exception("MR auto-pick failed")
+                pick = None
+            if pick:
+                _mr_mark([pick], jid)
     _ai_q.put((jid, study_uid, series_uids, tuple(steps)))
     return jid
 
@@ -123,6 +132,8 @@ def run_analysis(jid, study_uid, series_uids, steps):
                     pick = None
                 mr_targets = {pick} if pick else set()
                 _mr_mark(mr_targets, jid)
+                # nothing changed since the last run: keep the labels, don't re-segment
+                mr_targets = {u for u in mr_targets if not analysis.mr_labels_current(u)}
         errors = []
         vision_dead = False
         for k, s in enumerate(series):

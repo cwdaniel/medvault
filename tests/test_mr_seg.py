@@ -337,3 +337,108 @@ def test_default_steps_include_mr():
     assert "totalseg_mr" in jobs.DEFAULT_STEPS
     import inspect
     assert inspect.signature(jobs.enqueue_analysis).parameters["steps"].default == jobs.DEFAULT_STEPS
+
+
+# ---------------------------------------------------------------------------
+# review fixes: untitled 3D T1s, no needless re-segmentation, hidden, claims
+# ---------------------------------------------------------------------------
+
+def test_auto_pick_finds_bravo_without_t1_in_name(mv):
+    _write_plain(mv, "FL", "AX FLAIR", 30, 5.0, study="S3", number=2)
+    _write_plain(mv, "LOC", "LOCALIZER", 40, 1.0, study="S3", number=3)
+    bravo = _write_plain(mv, "BR", "FSPGR BRAVO", 160, 1.0, study="S3", number=4)
+    assert analysis.mr_auto_pick("S3") == bravo
+
+
+def test_auto_pick_tiers_and_exclusions(mv):
+    # unnamed leftovers are a last resort, but excluded names never qualify
+    _write_plain(mv, "LOC", "SURVEY", 60, 1.0, study="S4", number=1)
+    _write_plain(mv, "CAL", "ASSET calibration", 60, 1.0, study="S4", number=2)
+    _write_plain(mv, "MPR", "BRAVO_MPR_ax", 60, 1.0, study="S4", number=3)
+    assert analysis.mr_auto_pick("S4") is None
+    odd = _write_plain(mv, "ODD", "BRAIN STUFF", 40, 2.0, study="S4", number=4)
+    assert analysis.mr_auto_pick("S4") == odd
+    _write_plain(mv, "FL", "AX FLAIR", 50, 3.0, study="S4", number=5)
+    assert analysis.mr_auto_pick("S4") == "FL"  # a known kind beats a leftover
+    _write_plain(mv, "VB", "VIBE", 30, 3.0, study="S4", number=6)
+    assert analysis.mr_auto_pick("S4") == "VB"  # 3D token beats a 2D kind
+    _write_plain(mv, "T1", "SAG T1 3D", 25, 1.0, study="S4", number=7)
+    db.execute("UPDATE series SET num_files=200 WHERE series_uid='T1'")
+    assert analysis.mr_auto_pick("S4") == "T1"  # t1_3d beats all
+
+
+def test_auto_pick_negative_spacing_between_slices(mv):
+    # a negative SpacingBetweenSlices (some Philips headers) must not win the voxel tiebreak
+    a = _write_plain(mv, "A", "AX FLAIR", 30, 3.0, study="S5", number=1)
+    b = _write_plain(mv, "B", "AX FLAIR", 30, 3.0, study="S5", number=2)
+    import pathlib
+    import pydicom
+    for uid, sp in ((a, -4.0), (b, 2.0)):
+        for p in pathlib.Path(db.one("SELECT path FROM series WHERE series_uid=?", (uid,))["path"]).glob("*.dcm"):
+            ds = pydicom.dcmread(p)
+            ds.SpacingBetweenSlices = sp
+            ds.save_as(p)
+    imaging._index_cache.clear()
+    assert analysis.mr_auto_pick("S5") == b  # |2| < |-4|
+
+
+def test_segment_hidden_series_is_400(mv, fake_totalseg, client):
+    _drain()
+    uid = _write_head(mv, thick="1.0")
+    db.execute("UPDATE series SET hidden=1 WHERE series_uid=?", (uid,))
+    r = client.post(f"/api/series/{uid}/segment")
+    assert r.status_code == 400 and "hidden" in r.json()["detail"] and "unhide" in r.json()["detail"]
+    assert jobs._ai_q.empty()
+
+
+def test_auto_path_skips_up_to_date_labels(mv, fake_totalseg, monkeypatch):
+    _drain()
+    t1 = _write_head(mv, "T1", "SAG T1 3D", thick="1.0", number=1)
+    calls = []
+    real = analysis.totalseg_mr_series
+    monkeypatch.setattr(analysis, "totalseg_mr_series",
+                        lambda uid, progress=None: calls.append(uid) or real(uid, progress))
+
+    def auto():
+        jobs.enqueue_analysis(STUDY, None, ("totalseg_mr",))
+        jobs.run_analysis(*jobs._ai_q.get())
+
+    auto()
+    assert calls == [t1] and (_rd(t1) / "labels.nii.gz").exists()
+    auto()
+    assert calls == [t1]  # nothing changed: labels kept, not re-segmented
+    assert (_rd(t1) / "labels.nii.gz").exists()
+    # the DICOM changed: stamp differs, so it runs again
+    import os, pathlib
+    p = next(pathlib.Path(db.one("SELECT path FROM series WHERE series_uid=?", (t1,))["path"]).glob("*.dcm"))
+    os.utime(p, ns=(p.stat().st_atime_ns, p.stat().st_mtime_ns + 5_000_000_000))
+    auto()
+    assert calls == [t1, t1]
+    # a refusal marker also forces a re-run
+    volume3d.labels_failed_path(t1).write_text("{}")
+    auto()
+    assert calls == [t1, t1, t1]
+    # explicit POST /segment always re-runs even when current
+    jobs.enqueue_analysis(STUDY, [t1], ("totalseg_mr",))
+    jobs.run_analysis(*jobs._ai_q.get())
+    assert calls == [t1, t1, t1, t1]
+    jobs.enqueue_analysis(STUDY, [t1], ("totalseg_mr",))
+    jobs.run_analysis(*jobs._ai_q.get())
+    assert len(calls) == 5
+
+
+def test_auto_enqueue_claims_pick_and_analyze_respects_it(mv, fake_totalseg, client):
+    _drain()
+    t1 = _write_head(mv, "T1", "SAG T1 3D", thick="1.0", number=1)
+    jid = jobs.enqueue_analysis(STUDY, None, ("totalseg_mr",))
+    assert jobs.segment_pending(t1) == jid
+    assert client.post(f"/api/series/{t1}/segment").status_code == 409
+    r = client.post("/api/analyze", json={"study_uid": STUDY, "series_uids": [t1],
+                                          "steps": ["totalseg_mr"]})
+    assert r.status_code == 409
+    jobs.run_analysis(*jobs._ai_q.get())
+    assert jobs.segment_pending(t1) is None
+    r = client.post("/api/analyze", json={"study_uid": STUDY, "series_uids": [t1],
+                                          "steps": ["totalseg_mr"]})
+    assert r.status_code == 200
+    _drain()

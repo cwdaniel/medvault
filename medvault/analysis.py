@@ -327,9 +327,14 @@ def totalseg_series(series_uid, progress=None):
 # TotalSegmentator on MR (total_mr): labels for the 3D view
 # ---------------------------------------------------------------------------
 
-# classify() kinds never picked automatically: diffusion / maps / susceptibility, and None
-# (scouts, localizers, derived reformats, unknown)
-_MR_AUTO_SKIP = {None, "adc", "dwi", "swi"}
+# classify() kinds never picked automatically: diffusion / maps / susceptibility
+_MR_AUTO_SKIP = {"adc", "dwi", "swi"}
+# series classify() could not name (kind None) are last-resort candidates unless the
+# description says they are not an anatomical stack
+_MR_NOT_ANATOMY = re.compile(r"localiz|localis|scout|survey|calibrat|paperwork|protocol|recon|"
+                             r"_mpr(?!age)|(?<![a-z0-9])b0(?![a-z0-9])", re.I)
+# names of 3D anatomical acquisitions that often lack "t1" in the description
+_MR_3D_NAME = re.compile(r"(?<![a-z])(bravo|spgr|fspgr|vibe|cube|space|tfe|mprage|3d)", re.I)
 
 
 def _mr_candidate(row, study):
@@ -343,8 +348,13 @@ def _mr_candidate(row, study):
     except Exception:
         return None
     info = classify(row, study, head)
+    desc = row.get("description") or ""
     if info.kind in _MR_AUTO_SKIP:
         return None
+    if info.kind is None:
+        image_type = [str(v).upper() for v in (getattr(head, "ImageType", None) or [])]
+        if _MR_NOT_ANATOMY.search(desc) or "DERIVED" in image_type or "SECONDARY" in image_type:
+            return None
     n = len(idx.entries)
 
     def num(v, default):
@@ -353,17 +363,20 @@ def _mr_candidate(row, study):
         except (TypeError, ValueError):
             return default
 
-    thick = num(getattr(head, "SliceThickness", None), 99.0)
+    thick = abs(num(getattr(head, "SliceThickness", None), 99.0))
     try:
         px = [float(v) for v in head.PixelSpacing]
     except Exception:
         px = [1.0, 1.0]
-    voxel = px[0] * px[1] * num(getattr(head, "SpacingBetweenSlices", None), thick)
+    voxel = px[0] * px[1] * abs(num(getattr(head, "SpacingBetweenSlices", None), thick))
     num_ = row.get("series_number")
-    # 1) a 3D T1, 2) before contrast, 3) thinnest slices / most slices / smallest voxels
+    num_ = num_ if num_ is not None else 10**9
+    # 1) a 3D T1, 2) a 3D-named anatomical stack, 3) other known kinds, 4) unnamed leftovers;
+    # then before contrast, thinnest slices / most slices / smallest voxels
     if info.kind == "t1_3d":
-        return (0, info.contrast, thick, -n, voxel, num_ if num_ is not None else 10**9)
-    return (1, info.contrast, -n, voxel, thick, num_ if num_ is not None else 10**9)
+        return (0, info.contrast, thick, -n, voxel, num_)
+    tier = 1 if _MR_3D_NAME.search(desc) else 3 if info.kind is None else 2
+    return (tier, info.contrast, -n, voxel, thick, num_)
 
 
 def mr_auto_pick(study_uid):
@@ -381,18 +394,29 @@ def mr_auto_pick(study_uid):
     return best[1] if best else None
 
 
+HIDDEN_REASON = "This series is hidden — unhide it first"
+
+
 def can_segment_mr(row):
     """None if totalseg_mr_series can run on this series, else a plain-language reason."""
     if not row:
         return "series not found"
     if (row.get("modality") or "").upper() != "MR":
         return f"structure mapping on demand is for MR series (this series is {row.get('modality') or 'unknown'})"
+    if row.get("hidden"):
+        return HIDDEN_REASON
     reason = volume3d.why_not(row)
     if reason:
         return reason
     if not totalseg_available():
         return "TotalSegmentator is not installed (see README step 4)"
     return None
+
+
+def mr_labels_current(series_uid):
+    """True when the series already has a usable structure map: labels exist, no refusal
+    marker, they are on the served volume's grid and the volume's DICOM stamp is unchanged."""
+    return volume3d.labels_current(series_uid)
 
 
 def totalseg_mr_series(series_uid, progress=None):
