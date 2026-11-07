@@ -276,3 +276,35 @@ def test_deleted_tag_heading(pair):
     rid = _report(c, [t["id"]])
     c.delete(f"/api/tags/{t['id']}")
     assert "Deleted tag This tag was deleted." in _flat(report_pdf.build_pdf(rid))
+
+
+def test_snapshot_route(pair):
+    c = pair
+    t = _mk(c)
+    r = c.get(f"/api/tags/{t['id']}/snapshot.png?size=160")
+    assert r.status_code == 200 and r.headers["content-type"] == "image/png"
+    im = np.asarray(Image.open(io.BytesIO(r.content)).convert("RGB"))
+    assert im.shape[:2] == (160, 160) and (im == [255, 0, 0]).all(axis=2).sum() > 50
+    # the same spot on the other date, and what that date is
+    r2 = c.get(f"/api/tags/{t['id']}/snapshot.png?mapped=1&size=160")
+    assert r2.status_code == 200 and r2.content != r.content
+    info = c.get(f"/api/tags/{t['id']}/mapped").json()["mapped"]
+    assert info["series_uid"] == "UE" and info["date"] == "2024-02-06" and info["study_uid"] == "SE"
+    # quality off -> no mapped snapshot
+    sid = c.get("/api/compare/sets").json()[0]["id"]
+    c.post(f"/api/compare/sets/{sid}/members/UE/quality", json={"flag": "off"})
+    assert c.get(f"/api/tags/{t['id']}/snapshot.png?mapped=1").status_code == 404
+    assert c.get(f"/api/tags/{t['id']}/mapped").json() == {"mapped": None}
+    assert c.get("/api/tags/999999/snapshot.png").status_code == 404
+
+
+def test_tags3d_route(pair):
+    c = pair
+    t = _mk(c)
+    own = c.get("/api/series/UR/tags3d").json()
+    assert [x["tag"]["id"] for x in own] == [t["id"]] and own[0]["mapped"] is False
+    assert own[0]["point_lps"] == t["point_lps"] and len(own[0]["outline_lps"]) == 4
+    other = c.get("/api/series/UE/tags3d").json()
+    assert len(other) == 1 and other[0]["mapped"] is True and other[0]["from_date"] == "2026-01-30"
+    assert np.linalg.norm(np.subtract(other[0]["point_lps"], t["point_lps"])) > 1
+    assert c.get("/api/series/nope/tags3d").status_code == 404

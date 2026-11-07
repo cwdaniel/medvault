@@ -16,11 +16,11 @@ import re
 import numpy as np
 import pydicom
 from fastapi import APIRouter, Body
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 
 from .. import db, imaging
 from ..compare import store as compare_store
-from . import geometry, mapping, store
+from . import geometry, mapping, render, store
 from .images import Bad as _Bad, entry as _entry, geoms as _geoms, index_of as _index_of
 
 log = logging.getLogger("medvault.tags.api")
@@ -297,6 +297,49 @@ def _locate(tag_id, series_uid):
     return {"image_index": best[1], "x": x, "y": y}
 
 
+def _mapped_target(tag, sets=None):
+    """(series_uid, mapping) of the first linked series (newest compare set first) whose images
+    show the mapped tag — the "same spot on the other date" — or None."""
+    if tag.get("point_lps") is None:
+        return None
+    sets = compare_store.list_sets() if sets is None else sets
+    for other in mapping.linked_series(tag["series_uid"], sets):
+        m = mapping.map_tag(tag, other, sets)
+        if m and render.pick_image(_mapped_geo(tag, m), other) is not None:
+            return other, m
+    return None
+
+
+def _mapped_info(tag_id):
+    t = _tag_or_404(tag_id)
+    hit = _mapped_target(t)
+    if hit is None:
+        return {"mapped": None}
+    uid, m = hit
+    s = db.one("SELECT study_uid FROM series WHERE series_uid=?", (uid,)) or {}
+    st = db.one("SELECT study_date FROM studies WHERE study_uid=?", (s.get("study_uid"),)) or {}
+    return {"mapped": {"series_uid": uid, "study_uid": s.get("study_uid"),
+                       "date": _date(st.get("study_date")), "set_id": m["set_id"],
+                       "quality_state": m["quality_state"]}}
+
+
+def _tags3d(uid):
+    """Tags to draw in the series' 3D view (LPS mm): its own tags with geometry, plus tags of
+    linked series mapped onto it through a ready compare set (flagged, always approximate)."""
+    _series(uid)
+    out = [{"tag": t, "point_lps": t["point_lps"], "outline_lps": t.get("outline_lps"),
+            "mapped": False} for t in store.tags_for_series(uid) if t.get("point_lps") is not None]
+    sets = compare_store.list_sets()
+    for src in mapping.linked_series(uid, sets):
+        for t in store.tags_for_series(src):
+            m = mapping.map_tag(t, uid, sets)
+            if m:
+                out.append({"tag": t, "point_lps": m["point_lps"], "outline_lps": m["outline_lps"],
+                            "mapped": True, "from_date": _from_date(t),
+                            "quality_state": m["quality_state"], "set_id": m["set_id"]})
+    return out
+
+
 # ---- routes -------------------------------------------------------------------------------
 
 @router.get("/series/{uid}/geometry/{i}")
@@ -396,3 +439,34 @@ def delete_tag(tag_id: int):
 @router.get("/tags/{tag_id}/locate")
 def locate_tag(tag_id: int, series: str | None = None):
     return _guard(lambda: _locate(tag_id, series))
+
+
+@router.get("/series/{uid}/tags3d")
+def series_tags3d(uid: str):
+    return _guard(lambda: _tags3d(uid))
+
+
+@router.get("/tags/{tag_id}/mapped")
+def tag_mapped(tag_id: int):
+    return _guard(lambda: _mapped_info(tag_id))
+
+
+@router.get("/tags/{tag_id}/snapshot.png")
+def tag_snapshot(tag_id: int, mapped: int = 0, size: int = 1024):
+    """The tag drawn on the image that shows it best (render.tag_snapshot); mapped=1: the same
+    spot on the other date (first linked series that shows it; 404 when there is none)."""
+    try:
+        t = _tag_or_404(tag_id)
+        size = max(64, min(int(size), 1024))
+        if mapped:
+            hit = _mapped_target(t)
+            if hit is None:
+                raise _Bad("this tag is not shown on another date", 404)
+            png = render.tag_snapshot(t, hit[0], hit[1], max_size=size)
+        else:
+            png = render.tag_snapshot(t, max_size=size)
+    except _Bad as e:
+        return _err(str(e), e.status)
+    except (ValueError, OSError) as e:
+        return _err(str(e) or "image unavailable", 404)
+    return Response(png, media_type="image/png", headers={"Cache-Control": "no-cache"})
