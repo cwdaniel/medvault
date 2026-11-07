@@ -243,7 +243,11 @@ def replace_file(tmp, out):
 def write_atomic(write, out):
     """write(tmp_path) next to out, then move it into place, so no half-written file is ever
     served; the temp file is removed if anything fails."""
-    tmp = out.with_name(out.name.replace(".nii.gz", f".partial{threading.get_ident()}.nii.gz"))
+    tag = f".partial{threading.get_ident()}"
+    if out.name.endswith(".nii.gz"):
+        tmp = out.with_name(out.name[: -len(".nii.gz")] + tag + ".nii.gz")
+    else:  # any other file (e.g. the mesh .bin/.json): never let tmp == out
+        tmp = out.with_name(out.stem + tag + out.suffix)
     try:
         write(tmp)
         replace_file(tmp, out)

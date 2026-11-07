@@ -5,13 +5,14 @@ import queue
 import threading
 import traceback
 
-from . import analysis, config, db, importer, ollama_client, synthseg
+from . import analysis, config, db, importer, meshes, ollama_client, synthseg
 
 log = logging.getLogger("medvault.jobs")
 
 _import_q = queue.Queue()
 _ai_q = queue.Queue()
 _compare_q = queue.Queue()
+_mesh_q = queue.Queue()
 
 DEFAULT_STEPS = ("vision", "totalseg", "totalseg_mr", "summary")
 # Run AI / auto-analysis with DEFAULT_STEPS also does "synthseg" (brain detail) - decided when
@@ -293,7 +294,67 @@ def _compare_worker():
         run_compare(jid, set_id)
 
 
+# (series_uid, label map) -> job id of a queued / running mesh build (GET .../meshes/{map}.json
+# answers 202 with this id instead of queueing a second build)
+_mesh_pending = {}
+
+
+def meshes_pending(series_uid, label_map):
+    """Job id of a queued or running mesh build for this series and map, else None."""
+    with _mr_lock:
+        return _mesh_pending.get((series_uid, label_map))
+
+
+def enqueue_meshes(series_uid, label_map):
+    """Queue a smooth-surface build (medvault/meshes.py) for one series and label map; returns
+    the job id, or the id of the build already queued/running for it."""
+    key = (series_uid, label_map)
+    with _mr_lock:
+        if _mesh_pending.get(key):
+            return _mesh_pending[key]
+        _mesh_pending[key] = 0  # reserved while the job row is created
+    try:
+        row = db.one("SELECT description FROM series WHERE series_uid=?", (series_uid,)) or {}
+        what = "brain" if label_map == "brain" else "organ"
+        jid = db.new_job("meshes", f"{row.get('description') or series_uid} ({what} surfaces)",
+                         "Waiting to build the 3D surfaces")
+    except Exception:
+        with _mr_lock:
+            _mesh_pending.pop(key, None)
+        raise
+    with _mr_lock:
+        _mesh_pending[key] = jid
+    _mesh_q.put((jid, series_uid, label_map))
+    return jid
+
+
+def run_meshes(jid, series_uid, label_map):
+    """One mesh job (the worker loop body); never raises. The claim is released at the end."""
+    try:
+        db.update_job(jid, "running", "Building the 3D surfaces")
+
+        def prog(frac, msg):
+            db.update_job(jid, progress=frac, message=msg)
+
+        meshes.build(series_uid, label_map, prog)
+        idx = meshes.cached(series_uid, label_map) or {}
+        db.update_job(jid, "done", f"Built {len(idx.get('labels') or [])} 3D surfaces", 1)
+    except Exception as e:
+        log.exception("mesh build failed")
+        db.update_job(jid, "error", f"The 3D surfaces could not be built: {e}", 1)
+    finally:
+        with _mr_lock:
+            if _mesh_pending.get((series_uid, label_map)) == jid:
+                del _mesh_pending[(series_uid, label_map)]
+
+
+def _mesh_worker():
+    while True:
+        run_meshes(*_mesh_q.get())
+
+
 def start():
+    threading.Thread(target=_mesh_worker, daemon=True, name="mesh-worker").start()
     threading.Thread(target=_compare_worker, daemon=True, name="compare-worker").start()
     threading.Thread(target=_import_worker, daemon=True, name="import-worker").start()
     threading.Thread(target=_ai_worker, daemon=True, name="ai-worker").start()

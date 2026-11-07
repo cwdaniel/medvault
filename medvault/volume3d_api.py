@@ -1,6 +1,7 @@
 """FastAPI router for the 3D viewer's data: /api/series/{uid}/volume.nii.gz, labels.nii.gz,
 labels.json, and the SynthSeg brain map (synthseg-labels.nii.gz / .json / -colors.json,
-synthseg-volumes.json). See volume3d and synthseg for the geometry rules.
+synthseg-volumes.json), and the smooth structure meshes of the fly view
+(meshes/{body|brain}.json + .bin). See volume3d and synthseg for the geometry rules.
 
 The .nii.gz files are sent as plain application/octet-stream with no Content-Encoding: the
 browser must hand the raw gzip bytes to NiiVue, which decompresses them itself. (A
@@ -12,7 +13,7 @@ import logging
 from fastapi import APIRouter
 from fastapi.responses import FileResponse, JSONResponse
 
-from . import analysis, db, synthseg, volume3d
+from . import analysis, db, meshes, synthseg, volume3d
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api")
@@ -134,3 +135,49 @@ def synthseg_volumes(uid: str):
         return JSONResponse(json.loads(synthseg.volumes_path(uid).read_text()), headers=_HEADERS)
     except (OSError, ValueError):
         return _err(_NO_BRAIN)
+
+
+# ---------------------------------------------------------------------------
+# smooth structure meshes (medvault/meshes.py) for the fly-through view
+# ---------------------------------------------------------------------------
+
+def _mesh_source(uid, label_map):
+    """None when the map's label file is there and current, else the error response."""
+    if label_map == "body":
+        got, err = _labels(uid)
+        if err:
+            return err
+        if not got:
+            return _err("No structure labels for this series (only analysed CT scans and MRIs with mapped structures have them)")
+        return None
+    if label_map == "brain":
+        return _brain(uid)[1]
+    return _err(f"Unknown structure map {label_map!r} (use body or brain)")
+
+
+@router.get("/series/{uid}/meshes/{label_map}.json")
+def meshes_index(uid: str, label_map: str):
+    """200 with the mesh index when the cache is current; 202 {"job_id"} while it is built
+    (a background job, queued here on first request)."""
+    err = _mesh_source(uid, label_map)
+    if err:
+        return err
+    idx = meshes.cached(uid, label_map)
+    if idx is not None:
+        return JSONResponse(idx, headers=_HEADERS)
+    why = meshes.failed(uid, label_map)
+    if why:
+        return _err(f"The 3D surfaces could not be built: {why}", 500)
+    from . import jobs
+    return JSONResponse({"job_id": jobs.enqueue_meshes(uid, label_map)}, 202, headers=_HEADERS)
+
+
+@router.get("/series/{uid}/meshes/{label_map}.bin")
+def meshes_bin(uid: str, label_map: str):
+    err = _mesh_source(uid, label_map)
+    if err:
+        return err
+    if meshes.cached(uid, label_map) is None:
+        return _err("The 3D surfaces are not built yet; ask for meshes/" + label_map + ".json first")
+    return FileResponse(meshes.bin_path(uid, label_map), media_type="application/octet-stream",
+                        headers=dict(_HEADERS))
