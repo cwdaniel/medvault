@@ -32,17 +32,28 @@ def client(mv, monkeypatch):
     return TestClient(medapp.app)
 
 
-@pytest.fixture
-def pair(mv, client):
+def _pair(mv, client, earlier_scanner=None):
     v = phantom(shape=(40, 40, 40), spacing=(1.5, 1.5, 1.5))
     for tag, date, org in (("R", "20260130", (0, 0, 0)), ("E", "20240206", (3, -2, 2))):
+        kw = earlier_scanner if tag == "E" and earlier_scanner else {}
         write_series(mv, study_uid=f"S{tag}", series_uid=f"U{tag}", study_date=date,
                      study_desc="MRI BRAIN", series_desc="T1 MPRAGE 3D", volume=v,
-                     spacing=(1.5, 1.5, 1.5), origin=org)
+                     spacing=(1.5, 1.5, 1.5), origin=org, **kw)
     r = client.post("/api/compare/sets", json={"reference_series_uid": "UR",
                                                "earlier_series_uids": ["UE"]})
     assert r.status_code == 200, r.text
     return client
+
+
+@pytest.fixture
+def pair(mv, client):
+    return _pair(mv, client)
+
+
+@pytest.fixture
+def pair_ge(mv, client):
+    """Same pair, but the earlier scan is from another scanner."""
+    return _pair(mv, client, dict(manufacturer="GE", model="Signa"))
 
 
 def _mk(c, **kw):
@@ -194,9 +205,9 @@ def test_nearby_structure(pair):
     assert tag_render.nearby_structure({**tag, "point_lps": None}) is None
 
 
-def test_sample_pdf(pair):
+def test_sample_pdf(pair_ge):
     """Always builds a two-block report; saves it when MEDVAULT_SAMPLE_PDF names a path."""
-    c = pair
+    c = pair_ge
     t1 = _mk(c, title="Bright spot near the ventricle")
     t2 = _mk(c, title="Removed tag", image_index=12, point_px=[10, 10], outline_px=None)
     c.put(f"/api/tags/{t1['id']}", json={"status": "asked"})
@@ -208,3 +219,60 @@ def test_sample_pdf(pair):
     if os.environ.get("MEDVAULT_SAMPLE_PDF"):
         with open(os.environ["MEDVAULT_SAMPLE_PDF"], "wb") as f:
             f.write(pdf)
+
+
+def test_cover_lists_mapped_studies(pair):
+    c = pair
+    rid = _report(c, [_mk(c)["id"]])
+    t = _flat(report_pdf.build_pdf(rid))
+    cover = t[t.index("Studies compared"):t.index("Bright spot")]
+    assert "2026-01-30" in cover and "2024-02-06" in cover
+    # when the mapped snapshot isn't rendered its study isn't listed
+    sid = c.get("/api/compare/sets").json()[0]["id"]
+    c.post(f"/api/compare/sets/{sid}/members/UE/quality", json={"flag": "off"})
+    t = _flat(report_pdf.build_pdf(rid))
+    assert "2024-02-06" not in t[t.index("Studies compared"):t.index("Bright spot")]
+
+
+def test_caveat_only_when_it_applies(pair):
+    c = pair
+    rid = _report(c, [_mk(c)["id"]])
+    assert "made on different machines" not in _flat(report_pdf.build_pdf(rid))   # tag-only, one scanner
+    sid = c.get("/api/compare/sets").json()[0]["id"]
+    c.post(
+        f"/api/reports/{rid}/items",
+        json={"set_id": sid, "earlier_series_uids": ["UE"], "plane": "axial", "image_index": 20})
+    assert "made on different machines" in _flat(report_pdf.build_pdf(rid))      # has a compare item
+
+
+def test_caveat_for_mapped_snapshot_from_other_scanner(pair_ge):
+    c = pair_ge
+    rid = _report(c, [_mk(c)["id"]])
+    t = _flat(report_pdf.build_pdf(rid))
+    assert "made on different machines" in t and "GE Signa" in t
+
+
+def test_put_item_validates_kind_and_tag(pair):
+    c = pair
+    t = _mk(c)
+    rid = c.post("/api/reports", json={"title": "Appt"}).json()["id"]
+    iid = _tag_item(c, rid, t["id"])
+    url = f"/api/reports/{rid}/items/{iid}"
+    assert c.put(url, json={"kind": "bogus"}).status_code == 400
+    assert c.put(url, json={"tag_id": "x"}).status_code == 400
+    assert c.put(url, json={"tag_id": 999}).status_code == 404
+    assert c.put(url, json={"tag_id": None}).status_code == 400
+    assert c.put(url, json={"tag_id": t["id"]}).status_code == 200
+    sid = c.get("/api/compare/sets").json()[0]["id"]
+    cid = c.post(f"/api/reports/{rid}/items", json={
+        "set_id": sid, "earlier_series_uids": ["UE"]}).json()["id"]
+    assert c.put(f"/api/reports/{rid}/items/{cid}", json={"tag_id": t["id"]}).status_code == 400
+    assert c.put(f"/api/reports/{rid}/items/{cid}", json={"note": "ok"}).status_code == 200
+
+
+def test_deleted_tag_heading(pair):
+    c = pair
+    t = _mk(c, title="Secret title")
+    rid = _report(c, [t["id"]])
+    c.delete(f"/api/tags/{t['id']}")
+    assert "Deleted tag This tag was deleted." in _flat(report_pdf.build_pdf(rid))

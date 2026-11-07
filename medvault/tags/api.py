@@ -12,7 +12,6 @@ import logging
 import math
 import os
 import re
-from functools import lru_cache
 
 import numpy as np
 import pydicom
@@ -22,6 +21,7 @@ from fastapi.responses import JSONResponse
 from .. import db, imaging
 from ..compare import store as compare_store
 from . import geometry, mapping, store
+from .images import Bad as _Bad, entry as _entry, geoms as _geoms, index_of as _index_of
 
 log = logging.getLogger("medvault.tags.api")
 router = APIRouter(prefix="/api")
@@ -36,12 +36,6 @@ PALETTE = ("#ef4444", "#f59e0b", "#22c55e", "#06b6d4", "#3b82f6", "#a855f7", "#e
 _HEX = re.compile(r"#[0-9a-fA-F]{6}")
 EDITABLE = ("title", "note", "question", "status", "answer", "color")
 _NO_STORE = {"Cache-Control": "no-store"}
-
-
-class _Bad(Exception):
-    def __init__(self, msg, status=400):
-        super().__init__(msg)
-        self.status = status
 
 
 def _err(msg, status=400):
@@ -81,41 +75,6 @@ def _date(v):
 
 
 # ---- per-image facts ----------------------------------------------------------------------
-
-@lru_cache(maxsize=4096)
-def _file_facts(path_str, mtime_ns):
-    ds = pydicom.dcmread(path_str, stop_before_pixels=True, force=True)
-    return str(ds.get("SOPInstanceUID") or ""), int(ds.Rows), int(ds.Columns)
-
-
-def _entry(uid, i):
-    """(sop_instance_uid, frame, rows, cols) of the viewer's image i of the series."""
-    idx = imaging.get_index(uid)
-    if isinstance(i, bool) or not isinstance(i, int) or i < 0 or i >= len(idx.entries):
-        raise _Bad("no such image in this series")
-    path, frame = idx.entries[i]
-    try:
-        sop, rows, cols = _file_facts(str(path), os.stat(path).st_mtime_ns)
-    except Exception:
-        raise _Bad("this image could not be read")
-    return sop or None, frame, rows, cols
-
-
-def _index_of(uid, sop, frame):
-    """Viewer index of the image with this SOP Instance UID and frame, or None."""
-    for i in range(len(imaging.get_index(uid).entries)):
-        try:
-            s, f, _, _ = _entry(uid, i)
-        except _Bad:
-            continue
-        if s == sop and f == frame:
-            return i
-    return None
-
-
-def _geoms(uid):
-    return [geometry.image_geometry(uid, i) for i in range(len(imaging.get_index(uid).entries))]
-
 
 # ---- input validation ---------------------------------------------------------------------
 

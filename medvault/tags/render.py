@@ -15,7 +15,7 @@ from PIL import Image, ImageDraw
 
 from .. import imaging, volume3d
 from ..compare import pairing, render as compare_render
-from . import geometry
+from . import geometry, images
 
 log = logging.getLogger("medvault.tags.render")
 
@@ -51,14 +51,13 @@ def _focus_rank(d):
 def pick_image(geo, uid):
     """(image index, display) of the series image that best shows the tag-like dict geo (a tag,
     or a mapped copy with point_lps / outline_lps / plane_normal), or None."""
-    from . import api  # lazy: api pulls in fastapi and the compare package
     if geo.get("point_lps") is None:
         if geo.get("pixel_point") is None:
             return None
-        i = api._index_of(uid, geo.get("sop_instance_uid"), geo.get("frame"))
+        i = images.index_of(uid, geo.get("sop_instance_uid"), geo.get("frame"))
         return None if i is None else (i, _pixel_display(geo))
     best = None
-    for i, g in enumerate(api._geoms(uid)):
+    for i, g in enumerate(images.geoms(uid)):
         if g is None:
             continue
         d = geometry.display_on_image(geo, g)

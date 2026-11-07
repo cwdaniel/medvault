@@ -355,7 +355,20 @@ def update_item(rid: int, iid: int, body: dict = Body(...)):
     if not _item_row(rid, iid):
         return _err("report item not found", 404)
     try:
-        store.update_item(iid, **_item_fields(body))
+        f = _item_fields(body)
+        row = db.one("SELECT kind FROM report_items WHERE id=?", (iid,))
+        kind = f.get("kind") or (row or {}).get("kind") or "compare"
+        if kind == "tag":
+            if "tag_id" in f and not tag_store.get_tag(f["tag_id"]):
+                return _err("tag not found", 404)
+            if f.get("tag_id") is None and "tag_id" in f:
+                raise ValueError("tag_id is required for a tag item")
+            if f.get("kind") == "tag" and "tag_id" not in f and not (
+                    db.one("SELECT tag_id FROM report_items WHERE id=?", (iid,)) or {}).get("tag_id"):
+                raise ValueError("tag_id is required for a tag item")
+        elif f.get("tag_id") is not None:
+            raise ValueError("tag_id is only for tag items")
+        store.update_item(iid, **f)
     except ValueError as e:
         return _err(str(e))
     return {"ok": True}

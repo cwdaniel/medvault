@@ -115,16 +115,17 @@ def _scanner_for(s, uid, is_ref):
     return ""
 
 
-def _studies(items):
+def _studies(items, tagctx=None):
     """Distinct studies of every reference/earlier series in the report, oldest first."""
     seen = {}
     for it in items:
         if it.get("kind") == "tag":
             tag = tag_store.get_tag(it["tag_id"]) if it.get("tag_id") is not None else None
-            st = _series_study(tag["series_uid"]) if tag else None
-            if st:
-                e = seen.setdefault(st["study_uid"], {"study": st, "scanner": ""})
-                e["scanner"] = e["scanner"] or tag_render.scanner(tag["series_uid"])
+            for uid in _tag_series(tag, tagctx):
+                st = _series_study(uid)
+                if st:
+                    e = seen.setdefault(st["study_uid"], {"study": st, "scanner": ""})
+                    e["scanner"] = e["scanner"] or tag_render.scanner(uid)
             continue
         s = store.get_set(it["set_id"]) if it.get("set_id") is not None else None
         ref = (s or {}).get("reference_series_uid")
@@ -237,13 +238,16 @@ def _tag_caption(uid, study, lead=None):
             f"{tag_render.scanner(uid) or 'scanner unknown'}")
 
 
-def _snapshot_cells(tag):
-    """[(png, caption)]: the tag on its own image, then the same spot on each linked date."""
+def _tag_cells(tag, ctx=None):
+    """[(png, caption, series_uid)]: the tag on its own image, then (at most one) the same spot
+    on the first linked date whose image shows it. Cached per tag in ctx (one list_sets read)."""
+    if ctx is not None and tag["id"] in ctx:
+        return ctx[tag["id"]]
     uid = tag["series_uid"]
     cells = [(tag_render.tag_snapshot(tag, max_size=MAX_PX),
-              _tag_caption(uid, _series_study(uid)))]
-    sets = store.list_sets()
-    for other in tag_mapping.linked_series(uid, sets)[:2]:
+              _tag_caption(uid, _series_study(uid)), uid)]
+    sets = store.list_sets() if ctx is None else ctx.setdefault("sets", store.list_sets())
+    for other in tag_mapping.linked_series(uid, sets):
         m = tag_mapping.map_tag(tag, other, sets)
         if not m:
             continue
@@ -253,14 +257,28 @@ def _snapshot_cells(tag):
             continue  # no image of that scan shows the mapped spot
         st = _series_study(other)
         when = fmt_date((st or {}).get("study_date")) or "the other date"
-        cells.append((png, _tag_caption(other, st, f"Same spot on {when} — position approximate")))
+        cells.append((png, _tag_caption(other, st, f"Same spot on {when} — position approximate"),
+                      other))
+        break
+    if ctx is not None:
+        ctx[tag["id"]] = cells
     return cells
+
+
+def _tag_series(tag, ctx):
+    """Series whose studies the tag block shows (its own, then the mapped snapshot's)."""
+    if not tag:
+        return []
+    try:
+        return [c[2] for c in _tag_cells(tag, ctx)]
+    except Exception:
+        return [tag["series_uid"]]
 
 
 def _tag_images(cells):
     cw = (WIDTH - GAP) / 2 if len(cells) > 1 else WIDTH * 0.62
     data = [[[_flow_image(png, cw - 4, MAX_IMG_H + 0.3 * inch), Spacer(1, 2), _p(cap, CAP)]
-             for png, cap in cells[:2]]]
+             for png, cap, _ in cells[:2]]]
     t = Table(data, colWidths=[cw] * len(data[0]), hAlign="LEFT")
     t.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"),
                            ("LEFTPADDING", (0, 0), (-1, -1), 2),
@@ -268,14 +286,14 @@ def _tag_images(cells):
     return [t, Spacer(1, 4)]
 
 
-def _tag_flowables(item):
+def _tag_flowables(item, tagctx=None):
     tag = tag_store.get_tag(item["tag_id"]) if item.get("tag_id") is not None else None
     if not tag:
-        return [KeepTogether([Paragraph("Tag", H2), _p(TAG_DELETED)])] + _text_parts(
+        return [KeepTogether([Paragraph("Deleted tag", H2), _p(TAG_DELETED)])] + _text_parts(
             item, with_ai=False)
     out = [Paragraph(escape(tag.get("title") or "Tag"), H2)]
     try:
-        out += _tag_images(_snapshot_cells(tag))
+        out += _tag_images(_tag_cells(tag, tagctx))
     except Exception as e:  # image gone, unreadable header ...
         log.warning("tag %s snapshot unavailable: %s", tag.get("id"), e)
         out.append(_p("The image for this tag is no longer available.", SMALL))
@@ -292,9 +310,9 @@ def _tag_flowables(item):
     return [KeepTogether(out)] + _text_parts(item, with_ai=False)
 
 
-def _item_flowables(item):
+def _item_flowables(item, tagctx=None):
     if item.get("kind") == "tag":
-        return _tag_flowables(item)
+        return _tag_flowables(item, tagctx)
     set_id = item.get("set_id")
     s = store.get_set(set_id) if set_id is not None else None
     head = [Paragraph(escape(_heading(item, s)), H2)]
@@ -402,6 +420,8 @@ def _render_item(item, s):
 # ---- cover -------------------------------------------------------------------------------------
 
 def _cover(report, studies):
+    compare_items = any(i.get("kind") != "tag" for i in report["items"])
+    scanners = {e["scanner"] for e in studies if e["scanner"]}
     profile = db.get_profile()
     newest = studies[-1]["study"] if studies else {}
     name = " ".join(str(newest.get("patient_name") or "").replace("^", " ").split())
@@ -431,7 +451,8 @@ def _cover(report, studies):
         out.append(Paragraph("About this appointment / my questions", H2))
         out.append(_p(report["appointment"]))
     out.append(Spacer(1, 8))
-    out.append(_p(CAVEAT, WARN))
+    if compare_items or len(scanners) > 1:
+        out.append(_p(CAVEAT, WARN))
     if not report["items"]:
         out.append(Spacer(1, 8))
         out.append(_p("No comparisons have been added to this report yet."))
@@ -459,8 +480,9 @@ def build_pdf(report_id: int) -> bytes:
     frame = Frame(MARGIN, bottom, WIDTH, letter[1] - MARGIN - bottom, id="f",
                   leftPadding=0, rightPadding=0, topPadding=0, bottomPadding=0)
     doc.addPageTemplates([PageTemplate("p", [frame], onPage=_footer)])
-    story = _cover(report, _studies(report["items"]))
+    tagctx = {}
+    story = _cover(report, _studies(report["items"], tagctx))
     for it in report["items"]:
-        story += _item_flowables(it)
+        story += _item_flowables(it, tagctx)
     doc.build(story)
     return buf.getvalue()
