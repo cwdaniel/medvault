@@ -259,3 +259,28 @@ def test_chain_survives_deleting_a_middle_row(pair):
     c.delete("/api/studies/SR")
     got = c.get(f"/api/measurements/{cc}").json()
     assert got["source_measurement_id"] is None and got["approximate"] is True
+
+
+def test_surface_pick_note(mv):
+    c = TestClient(medapp.app)
+    uid = _sphere_series(mv)
+    note = measure_api.SURFACE_NOTE
+    r = _post(c, series_uid=uid, kind="ruler", points_ras=[[0, 0, 0], [5, 0, 0]], surface_pick=True)
+    assert r.status_code == 200, r.text
+    assert r.json()["note"] == note == "picked on the rendered surface"
+    plain = _post(c, series_uid=uid, kind="ruler", points_ras=[[0, 0, 0], [5, 0, 0]]).json()
+    assert plain["note"] is None
+    # adjusting: the note follows the new points' pick
+    m = c.put(f"/api/measurements/{plain['id']}",
+              json={"points_ras": [[0, 0, 0], [6, 0, 0]], "surface_pick": True}).json()
+    assert m["note"] == note and m["values"]["length_mm"] == pytest.approx(6.0)
+    m = c.put(f"/api/measurements/{plain['id']}", json={"points_ras": [[0, 0, 0], [6, 0, 0]]}).json()
+    assert m["note"] is None
+    g = _post(c, series_uid=uid, kind="volume_grow", points_ras=[[0, 0, 0]], tolerance=300,
+              surface_pick=True).json()
+    assert g["note"] == note
+    for bad in ("yes", 1):
+        assert _post(c, series_uid=uid, kind="ruler", points_ras=[[0, 0, 0], [5, 0, 0]],
+                     surface_pick=bad).status_code == 400
+    assert _post(c, series_uid=uid, kind="ruler", image_index=32,
+                 pixel_points=[[30, 32], [34, 32]], surface_pick=True).status_code == 400

@@ -7,7 +7,7 @@
 
 import * as React from "react"
 import dynamic from "next/dynamic"
-import { BoxIcon, ImageIcon, ChevronLeftIcon, ChevronRightIcon, EyeOffIcon, EyeIcon, PauseIcon, PlayIcon, SquareDashedIcon, LayersIcon, TagIcon, RulerIcon, ChevronDownIcon } from "lucide-react"
+import { BoxIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, EyeIcon, EyeOffIcon, ImageIcon, LayersIcon, PauseIcon, PlaneIcon, PlayIcon, RulerIcon, SquareDashedIcon, TagIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Separator } from "@/components/ui/separator"
 import { Slider } from "@/components/ui/slider"
@@ -264,6 +264,12 @@ export function Viewer() {
               onClick={() => { setShow3d(!in3d); if (in3d) setWant3d(null); setPlaying(false) }}
               title={in3d ? "Back to the 2D images" : "Rotatable 3D view of this series"}>
               {in3d ? <><ImageIcon /> Back to 2D</> : <><BoxIcon /> 3D view</>}
+            </Button>
+            <Button size="xs" variant="ghost"
+              onClick={() => { setPlaying(false); mv.openFly(series.series_uid, measureFocus != null ? { frame: { kind: "measurement", id: measureFocus } } : tagFocus != null ? { frame: { kind: "tag", id: tagFocus } } : undefined) }}
+              title={measureFocus != null ? "Open in Fly: the fly-through 3D view, framed on the open measurement"
+                : tagFocus != null ? "Open in Fly: the fly-through 3D view, framed on the open tag" : "Open in Fly: fly through this series in 3D"}>
+              <PlaneIcon /> Fly
             </Button>
             <Separator orientation="vertical" className="mx-1 h-4 data-vertical:self-auto" />
           </>

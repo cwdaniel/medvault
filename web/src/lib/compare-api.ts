@@ -2,6 +2,7 @@
 
 import { enc } from "@/lib/api"
 import type { ChainEntry, Measurement } from "@/lib/measure-api"
+import type { SavedView } from "@/lib/views-api"
 
 export type CompareKind = "adc" | "related" | "manual" | string
 export type Plane = "axial" | "coronal" | "sagittal" | "image"
@@ -89,7 +90,10 @@ export type ReportItem = {
   chain_text?: string
   /** "This measurement was deleted." (the row is gone) */
   deleted_text?: string
-  capture?: { id: number; url: string; series_uid: string; approximate: boolean } | null
+  capture?: { id: number; url: string; series_uid: string; approximate: boolean; view_id?: number | null; measurement_id?: number | null; width?: number; height?: number } | null
+  /** "view": a saved Fly view (view_id; live-linked: the current row, or deleted_text) */
+  view_id?: number | null
+  view?: SavedView | null
   /** the item's picture was deleted (the measurement is still there) */
   capture_deleted_text?: string
 }
@@ -104,7 +108,7 @@ export type Report = {
   n_items?: number
 }
 
-export type NewReportItem = Omit<ReportItem, "id" | "report_id" | "position" | "kind" | "tag_id" | "measurement_id" | "capture_id" | "measurement" | "chain" | "chain_text" | "deleted_text" | "capture" | "capture_deleted_text">
+export type NewReportItem = Omit<ReportItem, "id" | "report_id" | "position" | "kind" | "tag_id" | "measurement_id" | "capture_id" | "view_id" | "view" | "measurement" | "chain" | "chain_text" | "deleted_text" | "capture" | "capture_deleted_text">
 
 export const setUrl = (id: number) => `/api/compare/sets/${id}`
 

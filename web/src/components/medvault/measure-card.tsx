@@ -8,7 +8,7 @@
 // Also the Measurements tab itself (this study's measurements).
 
 import * as React from "react"
-import { CalendarClockIcon, CheckIcon, LoaderIcon, MapPinIcon, RotateCcwIcon, RulerIcon, Trash2Icon, XIcon } from "lucide-react"
+import { CalendarClockIcon, CheckIcon, LoaderIcon, MapPinIcon, PlaneIcon, RotateCcwIcon, RulerIcon, Trash2Icon, XIcon } from "lucide-react"
 import { toast } from "sonner"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -50,7 +50,7 @@ export function ChainLine({ entries, current, onOpen, className }: {
 }
 
 export function MeasureCard({ id, onClose }: { id: number; onClose: () => void }) {
-  const { studies, series, measureTick, bumpMeasures, setMeasureFocus, openMeasurement } = useMV()
+  const { studies, series, measureTick, bumpMeasures, setMeasureFocus, openMeasurement, openFly } = useMV()
   const [got, setGot] = React.useState<{ id: number; m: Measurement | null; err?: string } | null>(null)
   const [links, setLinks] = React.useState<{ id: number; chain: ChainEntry[]; targets: Target[] } | null>(null)
   const [retry, setRetry] = React.useState(0)
@@ -149,6 +149,10 @@ export function MeasureCard({ id, onClose }: { id: number; onClose: () => void }
           )}
           {elsewhere && (
             <Button size="xs" variant="link" className="h-auto justify-self-start px-0 text-info" onClick={() => openMeasurement(m)}><MapPinIcon /> Open where it was measured</Button>
+          )}
+          {m.points_lps && (m.series_uid !== series?.series_uid || series.has_3d) && (
+            <Button size="xs" variant="link" className="h-auto justify-self-start px-0 text-info" title="See it in the fly-through 3D view, framed"
+              onClick={() => openFly(m.series_uid, { frame: { kind: "measurement", id: m.id } })}><PlaneIcon /> Open in Fly</Button>
           )}
           {lk && <ChainLine entries={lk.chain} current={m.id} onOpen={openEntry} />}
           <div className="grid gap-1">

@@ -54,7 +54,8 @@ type MV = {
   openQuestions: () => void
   /** full-screen walkthrough of a report's tags (#appointment/<report id>) */
   openAppointment: (reportId: number) => void
-  /** open the Fly view of a series; `init` = the NiiVue 3D view's Show only / map / cut, read once */
+  /** open the Fly view of a series; `init` = the NiiVue 3D view's Show only / map / cut, or a saved
+   * view / a measurement or tag to frame, read once */
   openFly: (seriesUid: string, init?: Omit<FlyInit, "seriesUid">) => void
   /** what the last openFly handed over (FlyView reads it once, for its series) */
   flyInit: FlyInit | null

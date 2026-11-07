@@ -205,8 +205,17 @@ export class Engine {
   readonly renderer: THREE.WebGLRenderer
   /** meshes, tags, slice planes, lights (not the scan: it has its own pass) */
   readonly scene = new THREE.Scene()
-  /** tags (and, from Task 6, measurements): left out of captures without overlays */
+  /** tags: left out of captures without overlays */
   readonly overlays = new THREE.Group()
+  /**
+   * Measurements (lines, points, labels, grown volumes): drawn in a last pass over everything
+   * (the meshes and the ray-marched scan), so a measurement is never hidden inside the scan;
+   * they test depth only against each other. Left out of captures without overlays, and hidden
+   * by state.overlays.measurements.
+   */
+  readonly measures = new THREE.Group()
+  private topScene = new THREE.Scene()
+  private topHead = new THREE.DirectionalLight(0xffffff, 1.8)
   readonly viewports: Viewport[] = []
   layout: LayoutKind = "1"
   state: FlyState = structuredClone(FLY_DEFAULT)
@@ -242,6 +251,10 @@ export class Engine {
   private size = { w: 1, h: 1 }
   private disposed = false
   private onPointer: (e: PointerEvent) => void
+  private onLost: (e: Event) => void
+  private lostCbs = new Set<() => void>()
+  private meshPickRT: THREE.WebGLRenderTarget | null = null
+  private meshPickMat: THREE.ShaderMaterial | null = null
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas
@@ -270,6 +283,12 @@ export class Engine {
     this.scene.add(this.head, this.head.target)
     this.overlays.name = "overlays"
     this.scene.add(this.overlays)
+    this.measures.name = "measurements"
+    this.topScene.add(new THREE.AmbientLight(0xffffff, 1.2), this.topHead, this.topHead.target, this.measures)
+    // a lost WebGL context: the scan's and labels' CPU copies were dropped after upload, so the
+    // view can't be rebuilt in place; tell the owner (fly-view remounts and re-fetches)
+    this.onLost = (e: Event) => { e.preventDefault(); for (const cb of this.lostCbs) cb() }
+    canvas.addEventListener("webglcontextlost", this.onLost)
     this.viewports.push(new Viewport(this, 0))
     this.viewports[0].active = true
     this.ro = new ResizeObserver(() => this.resize())
@@ -421,6 +440,7 @@ export class Engine {
     }
     if (patch.crosshair_lps) this.applyCrosshair(lpsToRas(s.crosshair_lps))
     if (patch.overlays && this.tags) this.tags.visible = s.overlays.tags
+    if (patch.overlays) this.measures.visible = s.overlays.measurements
     this.render()
     return s
   }
@@ -481,6 +501,9 @@ export class Engine {
     return m && !m.isEmpty() ? m : this.bounds()
   }
 
+  /** a lost WebGL context (the owner rebuilds the view); returns unsubscribe */
+  onContextLost(cb: () => void) { this.lostCbs.add(cb); return () => { this.lostCbs.delete(cb) } }
+
   /** the nearest visible structure mesh under CSS px (x, y) of the canvas, RAS */
   raycastMeshes(vp: Viewport, xCss: number, yCss: number): THREE.Intersection | null {
     if (!this.meshes) return null
@@ -500,8 +523,19 @@ export class Engine {
    * One pixel, rendered by the ray-march shader in pick mode into a float target.
    */
   volumeHitAt(vp: Viewport, xCss: number, yCss: number): THREE.Vector3 | null {
-    const v = this.volume
-    if (!v || vp.mode !== "free" || !this.showVolume) return null
+    if (!this.volume || vp.mode !== "free" || !this.showVolume) return null
+    try { return this.volumePick(vp, xCss, yCss) } finally { this.render() }
+  }
+
+  /** volumeHitAt without asking for a new frame (the pick draws into its own 1×1 target only):
+   * for the hover marker, which must not redraw the whole view on every mouse move */
+  volumeHitQuiet(vp: Viewport, xCss: number, yCss: number): THREE.Vector3 | null {
+    if (!this.volume || vp.mode !== "free" || !this.showVolume) return null
+    return this.volumePick(vp, xCss, yCss)
+  }
+
+  private volumePick(vp: Viewport, xCss: number, yCss: number): THREE.Vector3 | null {
+    const v = this.volume!
     // one 1×1 target, reused (Task 6's hover marker calls this often). Float needs
     // EXT_color_buffer_float; without it, half float (≈ 0.1 mm over a 250 mm box)
     if (!this.pickRT) {
@@ -537,7 +571,83 @@ export class Engine {
       v.setPick(false)
       this.renderer.setClearColor(0x000000, 1)
       this.renderer.setRenderTarget(null)
-      this.render()
+    }
+  }
+
+  /**
+   * The nearest visible, opaque structure-mesh point under CSS px (x, y), RAS, from the GPU: one
+   * pixel of the meshes drawn with a material that writes the world position (cut planes
+   * applied, faded and hidden structures left out). Cheap enough for the hover marker (the
+   * 1-pixel frustum culls almost every structure), unlike the brute-force raycast; about 0.1 mm
+   * when only half floats can be rendered to. Draws nothing on screen.
+   */
+  meshPickAt(vp: Viewport, xCss: number, yCss: number): THREE.Vector3 | null {
+    const layer = this.meshes
+    if (!layer || !this.showMeshes || vp.mode !== "free") return null
+    if (!this.meshPickRT) {
+      const full = this.renderer.extensions.has("EXT_color_buffer_float")
+      this.meshPickRT = new THREE.WebGLRenderTarget(1, 1, { type: full ? THREE.FloatType : THREE.HalfFloatType, depthBuffer: true })
+      this.meshPickMat = new THREE.ShaderMaterial({
+        vertexShader: [
+          "#include <clipping_planes_pars_vertex>",
+          "varying vec3 vWorld;",
+          "void main() {",
+          "  vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);",
+          "  vWorld = (modelMatrix * vec4(position, 1.0)).xyz;",
+          "  gl_Position = projectionMatrix * mvPosition;",
+          "#include <clipping_planes_vertex>",
+          "}",
+        ].join("\n"),
+        fragmentShader: [
+          "#include <clipping_planes_pars_fragment>",
+          "varying vec3 vWorld;",
+          "void main() {",
+          "#include <clipping_planes_fragment>",
+          "  gl_FragColor = vec4(vWorld, 1.0);",
+          "}",
+        ].join("\n"),
+        side: THREE.DoubleSide, clipping: true, clipIntersection: true,
+      })
+    }
+    const rt = this.meshPickRT, mat = this.meshPickMat!
+    const planes = layer.clip
+    if ((mat.clippingPlanes?.length ?? 0) !== planes.length) { mat.clippingPlanes = planes.length ? planes : null; mat.needsUpdate = true }
+    else if (planes.length) mat.clippingPlanes = planes
+    const cam = vp.persp
+    const hidden: THREE.Object3D[] = []
+    const hide = (o: THREE.Object3D) => { if (o.visible) { o.visible = false; hidden.push(o) } }
+    for (const m of layer.meshes.values()) if ((m.material as THREE.Material).transparent) hide(m)
+    hide(this.overlays)
+    if (this.slices) hide(this.slices.group)
+    const mask = cam.layers.mask
+    try {
+      cam.setViewOffset(vp.rect.w, vp.rect.h, xCss - vp.rect.x, yCss - vp.rect.y, 1, 1)
+      cam.updateProjectionMatrix()
+      cam.layers.set(0)
+      this.scene.overrideMaterial = mat
+      this.renderer.setRenderTarget(rt)
+      this.renderer.setClearColor(0x000000, 0)
+      this.renderer.clear()
+      this.renderer.render(this.scene, cam)
+      let px: ArrayLike<number>
+      if (rt.texture.type === THREE.FloatType) {
+        const f = new Float32Array(4)
+        this.renderer.readRenderTargetPixels(rt, 0, 0, 1, 1, f)
+        px = f
+      } else {
+        const h = new Uint16Array(4)
+        this.renderer.readRenderTargetPixels(rt, 0, 0, 1, 1, h)
+        px = Array.from(h, (x) => THREE.DataUtils.fromHalfFloat(x))
+      }
+      return px[3] < 0.5 ? null : new THREE.Vector3(px[0], px[1], px[2])
+    } finally {
+      this.scene.overrideMaterial = null
+      for (const o of hidden) o.visible = true
+      cam.layers.mask = mask
+      cam.clearViewOffset()
+      cam.updateProjectionMatrix()
+      this.renderer.setClearColor(0x000000, 1)
+      this.renderer.setRenderTarget(null)
     }
   }
 
@@ -674,6 +784,21 @@ export class Engine {
       this.volume.prepareCamera(cam, px, buf, sceneTarget.depthTexture)
       r.render(this.volScene, cam)
     }
+    // 3. measurements over everything (slice views: only where they cross the slice)
+    if (this.measures.visible && this.measures.children.length) {
+      this.topHead.position.copy(cam.position)
+      this.topHead.target.position.copy(cam.position).add(fwd)
+      this.topHead.target.updateMatrixWorld()
+      if (vp.mode !== "free") {
+        const a = SLICE_AXIS[vp.mode], c = this.crosshairRas.getComponent(a)
+        const n = new THREE.Vector3().setComponent(a, 1)
+        const slab = Math.max(SLAB_MM, this.sliceStep(a) / 2)
+        r.clippingPlanes = [new THREE.Plane(n.clone(), -(c - slab)), new THREE.Plane(n.clone().negate(), c + slab)]
+      }
+      r.clearDepth()
+      r.render(this.topScene, cam)
+      r.clippingPlanes = []
+    }
     if (!out) r.setScissorTest(false)
   }
 
@@ -681,7 +806,7 @@ export class Engine {
    * A PNG of one viewport at the canvas's native resolution (× devicePixelRatio, not the dynamic
    * render scale) or 2×, with or without the overlays (tags; measurements once Task 6 adds them).
    */
-  async captureViewport(i: number, scale: 1 | 2, opts: { overlays: boolean }): Promise<Blob> {
+  async captureViewport(i: number, scale: 1 | 2, opts: { overlays: boolean; hint?: string[] }): Promise<Blob> {
     const vp = this.viewports[i]
     if (!vp) throw new Error(`no viewport ${i}`)
     const dpr = (typeof window !== "undefined" ? window.devicePixelRatio : 1) || 1
@@ -691,11 +816,12 @@ export class Engine {
     W = Math.max(1, Math.floor(W * k)); H = Math.max(1, Math.floor(H * k))
     const sceneRT = new THREE.WebGLRenderTarget(W, H, { samples: 4, depthBuffer: true })
     sceneRT.depthTexture = new THREE.DepthTexture(W, H)
-    const outRT = new THREE.WebGLRenderTarget(W, H, { depthBuffer: false })
-    const vis = this.overlays.visible
+    const outRT = new THREE.WebGLRenderTarget(W, H, { depthBuffer: true })
+    const vis = this.overlays.visible, mvis = this.measures.visible
     const pixels = new Uint8Array(W * H * 4)
     try {
       this.overlays.visible = opts.overlays
+      this.measures.visible = opts.overlays && this.state.overlays.measurements
       const r = this.renderer
       r.setRenderTarget(outRT)
       r.setScissorTest(false)
@@ -705,6 +831,7 @@ export class Engine {
       r.readRenderTargetPixels(outRT, 0, 0, W, H, pixels)
     } finally {
       this.overlays.visible = vis
+      this.measures.visible = mvis
       this.renderer.setRenderTarget(null)
       sceneRT.dispose()
       outRT.dispose()
@@ -719,6 +846,7 @@ export class Engine {
     for (let y = 0; y < H; y++) img.data.set(pixels.subarray((H - 1 - y) * row, (H - y) * row), y * row)
     for (let p = 3; p < img.data.length; p += 4) img.data[p] = 255
     ctx.putImageData(img, 0, 0)
+    if (opts.hint?.length) drawHint(ctx, opts.hint, W, H, W / Math.max(1, vp.rect.w))
     return new Promise((res, rej) => c.toBlob((b) => (b ? res(b) : rej(new Error("the picture could not be made"))), "image/png"))
   }
 
@@ -728,18 +856,36 @@ export class Engine {
     this.ro.disconnect()
     this.canvas.removeEventListener("pointermove", this.onPointer)
     this.canvas.removeEventListener("pointerdown", this.onPointer, true)
+    this.canvas.removeEventListener("webglcontextlost", this.onLost)
+    this.lostCbs.clear()
     this.tickers.clear()
     this.meshes?.dispose()
     this.volume?.dispose()
     this.slices?.dispose()
     if (this.tags) disposeGroup(this.tags)
     this.pickRT?.dispose()
+    this.meshPickRT?.dispose()
+    this.meshPickMat?.dispose()
     this.target.depthTexture?.dispose()
     this.target.dispose()
     this.blitMat.dispose()
     this.renderer.dispose()
-    try { this.renderer.forceContextLoss() } catch { /* already lost */ }
+    // free the GPU context now (not when the canvas is collected); a lost one is gone already
+    if (!this.renderer.getContext().isContextLost()) { try { this.renderer.forceContextLoss() } catch { /* already lost */ } }
   }
+}
+
+/** the controls hint drawn into a capture (bottom left, like the on-screen one); k = px per CSS px */
+function drawHint(ctx: CanvasRenderingContext2D, lines: string[], W: number, H: number, k: number) {
+  const fs = Math.round(11 * k), lh = Math.round(fs * 1.35), pad = Math.round(8 * k)
+  ctx.font = `${fs}px system-ui, sans-serif`
+  const w = Math.min(W - 2 * pad, Math.max(...lines.map((l) => ctx.measureText(l).width)) + 2 * pad)
+  const h = lines.length * lh + 2 * pad
+  ctx.fillStyle = "rgba(0,0,0,0.7)"
+  ctx.fillRect(pad, H - h - pad, w, h)
+  ctx.fillStyle = "rgba(255,255,255,0.88)"
+  ctx.textBaseline = "top"
+  lines.forEach((l, j) => ctx.fillText(l, 2 * pad, H - h + j * lh, w - 2 * pad))
 }
 
 export function createEngine(canvas: HTMLCanvasElement): Engine {

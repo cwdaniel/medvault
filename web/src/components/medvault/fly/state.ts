@@ -32,6 +32,11 @@ export type FlyInit = {
   seriesUid: string; map?: MapKind; showOnly?: number[] | null; clip?: ClipPlane[]
   /** how Show only treats the rest there (hidden or faded, and how much) */
   onlyMode?: "hide" | "fade"; fade?: number
+  /** open on a saved view; mapped = the view belongs to another date's scan and its camera is
+   * mapped onto this one through the comparison (shown "(approx.)") */
+  view?: { id: number; mapped?: boolean }
+  /** frame a measurement or a tag when the view opens */
+  frame?: { kind: "measurement" | "tag"; id: number }
 }
 
 export const FLY_DEFAULT: FlyState = {

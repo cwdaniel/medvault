@@ -10,6 +10,7 @@ import * as THREE from "three"
 import { seriesUrl } from "@/lib/api"
 import { fadeGain, type OnlyMode } from "../show-only"
 import type { MapKind } from "./state"
+import { taubin } from "./surface-nets"
 
 export type MeshLabel = {
   id: number; name: string; color: [number, number, number]
@@ -59,44 +60,6 @@ export async function fetchMeshes(uid: string, map: MapKind, signal: AbortSignal
 
 /** extra smoothing passes on the client (see taubin) */
 export const CLIENT_SMOOTH_ITERATIONS = 12
-
-/**
- * Taubin smoothing in place (λ 0.5, μ −0.53: shrink then inflate, so the volume stays; uniform
- * weights over the triangle edges). The backend already smooths 10 passes; a few more here take
- * the 1-voxel terraces of the label map off surfaces seen from a few mm away. Vertices without
- * neighbours stay put.
- */
-export function taubin(pos: Float32Array, idx: Uint32Array, iterations: number, lam = 0.5, mu = -0.53) {
-  const n = pos.length / 3
-  if (!n || !iterations) return
-  const deg = new Uint32Array(n)
-  for (let t = 0; t < idx.length; t += 3) { deg[idx[t]] += 2; deg[idx[t + 1]] += 2; deg[idx[t + 2]] += 2 }
-  const start = new Uint32Array(n + 1)
-  for (let i = 0; i < n; i++) start[i + 1] = start[i] + deg[i]
-  const adj = new Uint32Array(start[n])
-  const fill = start.slice(0, n)
-  for (let t = 0; t < idx.length; t += 3) {
-    const a = idx[t], b = idx[t + 1], c = idx[t + 2]
-    adj[fill[a]++] = b; adj[fill[a]++] = c
-    adj[fill[b]++] = a; adj[fill[b]++] = c
-    adj[fill[c]++] = a; adj[fill[c]++] = b
-  }
-  const tmp = new Float32Array(pos.length)
-  for (let it = 0; it < iterations * 2; it++) {
-    const f = it % 2 === 0 ? lam : mu
-    for (let v = 0; v < n; v++) {
-      const s = start[v], e = start[v + 1], o = v * 3
-      if (e === s) { tmp[o] = pos[o]; tmp[o + 1] = pos[o + 1]; tmp[o + 2] = pos[o + 2]; continue }
-      let x = 0, y = 0, z = 0
-      for (let k = s; k < e; k++) { const u = adj[k] * 3; x += pos[u]; y += pos[u + 1]; z += pos[u + 2] }
-      const inv = 1 / (e - s)
-      tmp[o] = pos[o] + f * (x * inv - pos[o])
-      tmp[o + 1] = pos[o + 1] + f * (y * inv - pos[o + 1])
-      tmp[o + 2] = pos[o + 2] + f * (z * inv - pos[o + 2])
-    }
-    pos.set(tmp)
-  }
-}
 
 const tick = () => new Promise<void>((r) => setTimeout(r, 0))
 

@@ -50,7 +50,10 @@ EDITABLE = ("label", "color")
 # PUT may also move the points (the patient adjusting a measurement, e.g. one mapped from
 # another date): the same keys as POST, recomputed the same way
 GEOMETRY = ("image_index", "pixel_points", "points_ras", "plane_normal_ras", "outlines",
-            "outlines_ras")
+            "outlines_ras", "surface_pick")
+# a point the 3D view picked off the volume render (where the scan becomes visible at the current
+# window, not a voxel the patient chose): said beside the precision
+SURFACE_NOTE = "picked on the rendered surface"
 BRIGHT_2D = "Brightness is measured inside an outline drawn on a 2D image"
 MAX_OUTLINES = 200
 NO_GEOMETRY = "This image has no 3D position, so it can't be matched to another date."
@@ -192,6 +195,20 @@ def _brightness(uid, i, pts, modality):
 
 # ---- volumes ------------------------------------------------------------------------------
 
+def _surface_pick(body):
+    """body.surface_pick (3D points only): some point was picked on the rendered scan surface."""
+    v = body.get("surface_pick", False)
+    if not isinstance(v, bool):
+        raise _Bad("surface_pick must be true or false")
+    if v and body.get("points_ras") is None:
+        raise _Bad("surface_pick is only for points picked in the 3D view (points_ras)")
+    return v
+
+
+def _with_note(note, extra):
+    return "; ".join(x for x in (note, extra) if x) or None
+
+
 def _tolerance(body):
     t = body.get("tolerance")
     if isinstance(t, bool) or not isinstance(t, (int, float)) or not math.isfinite(t) or t <= 0:
@@ -309,7 +326,7 @@ def _outline_fields(outs, normal, voxel):
     return {"volume_ml": round(r["volume_ml"], 4)}, {"ml": round(r["precision_ml"], 4)}
 
 
-def _create_volume(uid, kind, body, fields):
+def _create_volume(uid, kind, body, fields, surface=False):
     if not any(_geoms(uid)):
         raise _Bad("A volume needs a scan with 3D positions")
     mask = None
@@ -328,7 +345,7 @@ def _create_volume(uid, kind, body, fields):
         seed, sop, frame = _seed(uid, body)
         values, prec, note, mask = _grow_fields(uid, seed, tol)
         fields.update(points_lps=[seed], sop_instance_uid=sop, frame=frame, values_json=values,
-                      precision_json=prec, note=note)
+                      precision_json=prec, note=_with_note(note, SURFACE_NOTE if surface else None))
     mid = store.create(**fields)
     if mask is not None:
         _save_mask(mid, mask)
@@ -628,6 +645,7 @@ def _move(m, body):
              "sop_instance_uid": None, "frame": None, "approximate": 0}
     if kind == "volume_grow":
         raise _Bad("A grown volume can't be moved — grow it again from a new spot")
+    surface = _surface_pick(body)
     if kind == "volume_outlines":
         if body.get("outlines_ras") is not None:
             outs, normal = _outlines_from_ras(uid, body)
@@ -640,7 +658,10 @@ def _move(m, body):
                 "precision_json": prec, "note": None}
     had = bool((m.get("values") or {}).get("brightness"))
     bright = had and body.get("points_ras") is None  # 3D-placed points: no image to read
-    return {**blank, **_measured(uid, kind, body, _modality(uid), bright)}
+    f = {**blank, **_measured(uid, kind, body, _modality(uid), bright)}
+    if surface:
+        f["note"] = _with_note(f.get("note"), SURFACE_NOTE)
+    return f
 
 
 @router.post("/measurements")
@@ -656,11 +677,14 @@ def create_measurement(body: dict = Body(...)):
         fields = {"study_uid": s["study_uid"], "series_uid": uid, "kind": kind, "label": label,
                   "color": color or PALETTE[store.count() % len(PALETTE)]}
         bright = _bright_flag(body)
+        surface = _surface_pick(body)
         if kind in compute.VOLUME_KINDS:
             if bright:
                 raise _Bad(BRIGHT_2D)
-            return _out(store.get(_create_volume(uid, kind, body, fields)))
+            return _out(store.get(_create_volume(uid, kind, body, fields, surface)))
         fields.update(_measured(uid, kind, body, s["modality"], bright))
+        if surface:
+            fields["note"] = _with_note(fields.get("note"), SURFACE_NOTE)
         return _out(store.get(store.create(**fields)))
     return _guard(go)
 

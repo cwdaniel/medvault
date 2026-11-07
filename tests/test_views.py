@@ -153,3 +153,14 @@ def test_capture_approximate_flag(pair):
     assert c.get(f"/api/captures/{mapped['id']}").json()["approximate"] is True
     g = c.get(mapped["url"])
     assert g.status_code == 200 and g.headers["x-content-type-options"] == "nosniff"
+
+
+def test_view_targets(pair):
+    c, sid = pair
+    v = c.post("/api/views", json={"series_uid": "UR", "name": "n", "camera": CAM}).json()
+    t = c.get(f"/api/views/{v['id']}/targets").json()
+    assert t == [{"series_uid": "UE", "study_uid": "SE", "date": "2024-02-06",
+                  "description": t[0]["description"]}]
+    c.post(f"/api/compare/sets/{sid}/members/UE/quality", json={"flag": "off"})
+    assert c.get(f"/api/views/{v['id']}/targets").json() == []
+    assert c.get("/api/views/999/targets").status_code == 404

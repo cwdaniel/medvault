@@ -11,7 +11,7 @@ import * as React from "react"
 import { useDefaultLayout } from "react-resizable-panels"
 import {
   ArrowDownIcon, ArrowUpIcon, CalendarClockIcon, CalendarOffIcon, CircleAlertIcon, DownloadIcon, FilePlusIcon, ListPlusIcon, LoaderIcon,
-  MapPinIcon, MessageCircleQuestionMarkIcon, PresentationIcon, RotateCcwIcon, RulerIcon, Trash2Icon,
+  ImageIcon, MapPinIcon, MessageCircleQuestionMarkIcon, PlaneIcon, PresentationIcon, RotateCcwIcon, RulerIcon, Trash2Icon, VideoIcon,
 } from "lucide-react"
 import { toast } from "sonner"
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable"
@@ -31,6 +31,7 @@ import {
   type MappedInfo, type Tag, type TagStatus,
 } from "@/lib/tags-api"
 import { KIND_NAME, measureColor, measureName, measureSnapshotUrl, noPictureText, type ChainEntry } from "@/lib/measure-api"
+import { flyTarget } from "@/lib/views-api"
 import { cn } from "@/lib/utils"
 import { ChainLine } from "./measure-card"
 import { RichText } from "./rich-text"
@@ -369,7 +370,7 @@ function MeasureItemCard({ item, index, count, onMove, onRemove, onSave }: {
   item: ReportItem; index: number; count: number
   onMove: (d: -1 | 1) => void; onRemove: () => void; onSave: (note: string | null) => Promise<void>
 }) {
-  const { studies, openMeasurement } = useMV()
+  const { studies, openMeasurement, openFly } = useMV()
   const [note, setNote] = React.useState(item.note || "")
   const [imgGone, setImgGone] = React.useState<string | null>(null)
   const m = item.measurement
@@ -424,12 +425,89 @@ function MeasureItemCard({ item, index, count, onMove, onRemove, onSave }: {
           {m.brightness_text && <div className="text-[13px]"><span className="text-muted-foreground">Brightness inside: </span>{m.brightness_text}</div>}
           {m.note && <div className="text-xs text-flag">{m.note}</div>}
           <ChainLine entries={entries} current={m.id} className="mt-1" />
-          <Button size="xs" variant="ghost" className="justify-self-start px-1 text-info" onClick={() => openMeasurement(m)}><MapPinIcon /> Open on the scan</Button>
+          <div className="flex flex-wrap gap-1">
+            <Button size="xs" variant="ghost" className="justify-self-start px-1 text-info" onClick={() => openMeasurement(m)}><MapPinIcon /> Open on the scan</Button>
+            {m.points_lps && (
+              <Button size="xs" variant="ghost" className="px-1 text-info" title="Open it in the fly-through 3D view, framed"
+                onClick={() => openFly(m.series_uid, { frame: { kind: "measurement", id: m.id } })}><PlaneIcon /> Open in Fly</Button>
+            )}
+          </div>
         </div>
       </div>
       <div className="grid gap-1">
         <Label htmlFor={`mv-item-note-${item.id}`} className="text-xs text-muted-foreground">My note</Label>
         <Textarea id={`mv-item-note-${item.id}`} rows={2} value={note} placeholder="e.g. Has this grown since 2024?"
+          onChange={(e) => setNote(e.target.value)}
+          onBlur={() => { if (note.trim() !== (item.note || "").trim()) onSave(note.trim() || null) }} />
+      </div>
+    </article>
+  )
+}
+
+// ---- one saved view / picture item -----------------------------------------------------------------
+
+/** A saved view (with the picture taken when it was added) or a picture on its own. A deleted
+ * view or picture says so. */
+function PictureItemCard({ item, index, count, onMove, onRemove, onSave }: {
+  item: ReportItem; index: number; count: number
+  onMove: (d: -1 | 1) => void; onRemove: () => void; onSave: (note: string | null) => Promise<void>
+}) {
+  const { studies, openFly } = useMV()
+  const [note, setNote] = React.useState(item.note || "")
+  const [imgGone, setImgGone] = React.useState<string | null>(null)
+  const isView = item.kind === "view"
+  const c = item.capture
+  const gone = isView ? !item.view : !c
+  const name = isView ? item.view?.name || "Saved view" : "Picture"
+  const approx = !!c?.approximate
+  const study = studies.find((s) => s.study_uid === item.view?.study_uid) ?? null
+  const date = fmtDate(study?.study_date)
+  const go = flyTarget(item)
+  return (
+    <article className={cn("grid gap-3 rounded-lg border bg-card p-3", gone && "border-dashed")}>
+      <div className="flex items-start gap-2">
+        <div className="flex flex-1 items-center gap-2">
+          {isView ? <VideoIcon className="size-3.5 shrink-0 text-muted-foreground" /> : <ImageIcon className="size-3.5 shrink-0 text-muted-foreground" />}
+          <h3 className={cn("min-w-0 flex-1 text-sm font-semibold break-words", gone && "text-muted-foreground")}>
+            {gone ? (isView ? "Deleted view" : "Deleted picture") : name}{approx && !gone ? <span className="ml-1.5 text-xs font-normal text-flag">(approx.)</span> : null}
+          </h3>
+          <Badge variant="outline" className="shrink-0 text-[10px]">{isView ? "Saved view" : "Picture"}</Badge>
+        </div>
+        <Button size="icon-xs" variant="ghost" title="Move up" disabled={index === 0} onClick={() => onMove(-1)}><ArrowUpIcon /></Button>
+        <Button size="icon-xs" variant="ghost" title="Move down" disabled={index === count - 1} onClick={() => onMove(1)}><ArrowDownIcon /></Button>
+        <Button size="icon-xs" variant="ghost" title={isView ? "Remove from report (the view itself is kept)" : "Remove from report"} onClick={onRemove}><Trash2Icon /></Button>
+      </div>
+      {gone ? (
+        <p className="text-sm text-muted-foreground">{item.deleted_text || (isView ? "This view was deleted." : "This picture was deleted.")}</p>
+      ) : (
+        <div className="flex flex-wrap gap-3">
+          <figure className="w-72 max-w-full shrink-0">
+            <div className="relative aspect-[4/3] overflow-hidden rounded-md bg-black">
+              {c && imgGone !== c.url ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img src={c.url} alt={name + (approx ? " (approx.)" : "")} loading="lazy" className="absolute inset-0 size-full object-contain" onError={() => setImgGone(c.url)} />
+              ) : (
+                <div className="absolute inset-0 flex items-center justify-center p-2 text-center text-[11px] text-white/70">
+                  {item.capture_deleted_text || (c ? "Couldn't load the picture — check the connection" : "No picture yet — open it in Fly and add it again")}
+                </div>
+              )}
+            </div>
+            <figcaption className="mt-1 text-[11px] leading-snug text-muted-foreground">
+              {c?.width ? c.width + " × " + c.height + " px" : ""}{isView && date ? " · saved on the " + date + " scan" : ""}
+              {approx ? <> · <b className="text-flag">position approximate</b> — mapped from another date</> : ""}
+            </figcaption>
+          </figure>
+          <div className="grid min-w-48 flex-1 content-start gap-1.5">
+            {go && (
+              <Button size="xs" variant="ghost" className="justify-self-start px-1 text-info" title="Open it in the fly-through 3D view"
+                onClick={() => openFly(go.uid, go.init)}><PlaneIcon /> Open in Fly</Button>
+            )}
+          </div>
+        </div>
+      )}
+      <div className="grid gap-1">
+        <Label htmlFor={"mv-item-note-" + item.id} className="text-xs text-muted-foreground">My note</Label>
+        <Textarea id={"mv-item-note-" + item.id} rows={2} value={note} placeholder="e.g. This is the spot I asked about"
           onChange={(e) => setNote(e.target.value)}
           onBlur={() => { if (note.trim() !== (item.note || "").trim()) onSave(note.trim() || null) }} />
       </div>
@@ -466,6 +544,8 @@ function ReportEditor({ report, reload }: { report: Report; reload: () => void }
   const remove = async (id: number, kind?: string) => {
     if (!confirm(kind === "tag" ? "Remove this tag from the report? The tag itself is kept."
       : kind === "measurement" ? "Remove this measurement from the report? The measurement itself is kept."
+      : kind === "view" ? "Remove this view from the report? The saved view itself is kept."
+      : kind === "capture" ? "Remove this picture from the report?"
       : "Remove this slice from the report? The comparison itself is not affected.")) return
     try { await api(`/api/reports/${report.id}/items/${id}`, { method: "DELETE" }); reload() }
     catch (e) { toast.error((e as Error).message) }
@@ -481,8 +561,10 @@ function ReportEditor({ report, reload }: { report: Report; reload: () => void }
   }
   const nTags = items.filter((x) => x.kind === "tag").length
   const nMeasures = items.filter((x) => x.kind === "measurement").length
-  const nWalk = nTags + nMeasures
-  const walkWhat = [nTags ? `${nTags} tag${nTags === 1 ? "" : "s"}` : "", nMeasures ? `${nMeasures} measurement${nMeasures === 1 ? "" : "s"}` : ""].filter(Boolean).join(", ")
+  const nPics = items.filter((x) => x.kind === "view" || x.kind === "capture").length
+  const nWalk = nTags + nMeasures + nPics
+  const walkWhat = [nTags ? `${nTags} tag${nTags === 1 ? "" : "s"}` : "", nMeasures ? `${nMeasures} measurement${nMeasures === 1 ? "" : "s"}` : "",
+    nPics ? `${nPics} view${nPics === 1 ? "" : "s"} / picture${nPics === 1 ? "" : "s"}` : ""].filter(Boolean).join(", ")
 
   return (
     <div className="h-full overflow-auto">
@@ -533,7 +615,10 @@ function ReportEditor({ report, reload }: { report: Report; reload: () => void }
             ) : it.kind === "measurement" ? (
               <MeasureItemCard key={it.id} item={it} index={k} count={items.length}
                 onMove={(d) => move(k, d)} onRemove={() => remove(it.id, "measurement")} onSave={(n) => saveItem(it.id, n)} />
-            ) : it.kind === "view" || it.kind === "capture" ? null : (
+            ) : it.kind === "view" || it.kind === "capture" ? (
+              <PictureItemCard key={it.id} item={it} index={k} count={items.length}
+                onMove={(d) => move(k, d)} onRemove={() => remove(it.id, it.kind)} onSave={(n) => saveItem(it.id, n)} />
+            ) : (
               <ItemCard key={it.id} item={it} index={k} count={items.length}
                 onMove={(d) => move(k, d)} onRemove={() => remove(it.id)} onSave={(n) => saveItem(it.id, n)} />
             ))}

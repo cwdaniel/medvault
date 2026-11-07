@@ -6,30 +6,65 @@
 // scan. Engine and controls: ./fly/*. Loaded on demand (next/dynamic, ssr: false) by page.tsx.
 //
 // State: this view owns its copy (FlyState: map, Show only, cut, crosshair, overlays), started
-// once from what the NiiVue 3D view handed over (store.flyInit) and pushed to the engine in
-// effects; the engine reports changes it makes itself (a click in a slice view moves the
-// crosshair) through onStateChange. The engine's own `state` is the applied truth.
+// once from what was handed over (store.flyInit: the NiiVue 3D view's settings, or a saved view,
+// or a measurement / tag to frame) and pushed to the engine in effects; the engine reports
+// changes it makes itself (a click in a slice view moves the crosshair) through onStateChange.
+// The engine's own `state` is the applied truth. Layout and viewport modes are React state: a
+// saved view sets them first, then (in an effect, once the engine has the viewports) the cameras.
+//
+// Measuring (./fly/measure-tools.ts, ./fly/picking.ts): with a tool on, a left click lands on
+// what is under the cursor (structure, slice plane, or the scan's rendered surface), shown
+// beforehand by a hover marker; the server computes the values. Saved views and this scan's
+// measurements are listed in ./fly/views-panel.tsx. Each viewport has a Picture button
+// (1× / 2×, with or without overlays and the hint), uploaded as a capture.
+//
+// A lost WebGL context can't be recovered in place (the scan's CPU copy is dropped once it is on
+// the GPU), so FlyView remounts the inner view on a new canvas, back on the same cameras and
+// settings, saying "Graphics reset — reloading view".
 
 import * as React from "react"
+import * as THREE from "three"
 import { NVImage } from "@niivue/niivue"
-import { ArrowLeftIcon, BrainIcon, CircleHelpIcon, LayersIcon, ListFilterIcon, Loader2Icon, MapPinIcon, ScissorsIcon, BoxIcon } from "lucide-react"
+import {
+  ArrowLeftIcon, BookmarkIcon, BoxIcon, BrainIcon, CameraIcon, ChevronDownIcon, CircleHelpIcon, DownloadIcon, LayersIcon,
+  ListFilterIcon, Loader2Icon, MapPinIcon, RulerIcon, ScissorsIcon, Trash2Icon, XIcon,
+} from "lucide-react"
+import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
+import {
+  DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel,
+  DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu"
 import { Separator } from "@/components/ui/separator"
 import { Slider } from "@/components/ui/slider"
-import { api, seriesUrl, type SeriesDetail } from "@/lib/api"
+import { api, fmtDate, seriesUrl, type SeriesDetail } from "@/lib/api"
 import { tags3d } from "@/lib/tags-api"
+import { deleteMeasurement, listMeasurements, valueLine, type Measurement } from "@/lib/measure-api"
+import {
+  addReportItem, deleteCapture, deleteView, getView, listViews, mappedView, saveView, updateView, uploadCapture,
+  type Capture, type SavedView, type ViewCamera, type ViewTarget,
+} from "@/lib/views-api"
 import { useMV } from "./store"
-import { marksFrom } from "./tags3d"
+import { marksFrom, type Mark3D } from "./tags3d"
 import { prettyName, presetsFor, type OnlyMode, type Structure } from "./show-only"
 import { brainGroup, brainPresets } from "./brain-map"
 import { ShowOnlyPanel } from "./show-only-panel"
-import { createEngine, SPEED_DEFAULT, type Engine, type ViewMode } from "./fly/engine"
+import { AddToReportButton } from "./add-to-report"
+import { createEngine, SPEED_DEFAULT, type CameraLPS, type Engine, type ViewMode } from "./fly/engine"
 import { attachFlyControls, isEditableTarget } from "./fly/controls"
 import { SURFACE_DEFAULT, prepareLabels, prepareVolume, type NiftiLike, type PreparedVolume } from "./fly/volume-render"
 import { fetchMeshes, MeshLayer } from "./fly/mesh-layer"
 import { LAYOUTS, layoutRects, rectAt, type LayoutKind } from "./fly/layout"
 import { CONTROLS_HINT, SLICE_NAME } from "./fly/overlays"
-import { FLY_DEFAULT, cutAt, type ClipPlane, type FlyState, type MapKind } from "./fly/state"
+import { FLY_DEFAULT, cutAt, type ClipPlane, type FlyInit, type FlyState, type MapKind, type Vec3 } from "./fly/state"
+import { pick, project, type PickHit, type PickSource } from "./fly/picking"
+import {
+  TOOL3D_NAME, TOOL3D_POINTS, TOOLS_3D, createMeasurement3D, disposeMeasureGroup, draftObject, drawable, fetchGrowMesh,
+  measureBox, measureObject, squareDiameters, toolStep, type Tool3D,
+} from "./fly/measure-tools"
+import type { GrowMesh } from "./fly/surface-nets"
+import { ViewsPanel } from "./fly/views-panel"
 
 /** the same windows as the 2D viewer (medvault/imaging.py PRESETS): centre / width, HU */
 const CT_WINDOWS = [
@@ -65,6 +100,22 @@ const NO_LIST: Structure[] = []
 
 type VolInfo = { log: string; auto: { min: number; max: number }; dims: number[]; src: number[]; mb: number }
 
+/** a saved view's layout (SavedView.layout): every viewport's mode and camera */
+type ViewLayout = { v: 1; layout: LayoutKind; modes: ViewMode[]; cameras: CameraLPS[] }
+/** a saved view's shared state (SavedView.state) */
+type ViewState = {
+  v: 1; map: MapKind | null; showOnly: number[] | null; cutSide: CutSide | null; flip: boolean; customClip: ClipPlane[] | null
+  crosshair_lps: Vec3; overlays: FlyState["overlays"]; onlyMode: OnlyMode; fade: number
+  showScan: boolean; opacity: number; surface: number; slices3d: boolean; showMeshes: boolean; win: string | null
+}
+type Snapshot = { layout: ViewLayout; state: ViewState }
+type CurrentView = { id: number; name: string; approx: boolean; from?: string }
+
+const PICK_WORD: Record<PickSource, string> = { mesh: "structure", plane: "slice", volume: "scan surface" }
+const HINT_LINES = CONTROLS_HINT.map((h) => `${h.keys} — ${h.what}`)
+const addV = (a: ArrayLike<number>, d: Vec3): Vec3 => [a[0] + d[0], a[1] + d[1], a[2] + d[2]]
+const isLayoutKind = (x: unknown): x is LayoutKind => x === "1" || x === "2h" || x === "2v" || x === "4"
+
 /**
  * Fetch + parse a NIfTI and turn it into what the GPU needs, in one scope: the compressed bytes
  * and NiiVue's parsed voxels become garbage as soon as `make` is done (and the voxel array is
@@ -93,15 +144,31 @@ async function errText(r: Response) {
   try { const j = await r.json(); return (j?.error as string) || `${r.status} ${r.statusText}` } catch { return `${r.status} ${r.statusText}` }
 }
 
+/** the Fly view; a lost WebGL context remounts the inner view on a new canvas (same settings) */
 export function FlyView({ seriesUid }: { seriesUid: string }) {
   const mv = useMV()
+  // what was handed over, read once
+  const [boot] = React.useState(() => (mv.flyInit?.seriesUid === seriesUid ? mv.flyInit : null))
+  const [gen, setGen] = React.useState(0)
+  const [resume, setResume] = React.useState<Snapshot | null>(null)
+  const onLost = React.useCallback((snap: Snapshot | null) => { setResume(snap); setGen((g) => g + 1) }, [])
+  return <FlyInner key={gen} seriesUid={seriesUid} init={gen === 0 ? boot : null} resume={gen === 0 ? null : resume} recovered={gen > 0} onLost={onLost} />
+}
+
+function FlyInner({ seriesUid, init, resume, recovered, onLost }: {
+  seriesUid: string
+  init: FlyInit | null
+  resume: Snapshot | null
+  recovered: boolean
+  onLost: (snap: Snapshot | null) => void
+}) {
+  const mv = useMV()
   const uid = seriesUid
-  // what the NiiVue view handed over, read once
-  const [init] = React.useState(() => (mv.flyInit?.seriesUid === seriesUid ? mv.flyInit : null))
   const [series, setSeries] = React.useState<SeriesDetail | null>(null)
   const [phase, setPhase] = React.useState<"series" | "volume" | "preparing" | "ready" | "error">("series")
   const [error, setError] = React.useState("")
   const [volInfo, setVolInfo] = React.useState<VolInfo | null>(null)
+  const [lost, setLost] = React.useState(false)
   const hostRef = React.useRef<HTMLDivElement>(null)
   const engineRef = React.useRef<Engine | null>(null)
 
@@ -116,7 +183,7 @@ export function FlyView({ seriesUid }: { seriesUid: string }) {
   const [active, setActive] = React.useState(0)
   const [speed, setSpeed] = React.useState(SPEED_DEFAULT)
   const [perf, setPerf] = React.useState<{ ms: number; scale: number } | null>(null)
-  const [hint, setHint] = React.useState(true)
+  const [hint, setHint] = React.useState(!resume)
   const [meshes, setMeshes] = React.useState<MeshState | null>(null)
   const [onlyOpen, setOnlyOpen] = React.useState(false)
   const [onlyMode, setOnlyMode] = React.useState<OnlyMode>(init?.onlyMode ?? "hide")
@@ -127,6 +194,24 @@ export function FlyView({ seriesUid }: { seriesUid: string }) {
   const [slices3d, setSlices3d] = React.useState(false)
   const [showMeshes, setShowMeshes] = React.useState(true)
   const [winId, setWinId] = React.useState<string | null>(null)
+
+  // measuring
+  const [tool, setTool] = React.useState<Tool3D | null>(null)
+  const [draft, setDraft] = React.useState<PickHit[]>([])
+  const [hover, setHover] = React.useState<{ x: number; y: number; source: PickSource; fx?: number; fy?: number } | null>(null)
+  const [measures, setMeasures] = React.useState<Measurement[]>([])
+  const [selected, setSelected] = React.useState<number | null>(null)
+  const [grown, setGrown] = React.useState<Map<string, GrowMesh>>(() => new Map())
+  const [grow, setGrow] = React.useState<{ seed: PickHit | null; tol: number; m: Measurement | null; busy: boolean; err: string | null } | null>(null)
+  // saved views, captures
+  const [panelOpen, setPanelOpen] = React.useState(false)
+  const [views, setViews] = React.useState<SavedView[] | null>(null)
+  const [viewsTick, setViewsTick] = React.useState(0)
+  const [currentView, setCurrentView] = React.useState<CurrentView | null>(null)
+  const [shot, setShot] = React.useState<{ cap: Capture; vp: number } | null>(null)
+  const [shotOpts, setShotOpts] = React.useState({ overlays: true, hint: false })
+  const [shooting, setShooting] = React.useState<number | null>(null)
+  const [tagMarks, setTagMarks] = React.useState<Mark3D[]>([])
 
   // ---- the series ---------------------------------------------------------------------------
   React.useEffect(() => {
@@ -146,6 +231,28 @@ export function FlyView({ seriesUid }: { seriesUid: string }) {
     : hasBrain ? "brain" : hasBody ? "body" : null
   const meshKey = map ? `${uid}|${map}` : ""
   const meshNow = meshes && meshes.key === meshKey ? meshes : null
+
+  // the latest settings, for snapshots taken from event handlers (a lost context, Save view)
+  const latest = React.useRef<{ map: MapKind | null; fly: FlyState; cutSide: CutSide | null; flip: boolean; customClip: ClipPlane[] | null; onlyMode: OnlyMode; fade: number; showScan: boolean; opacity: number; surface: number; slices3d: boolean; showMeshes: boolean; winId: string | null; layout: LayoutKind; modes: ViewMode[] } | null>(null)
+  React.useEffect(() => {
+    latest.current = { map, fly, cutSide, flip, customClip, onlyMode, fade, showScan, opacity, surface, slices3d, showMeshes, winId, layout, modes }
+  })
+  const onLostRef = React.useRef(onLost)
+  React.useEffect(() => { onLostRef.current = onLost })
+
+  /** the view as it is now: every viewport's camera, the layout and the shared state */
+  const snapshot = React.useCallback((): Snapshot | null => {
+    const e = engineRef.current, l = latest.current
+    if (!e || !l) return null
+    return {
+      layout: { v: 1, layout: l.layout, modes: l.modes, cameras: e.viewports.map((vp) => vp.getCameraLPS()) },
+      state: {
+        v: 1, map: l.map, showOnly: l.fly.showOnly, cutSide: l.cutSide, flip: l.flip, customClip: l.customClip,
+        crosshair_lps: [...e.state.crosshair_lps] as Vec3, overlays: l.fly.overlays, onlyMode: l.onlyMode, fade: l.fade,
+        showScan: l.showScan, opacity: l.opacity, surface: l.surface, slices3d: l.slices3d, showMeshes: l.showMeshes, win: l.winId,
+      },
+    }
+  }, [])
 
   // ---- engine + scan: a new canvas per mount (a lost WebGL context can't be reused) --------------
   React.useEffect(() => {
@@ -177,6 +284,16 @@ export function FlyView({ seriesUid }: { seriesUid: string }) {
       lastPerf = now
       setPerf({ ms: Math.round(ms), scale })
     })
+    // the GPU dropped the context (driver reset, too many contexts, a GPU switch): the scan is no
+    // longer on the GPU and its CPU copy is gone, so remount on a new canvas with these settings
+    let lostTimer = 0
+    const offLost = engine.onContextLost(() => {
+      if (!alive || lostTimer) return
+      console.warn("[fly] WebGL context lost: reloading the view")
+      const snap = engine.volume ? snapshot() : null
+      setLost(true)
+      lostTimer = window.setTimeout(() => onLostRef.current(snap), 300)
+    })
     ;(async () => {
       try {
         // NiiVue only parses the NIfTI here (header, affine, voxels); three.js draws it
@@ -198,12 +315,12 @@ export function FlyView({ seriesUid }: { seriesUid: string }) {
     return () => {
       alive = false
       abort.abort()
-      offState(); offFrame()
+      offState(); offFrame(); offLost()
       engineRef.current = null
       engine.dispose()
       canvas.remove()
     }
-  }, [uid, haveSeries, isCT])
+  }, [uid, haveSeries, isCT, snapshot])
 
   // the size of the drawing area (the viewport frames are laid out over it)
   React.useEffect(() => {
@@ -271,7 +388,6 @@ export function FlyView({ seriesUid }: { seriesUid: string }) {
 
   // ---- tags ----------------------------------------------------------------------------------
   const tagTick = mv.tagTick
-  const [tagCount, setTagCount] = React.useState(0)
   React.useEffect(() => {
     const engine = engineRef.current
     if (phase !== "ready" || !engine) return
@@ -280,10 +396,65 @@ export function FlyView({ seriesUid }: { seriesUid: string }) {
       if (!alive || engineRef.current !== engine) return
       const marks = marksFrom(list)
       engine.setTags(marks)
-      setTagCount(marks.length)
+      setTagMarks(marks)
     }).catch(() => {})
     return () => { alive = false }
   }, [phase, uid, tagTick])
+  const tagCount = tagMarks.length
+
+  // ---- measurements: this series' ones with a 3D position, and grown volumes' meshes ---------------
+  const measureTick = mv.measureTick
+  const studyUid = series?.study_uid
+  React.useEffect(() => {
+    if (phase !== "ready" || !studyUid) return
+    let alive = true
+    listMeasurements(studyUid).then((l) => { if (alive) setMeasures(l.filter((m) => drawable(m, uid))) }).catch(() => {})
+    return () => { alive = false }
+  }, [phase, studyUid, uid, measureTick])
+  const growKey = (m: Measurement) => `${m.id}@${m.updated_at}`
+  React.useEffect(() => {
+    const want = measures.filter((m) => m.kind === "volume_grow" && !grown.has(growKey(m)))
+    if (!want.length) return
+    const keep = new Set(measures.map(growKey))
+    let alive = true
+    const abort = new AbortController()
+    for (const m of want) {
+      const t0 = performance.now()
+      fetchGrowMesh(m, abort.signal).then((g) => {
+        if (!alive) return
+        console.info(`[fly] grown volume ${m.id}: ${g.idx.length / 3} triangles in ${Math.round(performance.now() - t0)} ms`)
+        // (meshes of measurements no longer listed, e.g. replaced by Grow again, are dropped)
+        setGrown((x) => new Map([...x].filter(([k]) => keep.has(k))).set(growKey(m), g))
+      }).catch((e) => { if (alive && !abort.signal.aborted) console.warn(`[fly] grown volume ${m.id}: ${(e as Error).message}`) })
+    }
+    return () => { alive = false; abort.abort() }
+  }, [measures, grown])
+  // draw them (rebuilt when the list, a mesh or the selection changes)
+  React.useEffect(() => {
+    const engine = engineRef.current
+    if (phase !== "ready" || !engine) return
+    const s = engine.bounds().getSize(new THREE.Vector3())
+    const scale = Math.max(s.x, s.y, s.z)
+    const g = new THREE.Group()
+    g.name = "saved measurements"
+    for (const m of measures) {
+      g.add(measureObject(m, scale, `${m.text}${m.approximate ? " (approx.)" : ""}`, m.id === selected, grown.get(growKey(m))))
+    }
+    engine.measures.add(g)
+    engine.render()
+    return () => { disposeMeasureGroup(g); engine.render() }
+  }, [phase, measures, grown, selected])
+  // the half-placed one
+  React.useEffect(() => {
+    const engine = engineRef.current
+    if (phase !== "ready" || !engine || !tool || !draft.length) return
+    const s = engine.bounds().getSize(new THREE.Vector3())
+    const pts = draft.map((d) => d.point_ras)
+    const g = draftObject(tool, tool === "diameters" ? squareDiameters(pts) : pts, Math.max(s.x, s.y, s.z))
+    engine.measures.add(g)
+    engine.render()
+    return () => { disposeMeasureGroup(g); engine.render() }
+  }, [phase, tool, draft])
 
   // ---- shared state → engine --------------------------------------------------------------------
   const clip = React.useMemo<ClipPlane[]>(() => customClip ?? (cutSide ? [cutAt(cutDirection(cutSide, flip), fly.crosshair_lps)] : []),
@@ -296,6 +467,11 @@ export function FlyView({ seriesUid }: { seriesUid: string }) {
   React.useEffect(() => { engineRef.current?.setOnlyStyle(onlyMode, fade) }, [onlyMode, fade, phase, meshNow?.status])
 
   const win = winId ?? (isCT ? (CT_WINDOWS.find((w) => w.id === series?.default_preset)?.id ?? "soft") : "auto")
+  const winWidth = (() => {
+    const w = CT_WINDOWS.find((x) => x.id === win)
+    if (isCT && w) return w.w
+    return volInfo ? Math.max(1e-6, volInfo.auto.max - volInfo.auto.min) : 1
+  })()
   React.useEffect(() => {
     const engine = engineRef.current
     if (phase !== "ready" || !engine || !volInfo) return
@@ -310,29 +486,333 @@ export function FlyView({ seriesUid }: { seriesUid: string }) {
   React.useEffect(() => { engineRef.current?.setShowMeshes(showMeshes) }, [showMeshes, phase])
 
   // ---- viewports + controls ------------------------------------------------------------------------
+  // what F frames: the selected measurement (else the controls' default)
+  const frameRef = React.useRef<() => THREE.Box3 | null>(() => null)
+  React.useEffect(() => {
+    const m = measures.find((x) => x.id === selected)
+    frameRef.current = () => (m ? measureBox(m, grown.get(growKey(m))) : null)
+  }, [measures, selected, grown])
   React.useEffect(() => {
     const engine = engineRef.current
     if (phase !== "ready" || !engine) return
     engine.setLayout(layout)
     engine.viewports.forEach((v, i) => v.setMode(modes[i] ?? "free"))
-    const ctl = engine.viewports.map((v) => attachFlyControls(v, engine.canvas, { onSpeed: setSpeed }))
+    const ctl = engine.viewports.map((v) => attachFlyControls(v, engine.canvas, {
+      onSpeed: setSpeed,
+      frame: () => frameRef.current(),
+      pick: (x, y) => pick(v, x, y)?.point_ras ?? null,
+    }))
     return () => { for (const c of ctl) c.dispose() }
   }, [phase, layout, modes])
+
+  // restoring a view: the layout / modes go through React state first; then (here, once the
+  // engine has those viewports) the crosshair and every camera
+  const pending = React.useRef<{ cams: CameraLPS[]; crosshair: Vec3 | null; animate: boolean; done: () => void } | null>(null)
+  const [restoreTick, setRestoreTick] = React.useState(0)
+  React.useEffect(() => {
+    const engine = engineRef.current, p = pending.current
+    if (phase !== "ready" || !engine || !p || engine.viewports.length !== modes.length) return
+    pending.current = null
+    if (p.crosshair) engine.changeState({ crosshair_lps: p.crosshair })
+    engine.viewports.forEach((vp, i) => { const c = p.cams[i]; if (c) vp.setCameraLPS(c, p.animate) })
+    engine.render()
+    p.done()
+  }, [phase, layout, modes, restoreTick])
+
+  /** apply a saved layout + state; `main` replaces the main 3D camera (a view mapped onto this
+   * date), `shift` moves everything else by the same amount (LPS mm) */
+  const restore = React.useCallback((lay: ViewLayout | null, st: ViewState | null, main: ViewCamera | null, o: { animate: boolean; shift?: Vec3 }) => {
+    const d: Vec3 = o.shift ?? [0, 0, 0]
+    const nextLayout = lay && isLayoutKind(lay.layout) ? lay.layout : latest.current?.layout ?? "1"
+    const nextModes = lay && Array.isArray(lay.modes) && lay.modes.length === layoutRects(nextLayout, 1, 1).length ? lay.modes : modesFor(nextLayout)
+    const cams: CameraLPS[] = (lay?.cameras ?? []).map((c) => ({ ...c, position_lps: addV(c.position_lps, d), target_lps: addV(c.target_lps, d) }))
+    const mainIdx = Math.max(0, nextModes.indexOf("free"))
+    if (main) cams[mainIdx] = { ...main, mode: "free" }
+    setLayout(nextLayout); setModes(nextModes)
+    if (st) {
+      setMapPick(st.map)
+      setFly((f) => ({ ...f, showOnly: st.showOnly ?? null, overlays: st.overlays ?? f.overlays }))
+      setCutSide(st.cutSide ?? null); setFlip(!!st.flip)
+      setCustomClip(st.customClip?.length ? st.customClip.map((c) => ({ normal_lps: c.normal_lps, offset_mm: c.offset_mm + c.normal_lps[0] * d[0] + c.normal_lps[1] * d[1] + c.normal_lps[2] * d[2] })) : null)
+      if (st.onlyMode) setOnlyMode(st.onlyMode)
+      if (typeof st.fade === "number") setFade(st.fade)
+      setShowScan(st.showScan !== false)
+      if (typeof st.opacity === "number") setOpacity(st.opacity)
+      if (typeof st.surface === "number") setSurface(st.surface)
+      setSlices3d(!!st.slices3d); setShowMeshes(st.showMeshes !== false)
+      setWinId(st.win ?? null)
+    }
+    return new Promise<void>((done) => {
+      pending.current = { cams, crosshair: st?.crosshair_lps ? addV(st.crosshair_lps, d) : null, animate: o.animate, done }
+      setRestoreTick((t) => t + 1)
+    })
+  }, [])
+
+  /** open a saved view (this series, or mapped onto it from another date) */
+  const openView = React.useCallback(async (v: SavedView, animate: boolean) => {
+    const lay = v.layout as unknown as ViewLayout | null, st = v.state as unknown as ViewState | null
+    if (v.series_uid === uid) {
+      setCurrentView({ id: v.id, name: v.name, approx: false })
+      return restore(lay, st, v.camera, { animate })
+    }
+    const m = await mappedView(v.id, uid)
+    const shift: Vec3 = v.camera ? [0, 1, 2].map((k) => m.camera.target_lps[k] - v.camera!.target_lps[k]) as Vec3 : [0, 0, 0]
+    const from = fmtDate(mv.studies.find((s) => s.study_uid === v.study_uid)?.study_date)
+    setCurrentView({ id: v.id, name: v.name, approx: true, from })
+    return restore(lay, st, m.camera, { animate, shift })
+  }, [uid, restore, mv.studies])
+
+  // what was handed over: a saved view, a lost context's settings, or something to frame
+  const started = React.useRef(false)
+  React.useEffect(() => {
+    if (phase !== "ready" || started.current) return
+    started.current = true
+    if (resume) { restore(resume.layout, resume.state, null, { animate: false }); return }
+    if (init?.view) {
+      getView(init.view.id).then((v) => openView(v, false)).catch((e) => toast.error(`Couldn't open the saved view: ${(e as Error).message}`))
+    }
+  }, [phase, resume, init, restore, openView])
+  // a measurement / tag to frame, once it has loaded
+  const framed = React.useRef(false)
+  React.useEffect(() => {
+    const engine = engineRef.current, f = init?.frame
+    if (phase !== "ready" || !engine || !f || framed.current) return
+    let box: THREE.Box3 | null = null
+    if (f.kind === "measurement") {
+      const m = measures.find((x) => x.id === f.id)
+      if (!m) return
+      box = measureBox(m, grown.get(growKey(m)))
+      if (m.kind === "volume_grow" && !grown.has(growKey(m))) return // wait for its mesh
+      setSelected(m.id)
+    } else {
+      const t = tagMarks.find((x) => x.id === f.id)
+      if (!t) return
+      box = new THREE.Box3().setFromPoints([t.point, ...(t.outline ?? [])].map((p) => new THREE.Vector3(p[0], p[1], p[2])))
+      box.expandByScalar(Math.max(15, box.getSize(new THREE.Vector3()).length() * 0.3))
+    }
+    framed.current = true
+    const vp = engine.viewports.find((v) => v.mode === "free") ?? engine.viewports[0]
+    vp.frame(box, false)
+  }, [phase, init, measures, tagMarks, grown])
 
   const chooseLayout = (l: LayoutKind) => { setLayout(l); setModes(modesFor(l)) }
   const chooseMode = (i: number, m: ViewMode) => setModes((ms) => ms.map((x, k) => (k === i ? m : x)))
   const chooseMap = (m: MapKind) => { if (m === map) return; setMapPick(m); setFly((f) => ({ ...f, showOnly: null })) }
   const chooseCut = (c: CutSide | null) => { setCustomClip(null); setCutSide(c); if (!c) setFlip(false) }
 
-  // "?" shows / hides the controls hint (never while typing)
+  // ---- measuring: clicks, the hover marker, keys -----------------------------------------------------
+  const chooseTool = (t: Tool3D | null) => { setTool(t); setDraft([]); setHover(null); if (t !== "volume_grow") setGrow(null) }
+  const draftRef = React.useRef<PickHit[]>([])
+  React.useEffect(() => { draftRef.current = draft })
+  const growRef = React.useRef(grow)
+  React.useEffect(() => { growRef.current = grow })
+  const tolDefault = Math.round(winWidth * 0.12 * 100) / 100
+
+  const bumpMeasures = mv.bumpMeasures
+  const finish = React.useCallback(async (t: Tool3D, hits: PickHit[]) => {
+    if (!series) return
+    const pts = t === "diameters" ? squareDiameters(hits.map((h) => h.point_ras)) : hits.map((h) => h.point_ras)
+    try {
+      const m = await createMeasurement3D({
+        series_uid: series.series_uid, kind: t, points_ras: pts.map((p) => [p.x, p.y, p.z]),
+        surface_pick: hits.some((h) => h.source === "volume"),
+      })
+      setDraft([])
+      setSelected(m.id)
+      bumpMeasures()
+      toast.success(`${TOOL3D_NAME[t]}: ${valueLine(m)}`)
+    } catch (e) {
+      setDraft([])
+      toast.error((e as Error).message)
+    }
+  }, [series, bumpMeasures])
+
+  const runGrow = React.useCallback(async (seed: PickHit, tol: number, replace: Measurement | null) => {
+    if (!series) return
+    setGrow({ seed, tol, m: replace, busy: true, err: null })
+    try {
+      const m = await createMeasurement3D({
+        series_uid: series.series_uid, kind: "volume_grow", points_ras: [[seed.point_ras.x, seed.point_ras.y, seed.point_ras.z]],
+        tolerance: tol, surface_pick: seed.source === "volume",
+      })
+      if (replace) await deleteMeasurement(replace.id).catch(() => {})
+      setGrow({ seed, tol, m, busy: false, err: null })
+      setSelected(m.id)
+      bumpMeasures()
+    } catch (e) {
+      setGrow({ seed, tol, m: replace, busy: false, err: (e as Error).message })
+    }
+  }, [series, bumpMeasures])
+
+  React.useEffect(() => {
+    const engine = engineRef.current
+    if (phase !== "ready" || !engine || !tool) return
+    const canvas = engine.canvas
+    const local = (e: { clientX: number; clientY: number }) => { const b = canvas.getBoundingClientRect(); return { x: e.clientX - b.left, y: e.clientY - b.top } }
+    // a left click places a point (not Alt: that orbits); runs before the camera controls
+    const onDown = (e: PointerEvent) => {
+      if (e.button !== 0 || e.altKey) return
+      const { x, y } = local(e)
+      const vp = engine.viewportAt(x, y)
+      if (!vp) return
+      e.stopImmediatePropagation()
+      e.preventDefault()
+      canvas.focus({ preventScroll: true })
+      const hit = pick(vp, x, y)
+      if (!hit) { toast.message("Nothing there to measure on — point at a structure, a slice or the scan"); return }
+      setHover(null)
+      if (tool === "volume_grow") {
+        // a structure's or the scan's surface is the boundary itself: start the region a little
+        // inside it (along the view ray), so the seed's neighbourhood is the spot, not its edge
+        let seed = hit
+        if (hit.source !== "plane") {
+          const ax = [0, 1, 2] as const
+          const step = Math.min(2, Math.max(1, ...ax.map((a) => engine.sliceStep(a))) * 1.5)
+          seed = { ...hit, point_ras: hit.point_ras.clone().addScaledVector(vp.ray(x, y).ray.direction, step) }
+        }
+        const g = growRef.current
+        runGrow(seed, g?.tol ?? tolDefault, null)
+        return
+      }
+      const next = [...draftRef.current, hit]
+      if (next.length >= TOOL3D_POINTS[tool]) finish(tool, next)
+      else setDraft(next)
+    }
+    // the hover marker: at most ~10 picks a second, only after the pointer moved, GPU picking
+    let last = 0, lx = -99, ly = -99, timer = 0
+    const run = (x: number, y: number) => {
+      last = performance.now()
+      const vp = engine.viewportAt(x, y)
+      const hit = vp ? pick(vp, x, y, { fast: true }) : null
+      if (!vp || !hit) { setHover(null); return }
+      const at = project(vp, hit.point_ras) ?? { x, y }
+      const d = draftRef.current
+      // the line the next click draws: from the last point (not across the diameters' two axes)
+      const from = d.length && tool !== "volume_grow" && !(tool === "diameters" && d.length === 2) ? project(vp, d[d.length - 1].point_ras) : null
+      setHover({ x: at.x, y: at.y, source: hit.source, fx: from?.x, fy: from?.y })
+    }
+    const onMove = (e: PointerEvent) => {
+      if (e.buttons) { setHover(null); return }
+      const { x, y } = local(e)
+      if (Math.abs(x - lx) < 2 && Math.abs(y - ly) < 2) return
+      lx = x; ly = y
+      clearTimeout(timer)
+      const wait = 100 - (performance.now() - last)
+      if (wait <= 0) run(x, y)
+      else timer = window.setTimeout(() => run(lx, ly), wait)
+    }
+    const onLeave = () => { clearTimeout(timer); setHover(null) }
+    const onWheel = () => setHover(null)
+    canvas.addEventListener("pointerdown", onDown, true)
+    canvas.addEventListener("pointermove", onMove)
+    canvas.addEventListener("pointerleave", onLeave)
+    canvas.addEventListener("wheel", onWheel, { passive: true })
+    return () => {
+      clearTimeout(timer)
+      canvas.removeEventListener("pointerdown", onDown, true)
+      canvas.removeEventListener("pointermove", onMove)
+      canvas.removeEventListener("pointerleave", onLeave)
+      canvas.removeEventListener("wheel", onWheel)
+    }
+  }, [phase, tool, finish, runGrow, tolDefault])
+
+  // "?" shows / hides the controls hint; Esc stops measuring, Backspace takes the last point back
+  // (never while typing)
   React.useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (isEditableTarget(e.target) || e.ctrlKey || e.metaKey || e.altKey) return
       if (e.key === "?") { e.preventDefault(); setHint((h) => !h) }
+      else if (e.key === "Escape" && (tool || draft.length)) { e.preventDefault(); if (draft.length) setDraft([]); else { setTool(null); setGrow(null) } setHover(null) }
+      else if (e.key === "Backspace" && draft.length) { e.preventDefault(); setDraft((d) => d.slice(0, -1)) }
     }
     window.addEventListener("keydown", onKey)
     return () => window.removeEventListener("keydown", onKey)
-  }, [])
+  }, [tool, draft.length])
+
+  // ---- saved views ---------------------------------------------------------------------------------
+  React.useEffect(() => {
+    if (phase !== "ready") return
+    let alive = true
+    listViews({ series_uid: uid }).then((v) => alive && setViews(v)).catch(() => alive && setViews([]))
+    return () => { alive = false }
+  }, [phase, uid, viewsTick])
+
+  const mainCamera = (s: Snapshot): ViewCamera => {
+    const i = Math.max(0, s.layout.modes.indexOf("free"))
+    const c = s.layout.cameras[i] ?? s.layout.cameras[0]
+    return { position_lps: c.position_lps, target_lps: c.target_lps, up_lps: c.up_lps, fov_deg: c.fov_deg >= 1 && c.fov_deg <= 179 ? c.fov_deg : 50 }
+  }
+  const saveCurrent = async (name: string) => {
+    const s = snapshot()
+    if (!s) return
+    const v = await saveView({ series_uid: uid, name, camera: mainCamera(s), layout: s.layout, state: s.state })
+    setCurrentView({ id: v.id, name: v.name, approx: false })
+    setViewsTick((t) => t + 1)
+    toast.success(`Saved “${v.name}”`)
+  }
+  const renameView = async (v: SavedView, name: string) => {
+    await updateView(v.id, { name })
+    setViewsTick((t) => t + 1)
+    setCurrentView((c) => (c?.id === v.id ? { ...c, name } : c))
+  }
+  const removeView = async (v: SavedView) => {
+    if (!confirm(`Delete the saved view “${v.name}”? Reports that include it will say it was deleted.`)) return
+    try { await deleteView(v.id); setViewsTick((t) => t + 1); setCurrentView((c) => (c?.id === v.id ? null : c)) }
+    catch (e) { toast.error((e as Error).message) }
+  }
+  const openOn = (v: SavedView, t: ViewTarget) => mv.openFly(t.series_uid, { view: { id: v.id, mapped: true } })
+
+  // ---- captures --------------------------------------------------------------------------------------
+  const takePicture = async (i: number, scale: 1 | 2, link: { view_id?: number; measurement_id?: number } = {}, opts = shotOpts) => {
+    const engine = engineRef.current
+    if (!engine) throw new Error("the view isn't ready")
+    const blob = await engine.captureViewport(i, scale, { overlays: opts.overlays, hint: opts.hint ? HINT_LINES : undefined })
+    return uploadCapture(blob, { series_uid: uid, ...link, approximate: !!currentView?.approx && link.view_id === currentView.id })
+  }
+  const shoot = async (i: number, scale: 1 | 2) => {
+    setShooting(i)
+    try {
+      const cap = await takePicture(i, scale, currentView ? { view_id: currentView.id } : {})
+      setShot({ cap, vp: i })
+    } catch (e) { toast.error(`The picture couldn't be saved: ${(e as Error).message}`) } finally { setShooting(null) }
+  }
+  const mainViewport = () => {
+    const e = engineRef.current
+    if (!e) return 0
+    const i = e.viewports.findIndex((v) => v.mode === "free")
+    return i >= 0 ? i : 0
+  }
+  /** a picture of a saved view (Add to report): open it, then capture its main 3D viewport */
+  const captureView = async (v: SavedView) => {
+    await openView(v, false)
+    await new Promise((r) => requestAnimationFrame(() => r(null)))
+    return takePicture(mainViewport(), 1, { view_id: v.id }, { overlays: true, hint: false })
+  }
+  /** a picture of a measurement made in 3D (one on a 2D image prints that image instead) */
+  const captureMeasure = async (m: Measurement): Promise<Capture | null> => {
+    const e = engineRef.current
+    if (!e || m.sop_instance_uid) return null
+    setSelected(m.id)
+    const i = mainViewport()
+    const vp = e.viewports[i]
+    const box = measureBox(m, grown.get(growKey(m)))
+    const c = box.getCenter(new THREE.Vector3())
+    if (!project(vp, c)) vp.frame(box, false) // not in view: frame it first
+    await new Promise((r) => requestAnimationFrame(() => r(null)))
+    return takePicture(i, 1, { measurement_id: m.id }, { overlays: true, hint: false })
+  }
+  const removeMeasure = async (m: Measurement) => {
+    if (!confirm(`Delete this measurement (${valueLine(m)})? Reports that include it will say it was deleted.`)) return
+    try { await deleteMeasurement(m.id); if (selected === m.id) setSelected(null); mv.bumpMeasures() }
+    catch (e) { toast.error((e as Error).message) }
+  }
+  const selectMeasure = (m: Measurement) => {
+    setSelected(m.id)
+    const e = engineRef.current
+    if (!e) return
+    const vp = e.viewports[e.activeIndex >= 0 && e.viewports[e.activeIndex].mode === "free" ? e.activeIndex : mainViewport()]
+    vp.frame(measureBox(m, grown.get(growKey(m))), true)
+  }
 
   // the viewport under the cursor is the active one (keys and mouse act on it)
   const onHostMove = (e: React.PointerEvent) => {
@@ -348,7 +828,7 @@ export function FlyView({ seriesUid }: { seriesUid: string }) {
     mv.setWant3d(uid)
   }
 
-  const ready = phase === "ready"
+  const ready = phase === "ready" && !lost
   const onlySet = React.useMemo(() => (fly.showOnly ? new Set(fly.showOnly) : null), [fly.showOnly])
   const list = React.useMemo(() => (meshNow?.status === "ready" ? meshNow.list : NO_LIST), [meshNow])
   const presets = React.useMemo(() => (map === "brain" ? brainPresets(list) : presetsFor(list, isCT)), [list, map, isCT])
@@ -360,6 +840,10 @@ export function FlyView({ seriesUid }: { seriesUid: string }) {
   const modeOf = (i: number) => modes[i] ?? "free"
   const dims = volInfo ? volInfo.dims.join("×") : ""
   const down = volInfo && volInfo.dims.some((d, i) => d !== volInfo.src[i])
+  const resetMsg = lost || (recovered && phase !== "ready" && phase !== "error")
+  const tolMax = Math.max(tolDefault * 4, 1)
+  const tolStep = tolMax > 50 ? 1 : tolMax > 5 ? 0.1 : 0.01
+  const growMeasure = grow?.m ? measures.find((m) => m.id === grow.m!.id) ?? grow.m : null
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -396,7 +880,7 @@ export function FlyView({ seriesUid }: { seriesUid: string }) {
             <Button key={c.id} size="xs" variant={cutSide === c.id ? "secondary" : "ghost"} aria-pressed={cutSide === c.id} disabled={!ready}
               onClick={() => chooseCut(c.id)} title={c.tip}>{c.label}</Button>
           ))}
-          {customClip && <span className="text-[11px] text-muted-foreground" title="The cut from the 3D view">(cut from 3D view)</span>}
+          {customClip && <span className="text-[11px] text-muted-foreground" title="The cut from the 3D view or a saved view">(cut kept)</span>}
           {cutSide && <Button size="xs" variant={flip ? "secondary" : "ghost"} aria-pressed={flip} onClick={() => setFlip(!flip)} title="Keep the other half instead">Flip</Button>}
         </div>
         <Separator orientation="vertical" className="mx-1 h-4 data-vertical:self-auto" />
@@ -422,6 +906,31 @@ export function FlyView({ seriesUid }: { seriesUid: string }) {
         <Button size="xs" variant={fly.overlays.tags && tagCount ? "secondary" : "ghost"} aria-pressed={fly.overlays.tags} disabled={!ready || !tagCount}
           onClick={() => setFly((f) => ({ ...f, overlays: { ...f.overlays, tags: !f.overlays.tags } }))}
           title={tagCount ? "Show your tags" : "No tags on this series yet"}><MapPinIcon /> Tags{tagCount ? ` (${tagCount})` : ""}</Button>
+        <Separator orientation="vertical" className="mx-1 h-4 data-vertical:self-auto" />
+        <DropdownMenu>
+          <DropdownMenuTrigger render={
+            <Button size="xs" variant={tool ? "secondary" : "ghost"} aria-pressed={!!tool} disabled={!ready}
+              title="Measure in 3D: click on what you see (a structure, a slice, or the scan's surface)" />
+          }>
+            <RulerIcon /> {tool ? TOOL3D_NAME[tool].replace(/ \(.*\)$/, "") : "Measure"} <ChevronDownIcon />
+          </DropdownMenuTrigger>
+          <DropdownMenuContent className="w-60" finalFocus={false}>
+            <DropdownMenuGroup>
+              <DropdownMenuLabel>Measure in 3D</DropdownMenuLabel>
+              <DropdownMenuRadioGroup value={tool ?? ""} onValueChange={(v) => chooseTool((v as Tool3D) || null)}>
+                {TOOLS_3D.map((t) => <DropdownMenuRadioItem key={t} value={t} closeOnClick>{TOOL3D_NAME[t]}</DropdownMenuRadioItem>)}
+              </DropdownMenuRadioGroup>
+            </DropdownMenuGroup>
+            <DropdownMenuSeparator />
+            <DropdownMenuCheckboxItem checked={fly.overlays.measurements}
+              onCheckedChange={(c) => setFly((f) => ({ ...f, overlays: { ...f.overlays, measurements: !!c } }))}>
+              Show measurements{measures.length ? ` (${measures.length})` : ""}
+            </DropdownMenuCheckboxItem>
+            {tool && <DropdownMenuItem onClick={() => chooseTool(null)}>Stop measuring (Esc)</DropdownMenuItem>}
+          </DropdownMenuContent>
+        </DropdownMenu>
+        <Button size="xs" variant={panelOpen ? "secondary" : "ghost"} aria-pressed={panelOpen} disabled={!ready} onClick={() => setPanelOpen(!panelOpen)}
+          title="Saved views and this scan's measurements"><BookmarkIcon /> Views{views?.length ? ` (${views.length})` : ""}</Button>
         <Button size="xs" variant={hint ? "secondary" : "ghost"} aria-pressed={hint} onClick={() => setHint(!hint)} title="Controls (?)"><CircleHelpIcon /> ?</Button>
       </div>
 
@@ -436,6 +945,28 @@ export function FlyView({ seriesUid }: { seriesUid: string }) {
                   <button key={m.id} type="button" title={m.tip} aria-pressed={modeOf(i) === m.id} onClick={() => chooseMode(i, m.id)}
                     className={`rounded px-1.5 py-0.5 text-[11px] text-white/85 hover:bg-white/15 ${modeOf(i) === m.id ? "bg-white/25 text-white" : ""}`}>{m.label}</button>
                 ))}
+                <DropdownMenu>
+                  <DropdownMenuTrigger render={
+                    <button type="button" title="Take a full-size picture of this view" aria-label={`Picture of view ${i + 1}`}
+                      className="ml-0.5 rounded px-1.5 py-0.5 text-white/85 hover:bg-white/15" />
+                  }>
+                    {shooting === i ? <Loader2Icon className="size-3.5 animate-spin" /> : <CameraIcon className="size-3.5" />}
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent className="w-60" finalFocus={false}>
+                    <DropdownMenuGroup>
+                      <DropdownMenuLabel>Picture of this view</DropdownMenuLabel>
+                      <DropdownMenuItem onClick={() => shoot(i, 1)}>Full size (1×)</DropdownMenuItem>
+                      <DropdownMenuItem onClick={() => shoot(i, 2)}>Twice the size (2×)</DropdownMenuItem>
+                    </DropdownMenuGroup>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuCheckboxItem checked={shotOpts.overlays} onCheckedChange={(c) => setShotOpts((o) => ({ ...o, overlays: !!c }))}>
+                      Include tags and measurements
+                    </DropdownMenuCheckboxItem>
+                    <DropdownMenuCheckboxItem checked={shotOpts.hint} onCheckedChange={(c) => setShotOpts((o) => ({ ...o, hint: !!c }))}>
+                      Include the controls hint
+                    </DropdownMenuCheckboxItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
               </div>
             )}
             {modeOf(i) !== "free" && ready && (
@@ -443,12 +974,64 @@ export function FlyView({ seriesUid }: { seriesUid: string }) {
             )}
           </div>
         ))}
+        {/* the hover marker: where a click will land (and the line to the last point) */}
+        {tool && hover && ready && (
+          <svg className="pointer-events-none absolute inset-0 size-full" aria-hidden>
+            {hover.fx != null && hover.fy != null && <line x1={hover.fx} y1={hover.fy} x2={hover.x} y2={hover.y} stroke="#facc15" strokeWidth={1.5} strokeDasharray="5 4" />}
+            <circle cx={hover.x} cy={hover.y} r={7} fill="none" stroke={hover.source === "volume" ? "#fb923c" : hover.source === "plane" ? "#facc15" : "#22d3ee"} strokeWidth={2} />
+            <circle cx={hover.x} cy={hover.y} r={1.8} fill="#fff" />
+            <text x={hover.x + 11} y={hover.y - 9} fill="#fff" fontSize={11} style={{ paintOrder: "stroke", stroke: "rgba(0,0,0,.75)", strokeWidth: 3 }}>{PICK_WORD[hover.source]}</text>
+          </svg>
+        )}
+        {tool && ready && (
+          <div className="pointer-events-auto absolute top-2 left-1/2 z-10 flex max-w-[min(42rem,92%)] -translate-x-1/2 flex-wrap items-center gap-2 rounded-md bg-black/75 px-2.5 py-1.5 text-[12px] text-white/90 ring-1 ring-white/10"
+            role="status" aria-live="polite" onKeyDown={(e) => e.stopPropagation()}>
+            <RulerIcon className="size-3.5 text-amber-300" aria-hidden />
+            <b className="font-medium">{TOOL3D_NAME[tool]}</b>
+            {tool !== "volume_grow" && <span>{toolStep(tool, draft.length)}{draft.length ? " · Backspace: undo" : ""} · Esc: stop</span>}
+            {tool === "volume_grow" && (
+              <>
+                <span>{grow ? "Tolerance" : toolStep(tool, 0)}</span>
+                <label className="flex items-center gap-1.5" title="How far from the brightness at the click a voxel may be and still count (in the scan's units)">
+                  ±
+                  <Slider className="w-28 data-horizontal:w-28" min={tolStep} max={tolMax} step={tolStep} value={[grow?.tol ?? tolDefault]} aria-label="Grow tolerance"
+                    onValueChange={(v) => { const t = Array.isArray(v) ? v[0] : (v as number); setGrow((g) => (g ? { ...g, tol: t } : { seed: null, tol: t, m: null, busy: false, err: null })) }} />
+                  <span className="w-14 tabular-nums">{(grow?.tol ?? tolDefault).toFixed(tolStep < 1 ? 1 : 0)}{isCT ? " HU" : ""}</span>
+                </label>
+                {grow?.seed && (
+                  <Button size="xs" variant="secondary" disabled={grow.busy} onClick={() => grow.seed && runGrow(grow.seed, grow.tol, grow.m)}>
+                    {grow.busy && <Loader2Icon className="animate-spin" />} Grow again
+                  </Button>
+                )}
+                {grow?.busy && !grow.m && <span className="flex items-center gap-1"><Loader2Icon className="size-3 animate-spin" /> Growing…</span>}
+                {growMeasure && !grow?.busy && <span className="tabular-nums">{valueLine(growMeasure)}</span>}
+                {growMeasure?.note && <span className="text-amber-300">{growMeasure.note}</span>}
+                {grow?.err && <span className="text-red-300">{grow.err}</span>}
+                <span className="text-white/60">Esc: stop</span>
+              </>
+            )}
+            <Button size="icon-xs" variant="ghost" className="text-white/70 hover:bg-white/15" onClick={() => chooseTool(null)} title="Stop measuring (Esc)"><XIcon /></Button>
+          </div>
+        )}
+        {currentView && ready && !tool && (
+          <div className="pointer-events-auto absolute top-2 left-2 flex max-w-[28rem] items-center gap-1.5 rounded bg-black/70 px-2 py-1 text-[12px] text-white/90">
+            <BookmarkIcon className="size-3.5 text-sky-300" aria-hidden />
+            <span className="truncate">{currentView.name}{currentView.approx ? <> — from {currentView.from || "another date"} <b className="font-medium text-amber-300">(approx.)</b></> : ""}</span>
+            <button type="button" className="rounded px-1 text-white/60 hover:bg-white/15" onClick={() => setCurrentView(null)} aria-label="Dismiss"><XIcon className="size-3" /></button>
+          </div>
+        )}
         {onlyOpen && list.length > 0 && (
           <div className="pointer-events-none absolute inset-0">
             <ShowOnlyPanel list={list} presets={presets} only={onlySet}
               setOnly={(s) => setFly((f) => ({ ...f, showOnly: s ? [...s].sort((a, b) => a - b) : null }))}
               mode={onlyMode} setMode={setOnlyMode} fade={fade} setFade={setFade} onClose={() => setOnlyOpen(false)} />
           </div>
+        )}
+        {panelOpen && ready && (
+          <ViewsPanel views={views} currentView={currentView?.id ?? null} measures={measures} selected={selected} canSave={ready}
+            onSave={saveCurrent} onOpen={(v) => { openView(v, true).catch((e) => toast.error((e as Error).message)) }} onRename={renameView}
+            onDelete={removeView} onOpenOn={openOn} captureView={captureView}
+            onSelectMeasure={selectMeasure} onDeleteMeasure={removeMeasure} captureMeasure={captureMeasure} onClose={() => setPanelOpen(false)} />
         )}
         {hint && ready && (
           <div className="pointer-events-auto absolute bottom-2 left-2 max-w-[22rem] rounded-md bg-black/70 px-2.5 py-2 text-[11px] leading-snug text-white/85 ring-1 ring-white/10" role="note" aria-label="Fly controls">
@@ -459,7 +1042,14 @@ export function FlyView({ seriesUid }: { seriesUid: string }) {
             </ul>
           </div>
         )}
-        {(phase !== "ready" || meshMsg) && phase !== "error" && (
+        {resetMsg && (
+          <div className="pointer-events-none absolute inset-x-0 top-10 z-20 flex justify-center px-2" role="alert">
+            <span className="flex items-center gap-1.5 rounded bg-amber-500/90 px-2.5 py-1 text-[12px] font-medium text-black">
+              <Loader2Icon className="size-3.5 animate-spin" /> Graphics reset — reloading view
+            </span>
+          </div>
+        )}
+        {!resetMsg && (phase !== "ready" || meshMsg) && phase !== "error" && (
           <div className="pointer-events-none absolute inset-x-0 top-10 flex justify-center px-2" aria-live="polite">
             <span className="flex items-center gap-1.5 rounded bg-black/70 px-2.5 py-1 text-[12px] text-white/90">
               {(phase !== "ready" || meshNow?.status === "building" || (map && !meshNow)) && <Loader2Icon className="size-3.5 animate-spin" />}
@@ -481,6 +1071,43 @@ export function FlyView({ seriesUid }: { seriesUid: string }) {
           </div>
         )}
       </div>
+
+      <Dialog open={!!shot} onOpenChange={(o) => !o && setShot(null)}>
+        <DialogContent className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>Picture saved</DialogTitle>
+            <DialogDescription>
+              {shot ? `${shot.cap.width} × ${shot.cap.height} px${shot.cap.approximate ? " · (approx.) — a view from another date" : ""}. Add it to a report for your doctor, or download it.` : ""}
+            </DialogDescription>
+          </DialogHeader>
+          {shot && (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img src={shot.cap.url} alt="The picture just taken" className="max-h-72 w-full rounded-md bg-black object-contain" />
+          )}
+          <DialogFooter className="gap-2 sm:justify-between">
+            <Button variant="ghost" className="text-muted-foreground hover:text-destructive" onClick={async () => {
+              if (!shot) return
+              try { await deleteCapture(shot.cap.id); setShot(null); toast.success("Picture deleted") } catch (e) { toast.error((e as Error).message) }
+            }}><Trash2Icon /> Delete</Button>
+            <div className="flex gap-2">
+              {shot && (
+                <Button variant="outline" nativeButton={false}
+                  render={<a href={shot.cap.url} download={`medvault-${(series?.description || "fly").replace(/[^\w-]+/g, "_")}-${shot.cap.id}.png`} />}>
+                  <DownloadIcon /> Download
+                </Button>
+              )}
+              {shot && (
+                <AddToReportButton compact label="Add to report…" className="h-8" heading="Add this picture to a report"
+                  description="The picture goes into the report as it is; the PDF prints it full width."
+                  send={async (rid) => {
+                    const r = await addReportItem(rid, { kind: "capture", capture_id: shot.cap.id })
+                    if (r.already) return "This picture is already in that report"
+                  }} />
+              )}
+            </div>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   )
 }

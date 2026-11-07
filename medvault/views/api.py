@@ -148,6 +148,28 @@ def _mapped(vid, series):
             "quality_state": quality, "set_id": sid}
 
 
+def _targets(vid):
+    """Scans of other dates this view can be opened on (linked to its series by a ready
+    comparison with good alignment), oldest first: [{series_uid, study_uid, date,
+    description}]. The mapped camera itself comes from /views/{id}/mapped."""
+    from ..measure.api import fmt_date
+    v = _view(vid)
+    sets = mapping.compare_store.list_sets()
+    out = []
+    for uid in mapping.linked_series(v["series_uid"], sets):
+        if not mapping._chain(v["series_uid"], uid, sets):
+            continue
+        s = db.one("SELECT s.series_uid, s.study_uid, s.description, st.study_date FROM series s "
+                   "JOIN studies st USING(study_uid) WHERE s.series_uid=?", (uid,))
+        if not s or s["study_uid"] == v["study_uid"]:
+            continue
+        out.append({"series_uid": uid, "study_uid": s["study_uid"],
+                    "date": fmt_date(s["study_date"]), "description": s["description"],
+                    "_d": str(s["study_date"] or "")})
+    out.sort(key=lambda t: t.pop("_d"))
+    return out
+
+
 @router.get("/views")
 def list_views(study_uid: str | None = None, series_uid: str | None = None):
     return _guard(lambda: store.list_views(study_uid, series_uid))
@@ -175,6 +197,11 @@ def delete_view(vid: int):
         store.delete_view(vid)
         return {"ok": True}
     return _guard(go)
+
+
+@router.get("/views/{vid}/targets")
+def view_targets(vid: int):
+    return _guard(lambda: _targets(vid))
 
 
 @router.get("/views/{vid}/mapped")

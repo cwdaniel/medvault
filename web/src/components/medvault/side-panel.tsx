@@ -1,13 +1,14 @@
 "use client"
 
 import * as React from "react"
-import { FlagIcon, Loader2Icon } from "lucide-react"
+import { FlagIcon, Loader2Icon, VideoIcon } from "lucide-react"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Button } from "@/components/ui/button"
 import { Textarea } from "@/components/ui/textarea"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { post, type BrainResult, type Finding, type SeriesDetail } from "@/lib/api"
 import { parseNote, type NotePart } from "@/lib/notes"
+import { listViews, type SavedView } from "@/lib/views-api"
 import { cn } from "@/lib/utils"
 import { segResult, useMV, visionNotes, type Tab } from "./store"
 import { brainHint, fmtMl, groupVolumes } from "./brain-map"
@@ -215,9 +216,46 @@ export function SidePanel() {
         <TabsContent value="organs"><Organs s={series} /></TabsContent>
         <TabsContent value="ask"><Ask s={series} /></TabsContent>
         <TabsContent value="tags"><TagsPanel /></TabsContent>
-        <TabsContent value="measure"><MeasurementsPanel /></TabsContent>
+        <TabsContent value="measure"><MeasurementsPanel /><SavedViewsList /></TabsContent>
         <TabsContent value="info"><Info s={series} /></TabsContent>
       </div>
     </Tabs>
+  )
+}
+
+/** the Measurements tab's "Saved views": this study's Fly views; a click opens Fly on it */
+function SavedViewsList() {
+  const { study, series, openFly } = useMV()
+  const studyUid = study?.study_uid
+  const [got, setGot] = React.useState<{ study: string; list: SavedView[] | null } | null>(null)
+  React.useEffect(() => {
+    if (!studyUid) return
+    let alive = true
+    listViews({ study_uid: studyUid }).then((l) => alive && setGot({ study: studyUid, list: l })).catch(() => alive && setGot({ study: studyUid, list: null }))
+    return () => { alive = false }
+  }, [studyUid])
+  const list = got && got.study === studyUid ? got.list : null
+  if (!study) return null
+  const name = new Map(study.series.map((s) => [s.series_uid, s.description || s.modality]))
+  return (
+    <section className="mt-4 flex flex-col gap-1.5 border-t pt-3" aria-labelledby="mv-saved-views-h">
+      <h3 id="mv-saved-views-h" className="text-[13px] font-semibold">Saved views</h3>
+      {list === null && got?.study === studyUid && <p className="text-xs text-destructive">Couldn&apos;t load the saved views — check the connection.</p>}
+      {list && !list.length && (
+        <p className="text-xs text-muted-foreground">
+          None yet. Open a scan in <b>Fly</b> (the 3D view&apos;s Fly button), fly to a spot, then <b>Views → Save view</b> to come back to it.
+        </p>
+      )}
+      {list?.map((v) => (
+        <button key={v.id} onClick={() => openFly(v.series_uid, { view: { id: v.id } })}
+          className="flex items-center gap-2 rounded-lg border bg-card px-2.5 py-2 text-left transition-colors hover:border-info/60" title="Open this view in Fly">
+          <VideoIcon className="size-3.5 shrink-0 text-muted-foreground" />
+          <span className="min-w-0 flex-1">
+            <span className="block truncate text-[13px] font-medium">{v.name}</span>
+            <span className="block text-[11px] text-muted-foreground">{name.get(v.series_uid) || "Series"}{v.series_uid === series?.series_uid ? " · this series" : ""}</span>
+          </span>
+        </button>
+      ))}
+    </section>
   )
 }
