@@ -48,22 +48,37 @@ def _focus_rank(d):
     return (0 if d["mode"] in ("full", "intersection") else 1, d["dist_mm"] or 0.0)
 
 
-def pick_image(geo, uid):
+def _own_index(geo, uid):
+    """Viewer index of the image the tag was drawn on, when uid is the tag's own series and the
+    tag remembers its SOP/frame (2D-drawn tags); else None."""
+    if uid != geo.get("series_uid") or not geo.get("sop_instance_uid"):
+        return None
+    return images.index_of(uid, geo.get("sop_instance_uid"), geo.get("frame"))
+
+
+def pick_image(geo, uid, require_on_image=False):
     """(image index, display) of the series image that best shows the tag-like dict geo (a tag,
-    or a mapped copy with point_lps / outline_lps / plane_normal), or None."""
+    or a mapped copy with point_lps / outline_lps / plane_normal), or None.
+
+    Several images can share a position (DWI b-values, echoes, phases): on the tag's own series
+    the image it was drawn on wins among equally good ones. require_on_image skips "chip"
+    displays (a point up to 10 mm off the image) — for a mapped spot that means the other scan
+    doesn't reach it, and showing its nearest slice would mislead."""
     if geo.get("point_lps") is None:
         if geo.get("pixel_point") is None:
             return None
         i = images.index_of(uid, geo.get("sop_instance_uid"), geo.get("frame"))
         return None if i is None else (i, _pixel_display(geo))
+    own = _own_index(geo, uid)
     best = None
     for i, g in enumerate(images.geoms(uid)):
         if g is None:
             continue
         d = geometry.display_on_image(geo, g)
-        if d["mode"] == "none":
+        if d["mode"] == "none" or (require_on_image and d["mode"] == "chip"):
             continue
-        rank = (*_focus_rank(d), i)
+        f, dist = _focus_rank(d)
+        rank = (f, dist, 0 if i == own else 1, i)
         if best is None or rank < best[0]:
             best = (rank, i, d)
     return None if best is None else (best[1], best[2])
@@ -122,7 +137,8 @@ def tag_snapshot(tag, series_uid=None, mapped=None, max_size=1024):
             raise ValueError("this tag is not shown on that series")
         geo = {**tag, "point_lps": mapped["point_lps"], "outline_lps": mapped["outline_lps"],
                "plane_normal": mapped.get("plane_normal")}
-    hit = pick_image(geo, uid)
+    # another date: only an image that really contains the mapped spot (not its nearest slice)
+    hit = pick_image(geo, uid, require_on_image=uid != tag["series_uid"])
     if hit is None:
         raise ValueError("no image of that series shows this tag")
     i, display = hit

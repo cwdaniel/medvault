@@ -281,46 +281,55 @@ def _locate(tag_id, series_uid):
         if not m:
             raise _Bad("this tag is not shown on that series", 404)
         geo = _mapped_geo(t, m)
-    best = None
-    for i, g in enumerate(_geoms(uid)):
-        if g is None:
-            continue
-        d = geometry.display_on_image(geo, g)
-        if d["mode"] == "none":
-            continue
-        rank = (0 if d["mode"] in ("full", "intersection") else 1, d["dist_mm"] or 0.0, i)
-        if best is None or rank < best[0]:
-            best = (rank, i, d)
-    if best is None or _focus(best[2]) is None:
+    hit = render.pick_image(geo, uid)  # ties at one position: the image it was drawn on
+    if hit is None or _focus(hit[1]) is None:
         raise _Bad("no image of that series shows this tag", 404)
-    x, y = _focus(best[2])
-    return {"image_index": best[1], "x": x, "y": y}
+    x, y = _focus(hit[1])
+    return {"image_index": hit[0], "x": x, "y": y}
 
 
-def _mapped_target(tag, sets=None):
-    """(series_uid, mapping) of the first linked series (newest compare set first) whose images
-    show the mapped tag — the "same spot on the other date" — or None."""
+def _mapped_target(tag, sets=None, uncovered=None):
+    """(series_uid, mapping) of the first linked series (newest compare set first) with an
+    image that contains the mapped tag — the "same spot on the other date" — or None. A series
+    the tag maps onto but whose images don't reach the spot (it lies outside that scan) is
+    skipped; the first such series uid is appended to `uncovered` when a list is given."""
     if tag.get("point_lps") is None:
         return None
     sets = compare_store.list_sets() if sets is None else sets
     for other in mapping.linked_series(tag["series_uid"], sets):
         m = mapping.map_tag(tag, other, sets)
-        if m and render.pick_image(_mapped_geo(tag, m), other) is not None:
+        if not m:
+            continue
+        if render.pick_image(_mapped_geo(tag, m), other, require_on_image=True) is not None:
             return other, m
+        if uncovered is not None and not uncovered:
+            uncovered.append(other)
     return None
 
 
-def _mapped_info(tag_id):
-    t = _tag_or_404(tag_id)
-    hit = _mapped_target(t)
-    if hit is None:
-        return {"mapped": None}
-    uid, m = hit
+def _series_date(uid):
     s = db.one("SELECT study_uid FROM series WHERE series_uid=?", (uid,)) or {}
     st = db.one("SELECT study_date FROM studies WHERE study_uid=?", (s.get("study_uid"),)) or {}
-    return {"mapped": {"series_uid": uid, "study_uid": s.get("study_uid"),
-                       "date": _date(st.get("study_date")), "set_id": m["set_id"],
-                       "quality_state": m["quality_state"]}}
+    return s.get("study_uid"), _date(st.get("study_date"))
+
+
+def _mapped_info(tag_id):
+    """{"mapped": target or None, "uncovered": {series_uid, study_uid, date} or None} — uncovered
+    names the other date whose scan doesn't reach this spot (only when nothing is mapped)."""
+    t = _tag_or_404(tag_id)
+    missed = []
+    hit = _mapped_target(t, uncovered=missed)
+    if hit is None:
+        if not missed:
+            return {"mapped": None, "uncovered": None}
+        study_uid, date = _series_date(missed[0])
+        return {"mapped": None,
+                "uncovered": {"series_uid": missed[0], "study_uid": study_uid, "date": date}}
+    uid, m = hit
+    study_uid, date = _series_date(uid)
+    return {"mapped": {"series_uid": uid, "study_uid": study_uid, "date": date,
+                       "set_id": m["set_id"], "quality_state": m["quality_state"]},
+            "uncovered": None}
 
 
 def _tags3d(uid):
@@ -452,13 +461,19 @@ def tag_mapped(tag_id: int):
 
 
 @router.get("/tags/{tag_id}/snapshot.png")
-def tag_snapshot(tag_id: int, mapped: int = 0, size: int = 1024):
+def tag_snapshot(tag_id: int, mapped: str = "0", size: str = "1024"):
     """The tag drawn on the image that shows it best (render.tag_snapshot); mapped=1: the same
-    spot on the other date (first linked series that shows it; 404 when there is none)."""
+    spot on the other date (first linked series with an image that contains it; 404 when there
+    is none). Bad query values answer in the API's {"error"} shape, not FastAPI's 422."""
     try:
         t = _tag_or_404(tag_id)
-        size = max(64, min(int(size), 1024))
-        if mapped:
+        if mapped not in ("0", "1", "true", "false"):
+            raise _Bad("mapped must be 0 or 1")
+        try:
+            size = max(64, min(int(size), 1024))
+        except ValueError:
+            raise _Bad("size must be a whole number of pixels")
+        if mapped in ("1", "true"):
             hit = _mapped_target(t)
             if hit is None:
                 raise _Bad("this tag is not shown on another date", 404)
@@ -469,4 +484,7 @@ def tag_snapshot(tag_id: int, mapped: int = 0, size: int = 1024):
         return _err(str(e), e.status)
     except (ValueError, OSError) as e:
         return _err(str(e) or "image unavailable", 404)
+    except Exception as e:  # unreadable DICOM, damaged transform ...
+        log.warning("tag %s snapshot failed: %s", tag_id, e)
+        return _err("image unavailable", 404)
     return Response(png, media_type="image/png", headers={"Cache-Control": "no-cache"})

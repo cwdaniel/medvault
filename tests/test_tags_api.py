@@ -434,3 +434,53 @@ def test_color_and_length_validation(mv, client):
         r = client.put(f"/api/tags/{tid}", json={k: "z" * 4001})
         assert r.status_code == 400 and "4000" in r.json()["error"]
     assert client.put(f"/api/tags/{tid}", json={"answer": "z" * 4000}).status_code == 200
+
+
+# ---------------------------------------------------------------------------
+# Final review fixes
+# ---------------------------------------------------------------------------
+
+def test_partial_put_keeps_other_fields(mv, client):
+    """I3: PUT changes only the fields it carries (the card sends only what was edited)."""
+    _mr(mv)
+    t = _tag(client, image_index=3, point_px=[5, 5], note="n", question="q").json()
+    assert client.put(f"/api/tags/{t['id']}", json={"answer": "All fine"}).status_code == 200
+    r = client.put(f"/api/tags/{t['id']}", json={"note": "typo fixed"}).json()
+    assert r["note"] == "typo fixed" and r["answer"] == "All fine" and r["question"] == "q"
+    assert r["title"] == "Bright spot" and r["status"] == "open"
+
+
+def test_shared_positions_prefer_tagged_image(mv, client):
+    """I2: two images at every position (like DWI b0 / b1000): locate and the snapshot pick the
+    image the tag was drawn on, not the first image at that position."""
+    _mr(mv, nz=24)
+    sdir = Path(db.one("SELECT path FROM series WHERE series_uid='UA'")["path"])
+    files = sorted(sdir.glob("*.dcm"))
+    assert len(files) == 24
+    first = pydicom.dcmread(str(files[0]))
+    for k, f in enumerate(files):  # files 2j and 2j+1 share position j
+        ds = pydicom.dcmread(str(f))
+        ds.ImagePositionPatient = [first.ImagePositionPatient[0], first.ImagePositionPatient[1],
+                                   float(first.ImagePositionPatient[2]) + 4.0 * (k // 2)]
+        ds.save_as(str(f))
+    from medvault.tags import images, render
+    idx = imaging.get_index("UA")
+    pos = [geometry_z(images, k) for k in range(len(idx.entries))]
+    assert pos[10] == pos[11] and pos[11] != pos[12]
+    b1000 = _tag(client, image_index=11, point_px=[20, 20]).json()
+    b0 = _tag(client, image_index=10, point_px=[20, 20]).json()
+    assert b1000["point_lps"] == b0["point_lps"] and b1000["sop_instance_uid"] != b0["sop_instance_uid"]
+    for t, want in ((b1000, 11), (b0, 10)):
+        assert client.get(f"/api/tags/{t['id']}/locate").json()["image_index"] == want
+        assert render.pick_image(tag_store.get_tag(t["id"]), "UA")[0] == want
+    # both images still show either tag
+    assert {o["tag"]["id"] for o in _image_tags(client, "UA", 10)} == {b0["id"], b1000["id"]}
+    assert {o["tag"]["id"] for o in _image_tags(client, "UA", 11)} == {b0["id"], b1000["id"]}
+    # a 3D-drawn tag (no SOP) keeps the first image at the position
+    t3 = tag_store.get_tag(b1000["id"])
+    assert render.pick_image({**t3, "sop_instance_uid": None, "frame": None}, "UA")[0] == 10
+
+
+def geometry_z(images, k):
+    from medvault.tags import geometry
+    return round(float(geometry.image_geometry("UA", k)["origin"][2]), 3)

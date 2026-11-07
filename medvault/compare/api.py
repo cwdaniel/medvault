@@ -317,6 +317,9 @@ def add_item(rid: int, body: dict = Body(...)):
                 raise ValueError("tag_id is required for a tag item")
             if not tag_store.get_tag(f["tag_id"]):
                 return _err("tag not found", 404)
+            for i in r["items"]:  # a tag is listed once per report
+                if i.get("kind") == "tag" and i.get("tag_id") == f["tag_id"]:
+                    return {"id": i["id"], "already": True}
             return {"id": store.add_item(rid, kind="tag", tag_id=f["tag_id"],
                                          **{k: f[k] for k in ("note", "position") if k in f})}
         if f.get("tag_id") is not None:

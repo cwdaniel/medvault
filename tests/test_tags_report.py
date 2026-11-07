@@ -155,7 +155,7 @@ def test_pdf_mapped_snapshot_caption(pair):
     t = _mk(c)
     rid = _report(c, [t["id"]])
     pdf = report_pdf.build_pdf(rid)
-    assert "Same spot on 2024-02-06 — position approximate" in _flat(pdf)
+    assert "Same spot on 2024-02-06 — position approximate (alignment looks good)" in _flat(pdf)
     assert _images(pdf) >= 2
     sid = c.get("/api/compare/sets").json()[0]["id"]
     c.post(f"/api/compare/sets/{sid}/members/UE/quality", json={"flag": "off"})
@@ -294,7 +294,7 @@ def test_snapshot_route(pair):
     sid = c.get("/api/compare/sets").json()[0]["id"]
     c.post(f"/api/compare/sets/{sid}/members/UE/quality", json={"flag": "off"})
     assert c.get(f"/api/tags/{t['id']}/snapshot.png?mapped=1").status_code == 404
-    assert c.get(f"/api/tags/{t['id']}/mapped").json() == {"mapped": None}
+    assert c.get(f"/api/tags/{t['id']}/mapped").json() == {"mapped": None, "uncovered": None}
     assert c.get("/api/tags/999999/snapshot.png").status_code == 404
 
 
@@ -308,3 +308,92 @@ def test_tags3d_route(pair):
     assert len(other) == 1 and other[0]["mapped"] is True and other[0]["from_date"] == "2026-01-30"
     assert np.linalg.norm(np.subtract(other[0]["point_lps"], t["point_lps"])) > 1
     assert c.get("/api/series/nope/tags3d").status_code == 404
+
+
+def _push_past_earlier_stack(monkeypatch, mm=6.0):
+    """Make every mapping onto UE land `mm` beyond the earlier stack's last slice (inside the
+    10 mm "chip" range), as when the earlier scan covers less of the head."""
+    from medvault.tags import images, mapping
+    real = mapping.map_tag
+    geoms = images.geoms("UE")
+    last, first = geoms[-1], geoms[0]
+    n = np.asarray(last["normal"], float)
+    if np.dot(np.subtract(last["origin"], first["origin"]), n) < 0:
+        n = -n
+    centre = (np.asarray(last["origin"]) + 20 * last["spacing"][1] * np.asarray(last["row"])
+              + 20 * last["spacing"][0] * np.asarray(last["col"]))
+
+    def fake(tag, uid, sets=None):
+        m = real(tag, uid, sets)
+        if m and uid == "UE":
+            m = {**m, "point_lps": (centre + mm * n).tolist(), "outline_lps": None}
+        return m
+    monkeypatch.setattr(mapping, "map_tag", fake)
+
+
+def test_mapped_outside_other_scan(pair, monkeypatch):
+    """I1: a mapped spot past the end of the earlier scan is "not covered", never the nearest
+    edge slice with a ring on it."""
+    c = pair
+    t = _mk(c)
+    rid = _report(c, [t["id"]])
+    _push_past_earlier_stack(monkeypatch)
+    # the 2D viewer still offers its "tag n mm away" chip on the edge image ...
+    from medvault.tags import render as r_
+    tag = tag_store.get_tag(t["id"])
+    from medvault.tags import mapping
+    m = mapping.map_tag(tag, "UE")
+    geo = {**tag, "point_lps": m["point_lps"], "outline_lps": None}
+    assert r_.pick_image(geo, "UE")[1]["mode"] == "chip"
+    # ... but no "same spot" picture is made from it
+    assert r_.pick_image(geo, "UE", require_on_image=True) is None
+    info = c.get(f"/api/tags/{t['id']}/mapped").json()
+    assert info["mapped"] is None
+    assert info["uncovered"]["series_uid"] == "UE" and info["uncovered"]["date"] == "2024-02-06"
+    assert c.get(f"/api/tags/{t['id']}/snapshot.png?mapped=1").status_code == 404
+    with pytest.raises(ValueError):
+        tag_render.tag_snapshot(tag, "UE")
+    txt = _flat(report_pdf.build_pdf(rid))
+    assert "Same spot on" not in txt and "position approximate" not in txt
+    assert "The 2024-02-06 scan does not reach this spot." in txt
+    assert "Bright spot" in txt
+
+
+def test_pdf_mapped_snapshot_failure_keeps_own(pair, monkeypatch):
+    """M8: an error rendering the other date's picture leaves the tag's own picture in place."""
+    c = pair
+    t = _mk(c)
+    rid = _report(c, [t["id"]])
+    real = tag_render.tag_snapshot
+
+    def boom(tag, series_uid=None, mapped=None, max_size=1024):
+        if series_uid and series_uid != tag["series_uid"]:
+            raise RuntimeError("corrupt earlier DICOM")
+        return real(tag, series_uid, mapped, max_size)
+    monkeypatch.setattr(tag_render, "tag_snapshot", boom)
+    pdf = report_pdf.build_pdf(rid)
+    txt = _flat(pdf)
+    assert "no longer available" not in txt and "Same spot on" not in txt
+    assert _images(pdf) >= 1
+
+
+def test_snapshot_query_errors(pair):
+    """Task 5 minor 8: bad query values answer {"error"}, not FastAPI's 422."""
+    c = pair
+    t = _mk(c)
+    for q in ("mapped=maybe", "size=abc"):
+        r = c.get(f"/api/tags/{t['id']}/snapshot.png?{q}")
+        assert r.status_code == 400 and "error" in r.json(), (q, r.text)
+    r = c.get(f"/api/tags/{t['id']}/snapshot.png?size=10")
+    assert r.status_code == 200 and Image.open(io.BytesIO(r.content)).size[0] == 64
+
+
+def test_tag_item_added_once(pair):
+    """M7: adding the same tag to a report twice keeps one item."""
+    c = pair
+    t = _mk(c)
+    rid = c.post("/api/reports", json={"title": "Appt"}).json()["id"]
+    a = c.post(f"/api/reports/{rid}/items", json={"kind": "tag", "tag_id": t["id"]}).json()
+    b = c.post(f"/api/reports/{rid}/items", json={"kind": "tag", "tag_id": t["id"]}).json()
+    assert b["id"] == a["id"] and b.get("already") is True
+    assert len(c.get(f"/api/reports/{rid}").json()["items"]) == 1

@@ -238,28 +238,43 @@ def _tag_caption(uid, study, lead=None):
             f"{tag_render.scanner(uid) or 'scanner unknown'}")
 
 
+# the compare quality badge for a mapped tag position (only ok / good ever map)
+QUALITY_NOTE = {"ok": "alignment looks good", "good": "you marked the alignment good"}
+
+
 def _tag_cells(tag, ctx=None):
     """[(png, caption, series_uid)]: the tag on its own image, then (at most one) the same spot
-    on the first linked date whose image shows it. Cached per tag in ctx (one list_sets read)."""
+    on the first linked date with an image that contains it. When the tag maps onto a linked
+    date whose scan doesn't reach the spot, a text-only (None, "The <date> scan does not reach
+    this spot.", None) takes that place. Cached per tag in ctx (one list_sets read)."""
     if ctx is not None and tag["id"] in ctx:
         return ctx[tag["id"]]
     uid = tag["series_uid"]
     cells = [(tag_render.tag_snapshot(tag, max_size=MAX_PX),
               _tag_caption(uid, _series_study(uid)), uid)]
     sets = store.list_sets() if ctx is None else ctx.setdefault("sets", store.list_sets())
+    missed = None
     for other in tag_mapping.linked_series(uid, sets):
         m = tag_mapping.map_tag(tag, other, sets)
         if not m:
             continue
-        try:
-            png = tag_render.tag_snapshot(tag, other, m, max_size=MAX_PX)
-        except ValueError:
-            continue  # no image of that scan shows the mapped spot
         st = _series_study(other)
         when = fmt_date((st or {}).get("study_date")) or "the other date"
-        cells.append((png, _tag_caption(other, st, f"Same spot on {when} — position approximate"),
-                      other))
+        try:
+            png = tag_render.tag_snapshot(tag, other, m, max_size=MAX_PX)
+        except ValueError:  # no image of that scan contains the mapped spot
+            missed = missed or f"The {when} scan does not reach this spot."
+            continue
+        except Exception as e:  # unreadable earlier image ...: keep the tag's own picture
+            log.warning("tag %s: mapped snapshot on %s unavailable: %s", tag.get("id"), other, e)
+            continue
+        q = QUALITY_NOTE.get(m.get("quality_state"))
+        lead = f"Same spot on {when} — position approximate" + (f" ({q})" if q else "")
+        cells.append((png, _tag_caption(other, st, lead), other))
         break
+    else:
+        if missed:
+            cells.append((None, missed, None))
     if ctx is not None:
         ctx[tag["id"]] = cells
     return cells
@@ -270,20 +285,22 @@ def _tag_series(tag, ctx):
     if not tag:
         return []
     try:
-        return [c[2] for c in _tag_cells(tag, ctx)]
+        return [c[2] for c in _tag_cells(tag, ctx) if c[2]]
     except Exception:
         return [tag["series_uid"]]
 
 
 def _tag_images(cells):
-    cw = (WIDTH - GAP) / 2 if len(cells) > 1 else WIDTH * 0.62
+    pics = [c for c in cells if c[0] is not None][:2]
+    cw = (WIDTH - GAP) / 2 if len(pics) > 1 else WIDTH * 0.62
     data = [[[_flow_image(png, cw - 4, MAX_IMG_H + 0.3 * inch), Spacer(1, 2), _p(cap, CAP)]
-             for png, cap, _ in cells[:2]]]
+             for png, cap, _ in pics]]
     t = Table(data, colWidths=[cw] * len(data[0]), hAlign="LEFT")
     t.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"),
                            ("LEFTPADDING", (0, 0), (-1, -1), 2),
                            ("RIGHTPADDING", (0, 0), (-1, -1), 2)]))
-    return [t, Spacer(1, 4)]
+    notes = [_p(cap, SMALL) for png, cap, _ in cells if png is None]
+    return [t, *notes, Spacer(1, 4)]
 
 
 def _tag_flowables(item, tagctx=None):
