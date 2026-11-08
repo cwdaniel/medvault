@@ -42,7 +42,8 @@ TOOLS = [
     _tool("list_scans", "List every scan in the library by date: study, series, modality, images, which "
           "structure maps exist (organs / brain), and which scan is open now."),
     _tool("open_scan", "Open a scan in the viewer (optionally at an image).",
-          {"series_uid": {"type": "string"}, "image_index": {"type": "integer", "description": "0-based"}},
+          {"series_uid": {"type": "string", "description": "the scan's series_uid from list_scans, or words that pick it out (its description and date, e.g. 'SAG T1 3D 2026-01-30')"},
+           "image_index": {"type": "integer", "description": "0-based"}},
           ["series_uid"]),
     _tool("list_structures", "List the structures mapped on a scan with their volumes in mL (organ map "
           "from TotalSegmentator, brain map from SynthSeg) and any left/right asymmetry notes.",
@@ -70,6 +71,8 @@ TOOLS = [
           "or everything again.",
           {"names": {"type": "array", "items": {"type": "string"}, "description": "structure names, or ['all']"},
            "how": {"type": "string", "enum": ["only", "fade_others", "everything"]}}, ["names"]),
+    _tool("set_view", "Switch the viewer between the 2D slices and the rotatable 3D view.",
+          {"mode": {"type": "string", "enum": ["2d", "3d"]}}, ["mode"]),
     _tool("focus_on", "Move the viewer to a structure or a measurement (the slice through it; in 3D the "
           "crosshair; a measurement also opens its card).", {"what": _WHAT}, ["what"]),
     _tool("close_up", "Open the Fly view close up on a structure (only it shown) or framed on a measurement.",
@@ -243,11 +246,54 @@ def t_list_scans(args, ctx):
     return ok("\n".join(lines), data={"scans": scans})
 
 
+_MONTHS = {"jan": "01", "feb": "02", "mar": "03", "apr": "04", "may": "05", "jun": "06", "jul": "07",
+           "aug": "08", "sep": "09", "oct": "10", "nov": "11", "dec": "12"}
+_FILLER = {"the", "my", "a", "an", "scan", "scans", "one", "series", "from", "of", "in", "on", "please", "open",
+           "mri", "mr", "ct", "xray", "x-ray", "image", "images", "study", "exam"}
+
+
+def find_scan(text):
+    """A scan named by its series_uid, or loosely by words from its description, study and date
+    ("SAG T1 3D 2026", "brain mri sag t1"): (series_uid, candidates)."""
+    if not isinstance(text, str) or not text.strip():
+        return None, []
+    if catalog.scan_summary(text):
+        return text, []
+    low = text.lower()
+    for name, num in _MONTHS.items():  # "january 2026" -> "2026-01"
+        low = re.sub(rf"\b{name}\w*\s+(\d{{4}})\b", rf"\1-{num}", low)
+        low = re.sub(rf"\b(\d{{4}})\s+{name}\w*\b", rf"\1-{num}", low)
+    words = [w for w in re.sub(r"[^a-z0-9-]+", " ", low).split() if w not in _FILLER]
+    if not words:
+        return None, []
+    scored = []
+    for st in catalog.list_scans():
+        for s in st["series"]:
+            hay = f"{st['date']} {st['date'].replace('-', '')} {st['description']} {s['description']} {s['modality']}".lower()
+            hay_words = set(re.sub(r"[^a-z0-9-]+", " ", hay).split())
+            n = sum(1 for w in words if w in hay_words or (len(w) >= 4 and w in hay))
+            if n:
+                scored.append((n, s["description"].lower() == " ".join(words), st, s))
+    if not scored:
+        return None, []
+    best = max(n for n, _, _, _ in scored)
+    cands = [c for c in scored if c[0] == best]
+    if len(cands) > 1:
+        exact = [c for c in cands if c[1]]
+        if len(exact) == 1:
+            cands = exact
+    if len(cands) == 1 and best >= 1:
+        return cands[0][3]["series_uid"], []
+    return None, [f"{s['description']} ({st['date']}) series_uid={s['series_uid']}" for _, _, st, s in cands[:12]]
+
+
 def t_open_scan(args, ctx):
-    uid = args.get("series_uid")
-    s = catalog.scan_summary(uid) if isinstance(uid, str) else None
+    uid, cands = find_scan(args.get("series_uid"))
+    if not uid and cands:
+        return err("Which one? " + "; ".join(cands))
+    s = catalog.scan_summary(uid) if uid else None
     if not s:
-        return err(f"No scan with series_uid {uid!r}; use list_scans.")
+        return err(f"No scan called {args.get('series_uid')!r}; use list_scans for the names and series_uids.")
     i = args.get("image_index")
     i = int(i) if isinstance(i, (int, float)) and 0 <= int(i) < max(s["images"], 1) else None
     maps = ", ".join(s["maps"]) or "none yet"
@@ -331,6 +377,11 @@ def t_find_abnormalities(args, ctx, progress=None):
     kind = args.get("kind") or "auto"
     if kind != "auto" and kind not in lesions.ALL_TASKS:
         return err(f"Unknown finder {kind!r}; use 'auto' or one of: " + ", ".join(lesions.ALL_TASKS))
+    mod = (row.get("modality") or "").upper()
+    if kind != "auto" and kind not in (lesions.CT_TASKS if mod == "CT" else lesions.MR_TASKS if mod == "MR" else {}):
+        fits = "CT scans" if kind in lesions.CT_TASKS else "abdominal MRI"
+        return err(f"The {lesions.TASK_WORDS[kind]} finder is for {fits}; this is {mod or 'another kind of'} scan. "
+                   + NO_FINDER.format(what=f"{mod} {(row.get('body_part') or '').lower()}".strip()))
     tasks = [kind] if kind != "auto" else lesions.tasks_for(row, catalog.structures(uid))
     if not tasks:
         what = " ".join(x for x in ((row.get("modality") or ""), (row.get("body_part") or "").lower()) if x)
@@ -520,6 +571,16 @@ def t_show_structures(args, ctx):
     return ok(text, [{"op": "show_3d", "on": True}, {"op": "show_only", "ids": ids, "mode": mode, "map": smap}], {"ids": ids})
 
 
+def t_set_view(args, ctx):
+    uid, e = resolve_uid(args, ctx)
+    if e:
+        return e
+    on = str(args.get("mode") or "").lower() == "3d"
+    if on and not (catalog.scan_summary(uid) or {}).get("has_3d"):
+        return err(f"{scan_name(uid)} has no 3D view (it isn't a 3D stack).")
+    return ok(f"Switched to the {'3D' if on else '2D slice'} view of {scan_name(uid)}.", [{"op": "show_3d", "on": on}])
+
+
 def _target(args, ctx):
     """('structure', uid, s) | ('measurement', m) | error for focus_on / close_up."""
     what = str(args.get("what") or "").strip()
@@ -630,7 +691,7 @@ _RUN = {
     "list_scans": t_list_scans, "open_scan": t_open_scan, "list_structures": t_list_structures,
     "map_structures": t_map_structures, "measure_structure": t_measure_structure,
     "find_abnormalities": t_find_abnormalities, "grow_at": t_grow_at, "list_measurements": t_list_measurements,
-    "compare_over_time": t_compare_over_time, "show_structures": t_show_structures, "focus_on": t_focus_on,
+    "compare_over_time": t_compare_over_time, "show_structures": t_show_structures, "set_view": t_set_view, "focus_on": t_focus_on,
     "close_up": t_close_up, "update_measurement": t_update_measurement, "delete_measurement": t_delete_measurement,
     "look_at_image": t_look_at_image, "patient_records": t_patient_records,
 }
@@ -669,6 +730,7 @@ def describe(name, args):
         "list_measurements": "Reading the measurements",
         "compare_over_time": f"Comparing {what} over time" if what else "Comparing over time",
         "show_structures": "Showing structures in 3D",
+        "set_view": f"Switching to the {'3D' if str(a.get('mode')).lower() == '3d' else '2D'} view",
         "focus_on": f"Moving to {what}" if what else "Moving the view",
         "close_up": f"Opening Fly on {what}" if what else "Opening Fly",
         "update_measurement": "Updating the measurement",

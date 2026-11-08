@@ -10,7 +10,7 @@ from test_measure_volume import _sphere_series
 
 def test_tools_schema_valid():
     names = [t["function"]["name"] for t in tools.TOOLS]
-    assert len(names) == 16 and len(set(names)) == 16
+    assert len(names) == 17 and len(set(names)) == 17
     for t in tools.TOOLS:
         f = t["function"]
         assert t["type"] == "function" and f["description"] and f["parameters"]["type"] == "object"
@@ -35,6 +35,23 @@ def test_list_scans_and_open(mv):
     r = tools.run("open_scan", {"series_uid": "S1", "image_index": 3}, {})
     assert r["ops"] == [{"op": "open_series", "series_uid": "S1", "study_uid": "ST1", "image_index": 3}]
     assert "SAG T1 3D" in r["text"] and "image 4" in r["text"]
+    # loosely, by words from the description and date
+    r = tools.run("open_scan", {"series_uid": "sag t1 3d 2026-01-30"}, {})
+    assert r["ops"][0]["series_uid"] == "S1"
+    r = tools.run("open_scan", {"series_uid": "the abdomen CT"}, {})
+    assert r["ops"][0]["series_uid"] == "S2"
+    r = tools.run("open_scan", {"series_uid": "2026"}, {})
+    assert "Which one" in r["error"] and "S1" in r["error"] and "S2" in r["error"]
+    r = tools.run("open_scan", {"series_uid": "knee"}, {})
+    assert "No scan called" in r["error"]
+    r = tools.run("open_scan", {"series_uid": "SAG T1 3D brain scan from January 2026"}, {})
+    assert r["ops"][0]["series_uid"] == "S1"
+    r = tools.run("open_scan", {"series_uid": "my February 2026 CT"}, {})
+    assert r["ops"][0]["series_uid"] == "S2"
+    r = tools.run("set_view", {"mode": "3d"}, {"series_uid": "S1"})
+    assert "no 3D view" in r["error"]  # the little test stack isn't a 3D volume
+    r = tools.run("set_view", {"mode": "2d"}, {"series_uid": "S1"})
+    assert r["ops"] == [{"op": "show_3d", "on": False}]
 
 
 def test_list_structures_without_map(mv):
@@ -149,6 +166,8 @@ def test_find_abnormalities_unsupported_sentence(mv):
     assert "no abnormality finder" in r["text"] and "grow_at" in r["text"] and not r["ops"]
     r = tools.run("find_abnormalities", {"kind": "nonsense"}, {"series_uid": uid})
     assert "Unknown finder" in r["error"]
+    r = tools.run("find_abnormalities", {"kind": "cerebral_bleed"}, {"series_uid": uid})
+    assert "is for CT scans" in r["error"] and "grow_at" in r["error"]
 
 
 def test_find_abnormalities_ct_runs_fake(mv, monkeypatch):

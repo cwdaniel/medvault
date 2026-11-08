@@ -4,6 +4,7 @@ tool; the system prompt says so. Conversations are stored in chat_messages like 
 with the steps and view ops as JSON in `meta` on the assistant's rows."""
 import json
 import logging
+import re
 import time
 
 from .. import analysis, config, db, ollama_client
@@ -15,6 +16,20 @@ MAX_ROUNDS = 8
 HISTORY_TURNS = 20
 SKIPPED = "(skipped because the step before it failed)"
 
+# A request that needs a tool (an action, or a fact only a tool knows). When the model answers
+# one of these without calling any tool, it is reminded once and asked again - small models like
+# to say "done" or "nothing found" instead of acting, and every such reply would teach the next
+# turn to do the same.
+ACTION_RE = re.compile(
+    r"\b(open|show|hide|display|colou?r|highlight|focus|zoom|close[- ]?up|fly|find|look for|search|detect|"
+    r"check for|any(thing)? (wrong|abnormal|unusual)|tumou?rs?|nodules?|cysts?|lesions?|bleeds?|mass(es)?|"
+    r"measure|how (big|large|long|wide)|size|volume|diameter|grow|compare|chang(e|ed)|grown|shrunk|"
+    r"over time|between|since|map|segment|structures?|scans?|3d|2d|slice|image)\b", re.I)
+NUDGE = ("You answered without calling any tool, but this request needs one (an action on the screen, "
+         "or a fact only a tool can give). Do not describe or assume a result: call the right tool now "
+         "- for anything abnormal (tumors, nodules, cysts, lesions, bleeds, masses, 'anything wrong') "
+         "that is find_abnormalities - then answer from what it returned.")
+
 RULES = (
     "You are MedVault's assistant: you help a patient look at their own medical scans in the MedVault "
     "app, which you work through tools. Rules:\n"
@@ -22,6 +37,12 @@ RULES = (
     "dates, changes, what was found. Never state a size, volume, date or change you did not get from a "
     "tool in this conversation, and never invent findings. If a tool says there is no map or no finder, "
     "say so plainly and offer what the tool suggested.\n"
+    "- Every action on the screen happens ONLY through a tool call in this turn: opening a scan "
+    "(open_scan), showing / hiding / colouring structures in 3D (show_structures), moving the view "
+    "(focus_on, close_up), measuring (measure_structure, grow_at), looking for anything abnormal — "
+    "tumors, nodules, cysts, lesions, bleeds, masses, 'anything wrong' (find_abnormalities), comparing dates "
+    "(compare_over_time). Never say you did or found something unless a tool in this turn did it. "
+    "Earlier turns' tool results are not in your memory: call the tool again rather than recalling.\n"
     "- Quote numbers exactly as the tools gave them, with units, and name the scan date you mean.\n"
     "- When the user refers to the scan on screen, 'this', 'here' or 'the spot I clicked', use the "
     "screen context below (no series_uid needed).\n"
@@ -97,10 +118,16 @@ def run_turn(conv_id, message, ctx, on_step=None, model=None):
     msgs.append({"role": "user", "content": message})
     steps, ops = [], []
     reply = ""
+    nudged = False
     for _ in range(MAX_ROUNDS):
         m = ollama_client.chat_tools(msgs, tools.TOOLS, model)
         calls = m.get("tool_calls") or []
         content = (m.get("content") or "").strip()
+        if not calls and not steps and not nudged and ACTION_RE.search(message):
+            # answered an action request from thin air: one reminder, then ask again
+            nudged = True
+            msgs.append({"role": "system", "content": NUDGE})
+            continue
         msgs.append({"role": "assistant", "content": content, **({"tool_calls": calls} if calls else {})})
         if not calls:
             reply = content
@@ -130,7 +157,6 @@ def run_turn(conv_id, message, ctx, on_step=None, model=None):
         reply = (msgs[-1].get("content") if msgs[-1].get("role") == "assistant" else "") or ""
         if not reply:
             reply = "I took as many steps as I'm allowed for one message. " + (steps[-1]["text"] if steps else "")
-    reply = analysis.clean_repeats(reply) if reply else ""
     if not reply:
         reply = steps[-1]["text"] if steps else "I have nothing to report."
     meta = json.dumps({"steps": steps, "ops": ops}, ensure_ascii=False)

@@ -28,6 +28,9 @@ TEXT_MODEL = _env("MEDVAULT_TEXT_MODEL", "medgemma:27b")
 # Model behind the Assistant (tool calling): must have Ollama's "tools" capability. If it isn't
 # installed, the first installed model that has it is used (see ollama_client.tool_model).
 TOOL_MODEL = _env("MEDVAULT_TOOL_MODEL", "qwen3.6:35b")
+# Let a thinking model think before it picks tools (better tool choice; a few seconds per turn
+# on a fast GPU). Set MEDVAULT_TOOL_THINK=0 for a quicker, less careful assistant.
+TOOL_THINK = _env("MEDVAULT_TOOL_THINK", "1") == "1"
 OLLAMA_TIMEOUT = int(_env("MEDVAULT_OLLAMA_TIMEOUT", "600"))
 
 # How many images per series get sent to the vision model automatically.

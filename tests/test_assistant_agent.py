@@ -77,6 +77,29 @@ def test_loop_string_arguments_and_empty_reply(mv, fake):
     assert out["reply"].startswith("Opened SAG T1 3D")  # the last step's text stands in for an empty reply
 
 
+def test_loop_nudges_a_toolless_action_reply(mv, fake):
+    _scan(mv)
+    f = fake({"role": "assistant", "content": "I found no tumors."},  # from thin air
+             {"role": "assistant", "content": "", "tool_calls": [_call("find_abnormalities")]},
+             {"role": "assistant", "content": "There is no finder for this scan type."})
+    out = agent.run_turn(None, "Find any tumors on this scan.", {"series_uid": "S1"})
+    assert [s["tool"] for s in out["steps"]] == ["find_abnormalities"]
+    assert out["reply"] == "There is no finder for this scan type."
+    # the reminder went in as a system message, and the thin-air reply was not kept
+    m2 = f.requests[1]["messages"]
+    assert m2[-1]["role"] == "system" and "find_abnormalities" in m2[-1]["content"]
+    assert not any(m.get("content") == "I found no tumors." for m in m2)
+    assert len(f.requests) == 3
+    # a plain question is answered without a nudge
+    f2 = fake({"role": "assistant", "content": "Hippocampus means seahorse."})
+    out = agent.run_turn(None, "What does hippocampus mean?", {})
+    assert out["reply"] == "Hippocampus means seahorse." and len(f2.requests) == 1
+    # one nudge only: a model that still won't call a tool gets its answer through
+    f3 = fake({"role": "assistant", "content": "No."}, {"role": "assistant", "content": "Still no."})
+    out = agent.run_turn(None, "Find any tumors on this scan.", {"series_uid": "S1"})
+    assert out["reply"] == "Still no." and len(f3.requests) == 2
+
+
 def test_loop_round_limit(mv, fake):
     fake(*[{"role": "assistant", "content": "", "tool_calls": [_call("list_scans")]}] * 20)
     out = agent.run_turn(None, "loop", {})
@@ -156,6 +179,12 @@ def test_chat_tools_request_shape(monkeypatch):
         sent.update(json)
         return R()
     monkeypatch.setattr(ollama_client.requests, "post", post)
+    monkeypatch.setattr(config, "TOOL_THINK", True)
     m = ollama_client.chat_tools([{"role": "user", "content": "x"}], [], "m")
     assert m["content"] == "hi"
-    assert sent["think"] is False and sent["stream"] is False and sent["options"]["temperature"] == 0.2
+    assert sent["think"] is True and sent["stream"] is False and sent["options"]["temperature"] == 0.2
+    monkeypatch.setattr(config, "TOOL_THINK", False)
+    ollama_client.chat_tools([{"role": "user", "content": "x"}], [], "m")
+    assert sent["think"] is False
+    ollama_client.chat_tools([{"role": "user", "content": "x"}], [], "m", think=True)
+    assert sent["think"] is True

@@ -61,7 +61,7 @@ export function Viewer() {
   // Tag tool (T): left click / drag on the image makes a tag; the draft (drawn, not saved yet)
   // gets its card in the side panel's Tags tab
   const { tagTool: tool, setTagTool: setTool, tagDraft: draft, setTagDraft: setDraft, want3d, setWant3d, setTab } = mv
-  const { setIn3d, setLastPoint, viewerCmd } = mv
+  const { setIn3d, setLastPoint, viewerCmds } = mv
   // the measuring tools (Measure menu; M = the last one used): left click / drag measures
   const { measureTool: mtool, setMeasureTool: setMtool, measureFocus, setMeasureFocus, measureTick, bumpMeasures, openMeasurement } = mv
   const [lastTool, setLastTool] = React.useState<MeasureTool>("ruler")
@@ -85,10 +85,11 @@ export function Viewer() {
   React.useEffect(() => { setIn3d(in3d); return () => setIn3d(false) }, [in3d, setIn3d])
   // its "show_3d" command switches this view (own state, adjusted while rendering; the store
   // clears want3d itself when turning 3D off)
-  const [seenCmd, setSeenCmd] = React.useState(0)
-  if (viewerCmd && viewerCmd.seq !== seenCmd && viewerCmd.cmd.op === "show_3d") {
-    setSeenCmd(viewerCmd.seq)
-    if (show3d !== viewerCmd.cmd.on) setShow3d(viewerCmd.cmd.on)
+  const [seenCmd, setSeenCmd] = React.useState(() => viewerCmds[viewerCmds.length - 1]?.seq ?? 0)
+  const newest3d = viewerCmds.filter((c) => c.seq > seenCmd && c.cmd.op === "show_3d").pop()
+  if (newest3d && newest3d.cmd.op === "show_3d") {
+    setSeenCmd(newest3d.seq)
+    if (show3d !== newest3d.cmd.on) setShow3d(newest3d.cmd.on)
     if (playing) setPlaying(false)
   }
 

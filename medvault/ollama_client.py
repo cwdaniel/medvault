@@ -59,9 +59,11 @@ def tool_model(names=None):
     return None
 
 
-def chat_tools(messages, tools, model, think=False, temperature=0.2, num_ctx=32768, max_tokens=1500):
-    """One tool-calling turn: the model's reply message ({role, content, tool_calls?})."""
-    body = {"model": model, "messages": messages, "tools": tools, "stream": False, "think": think,
+def chat_tools(messages, tools, model, think=None, temperature=0.2, num_ctx=32768, max_tokens=2500):
+    """One tool-calling turn: the model's reply message ({role, content, tool_calls?}). `think`
+    defaults to config.TOOL_THINK (thinking models reason before choosing a tool)."""
+    body = {"model": model, "messages": messages, "tools": tools, "stream": False,
+            "think": config.TOOL_THINK if think is None else bool(think),
             "options": {"temperature": temperature, "num_ctx": num_ctx, "num_predict": max_tokens}}
     try:
         r = requests.post(f"{config.OLLAMA_URL}/api/chat", json=body, timeout=config.OLLAMA_TIMEOUT)

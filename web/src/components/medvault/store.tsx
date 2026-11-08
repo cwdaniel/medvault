@@ -26,8 +26,11 @@ export type Tab = "assistant" | "notes" | "organs" | "ask" | "tags" | "measure" 
 /** the point the user last clicked on the scan (3D: the picked / crosshair point in LPS mm;
  * 2D: the image and pixel), for the Assistant's "how big is this?" */
 export type LastPoint = { lps?: [number, number, number]; pixel?: { image_index: number; x: number; y: number } }
-/** a view command from the Assistant for the 2D viewer / 3D view (store.sendViewerCmd) */
+/** a view command from the Assistant for the 2D viewer / 3D view (store.sendViewerCmd). The
+ * store keeps the last few in order; each consumer handles the ones it understands with a seq
+ * above the last it took. */
 export type ViewerCmd = { seq: number; cmd: ViewerOp }
+const VIEWER_CMDS_KEPT = 12
 export type AssistantState = {
   conv: number | null
   msgs: ChatMessage[]
@@ -116,7 +119,7 @@ type MV = {
   /** the viewer reports whether its 3D view is on (the Assistant's context) */
   in3d: boolean
   setIn3d: (b: boolean) => void
-  viewerCmd: ViewerCmd | null
+  viewerCmds: ViewerCmd[]
   sendViewerCmd: (cmd: ViewerOp) => void
   /** bumps whenever a comparison job changes, so the Compare view can refresh its set */
   compareTick: number
@@ -180,9 +183,12 @@ export function MVProvider({ children }: { children: React.ReactNode }) {
   const [lastPoint, setLastPointRaw] = React.useState<LastPoint | null>(null)
   const setLastPoint = React.useCallback((p: LastPoint | null) => setLastPointRaw(p), [])
   const [in3d, setIn3d] = React.useState(false)
-  const [viewerCmd, setViewerCmd] = React.useState<ViewerCmd | null>(null)
+  const [viewerCmds, setViewerCmds] = React.useState<ViewerCmd[]>([])
   const cmdSeq = React.useRef(0)
-  const sendViewerCmd = React.useCallback((cmd: ViewerOp) => setViewerCmd({ seq: ++cmdSeq.current, cmd }), [])
+  const sendViewerCmd = React.useCallback((cmd: ViewerOp) => {
+    const seq = ++cmdSeq.current
+    setViewerCmds((q) => [...q, { seq, cmd }].slice(-VIEWER_CMDS_KEPT))
+  }, [])
 
   // refs so polling callbacks see current values without re-subscribing
   const seriesRef = React.useRef(series)
@@ -451,7 +457,7 @@ export function MVProvider({ children }: { children: React.ReactNode }) {
     openStudy, openSeries, openChat, openCompare, openReport, openQuestions, openAppointment, openFly, flyInit, apptReturn, setApptReturn, compareTick, reloadSeries, reloadStudies, closeStudy,
     tagFocus, setTagFocus, tagDraft, setTagDraft, want3d, setWant3d, tagTool, setTagTool, tagTick, bumpTags, openTag,
     measureTool, setMeasureTool, measureFocus, setMeasureFocus, measureTick, bumpMeasures, openMeasurement,
-    assistant, assistantSend, assistantSelect, lastPoint, setLastPoint, in3d, setIn3d, viewerCmd, sendViewerCmd,
+    assistant, assistantSend, assistantSelect, lastPoint, setLastPoint, in3d, setIn3d, viewerCmds, sendViewerCmd,
   }
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>
 }

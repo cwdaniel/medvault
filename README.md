@@ -39,6 +39,8 @@ picked up whenever you insert it.
 |---|---|
 | **Vision: medgemma:27b** (green) | MedGemma can read images. |
 | **Vision model: check** (amber) | Hover it. Most likely your `medgemma:27b` tag is the text-only build. Fix: `ollama pull medgemma:4b`, then in `config.env` set `MEDVAULT_VISION_MODEL=medgemma:4b` (keep 27b as `MEDVAULT_TEXT_MODEL` for summaries) and restart. |
+| **Assistant: qwen3.6:35b** (green) | The tool-calling model behind the **Assistant** tab is installed. |
+| **Assistant: no model** (amber) | Run `ollama pull qwen3.6:35b` (or set `MEDVAULT_TOOL_MODEL` in `config.env` to any installed model that has Ollama's "tools" capability) and restart. |
 | **Ollama offline** (red) | Start Ollama. |
 | **TotalSegmentator** | Installed and ready. The first CT run downloads its models (~1–2 GB). |
 | **Watching CD drives** | Auto-import is on. |
@@ -60,6 +62,16 @@ auto-imported — use **+ Import** for those, or for folders you've already copi
 - **Organ overlay** (CT, after TotalSegmentator): `o` toggles it; click anywhere to name the structure
 
 **Right-hand panel:**
+- **Assistant** — type what you want in plain words and it works the viewer for you: "open my
+  newest brain MRI", "how big is my left hippocampus?", "show only the ventricles in 3D", "find
+  abnormalities", "how has my liver volume changed?", or click a spot and ask "how big is this?".
+  Every number comes from a measuring tool (never from the model's memory) and the steps it took
+  show under each answer. Things it finds are saved as coloured, measured regions, so they show
+  up in 3D and Fly and are tracked over time like any measurement. **Ask the AI** (left menu) is
+  the same assistant at full size. Abnormality finding uses TotalSegmentator's free lesion models:
+  lung nodules, kidney cysts, liver lesions, brain bleeds and fluid around the lungs / heart on CT,
+  liver lesions on abdominal MRI. There is no tumor finder for brain MRI, spine MRI or X-rays, and
+  the assistant says so instead of guessing.
 - **AI notes** — MedGemma's per-image notes, flagged ones first. Click to jump.
 - **Organs** — volume table, asymmetry warnings, organs not found. Click a row to jump to where it's largest.
 - **Ask** — ask MedGemma about the exact image on screen ("anything unusual about the left kidney here?").

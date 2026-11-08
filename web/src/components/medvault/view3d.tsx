@@ -240,7 +240,7 @@ export function View3D({ series, initialLayout = "render" }: { series: SeriesDet
   // Map structures (MR without labels): POST /segment, then follow the job in the store's polling
   const mv = useMV()
   const setLastPoint = mv.setLastPoint
-  const viewerCmd = mv.viewerCmd
+  const viewerCmds = mv.viewerCmds
   const [segJob, setSegJob] = React.useState<number | null>(null)
   const [segErr, setSegErr] = React.useState("")
   const [segBusy, setSegBusy] = React.useState(false)
@@ -965,8 +965,9 @@ export function View3D({ series, initialLayout = "render" }: { series: SeriesDet
   // the Assistant's view commands. "show_only" (these structures, on their map) adjusts this
   // view's own state while rendering, once the view is ready and its labels are on the right map
   // (React's adjust-state-while-rendering pattern); "focus" moves NiiVue's crosshair in an effect.
+  // (commands from before this view mounted still count: "show only" usually follows "show 3D")
   const [seenCmd, setSeenCmd] = React.useState(0)
-  const pendingCmd = viewerCmd && viewerCmd.seq !== seenCmd && phase === "ready" ? viewerCmd : null
+  const pendingCmd = phase === "ready" ? viewerCmds.find((c) => c.seq > seenCmd && (c.cmd.op === "show_only" || c.cmd.op === "focus")) ?? null : null
   if (pendingCmd && pendingCmd.cmd.op === "show_only") {
     const c = pendingCmd.cmd
     const want: MapKind | null = c.map === "brain" ? "brain" : c.map === "organs" ? "body" : null
@@ -980,19 +981,20 @@ export function View3D({ series, initialLayout = "render" }: { series: SeriesDet
       setOnly(new Set(c.ids)); setOnlyMode(c.mode); setOnlyOpen(true)
     }
   }
+  const focusCmd = phase === "ready" ? viewerCmds.filter((c) => c.cmd.op === "focus").pop() ?? null : null
   const focusSeen = React.useRef(0)
   React.useEffect(() => {
-    if (!pendingCmd || pendingCmd.cmd.op !== "focus" || focusSeen.current === pendingCmd.seq) return
-    const c = pendingCmd.cmd
+    if (!focusCmd || focusCmd.cmd.op !== "focus" || focusSeen.current >= focusCmd.seq) return
+    const c = focusCmd.cmd
     const nv = nvRef.current
     if (!nv || !nv.volumes.length) return
-    focusSeen.current = pendingCmd.seq
+    focusSeen.current = focusCmd.seq
     const f = nv.mm2frac([-c.lps[0], -c.lps[1], c.lps[2]], 0, true)
     if (![0, 1, 2].every((i) => Number.isFinite(f[i]) && f[i] >= 0 && f[i] <= 1)) return
     for (let i = 0; i < 3; i++) nv.scene.crosshairPos[i] = f[i]
     nv.createOnLocationChange()
     nv.drawScene()
-  }, [pendingCmd])
+  }, [focusCmd])
   // the structure under the pointer / last click, with its volume and a hint (brain map)
   const infoStruct = isBrainMap && info?.id != null ? legend.find((l) => l.id === info.id) : undefined
   const infoHint = brainHint(infoStruct?.group)
