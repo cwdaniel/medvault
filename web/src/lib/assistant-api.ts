@@ -26,7 +26,12 @@ export type ViewerOp =
   | { op: "job_started"; id: number }
   | { op: "overlay"; on: boolean }
 
-export type AssistantReply = { conv_id: number; reply: string; steps: AssistantStep[]; ops: ViewerOp[]; model?: string }
+/** a measurement a reply refers to: shown as its snapshot; a click opens it in the viewer */
+export type FindingCard = {
+  kind: "measurement"; id: number; label: string; text: string; series_uid: string; study_uid: string; color?: string | null
+}
+
+export type AssistantReply = { conv_id: number; reply: string; steps: AssistantStep[]; ops: ViewerOp[]; cards?: FindingCard[]; model?: string }
 
 /** what the screen shows, sent with every message (all optional) */
 export type AssistantContext = {

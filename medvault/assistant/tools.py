@@ -88,8 +88,19 @@ TOOLS = [
 TOOL_NAMES = [t["function"]["name"] for t in TOOLS]
 
 
-def ok(text, ops=None, data=None):
-    return {"text": text, "ops": ops or [], "data": data or {}}
+def ok(text, ops=None, data=None, cards=None):
+    """cards: measurements the reply should show as clickable pictures ([_card(m), ...])."""
+    out = {"text": text, "ops": ops or [], "data": data or {}}
+    if cards:
+        out["cards"] = cards
+    return out
+
+
+def _card(m):
+    """What the chat shows for a measurement: its snapshot, label and value; a click opens it."""
+    return {"kind": "measurement", "id": m["id"], "label": m.get("label") or measure_api_kind_name(m["kind"]),
+            "text": compute.format_values(m["kind"], m["values"]), "series_uid": m["series_uid"],
+            "study_uid": m["study_uid"], "color": m.get("color")}
 
 
 def err(msg):
@@ -422,9 +433,9 @@ def t_find_abnormalities(args, ctx, progress=None):
     if failed:
         lines.append("Problems: " + "; ".join(failed))
     big = found[0]
-    ops = [{"op": "refresh_measurements"}, _focus_op(uid, big["points_lps"][0]),
-           {"op": "measurement_focus", "id": big["id"]}]
-    return ok("\n".join(lines), ops, {"measurement_ids": [m["id"] for m in found]})
+    ops = [_open_op(uid, _image_of(uid, big["points_lps"][0])), {"op": "refresh_measurements"},
+           _focus_op(uid, big["points_lps"][0]), {"op": "measurement_focus", "id": big["id"]}]
+    return ok("\n".join(lines), ops, {"measurement_ids": [m["id"] for m in found]}, [_card(m) for m in found])
 
 
 def t_grow_at(args, ctx):
@@ -454,7 +465,8 @@ def t_grow_at(args, ctx):
             f"(tolerance {body['tolerance']:g}; saved as measurement id {mid}).")
     if (m["values"] or {}).get("limited"):
         text += " It reached the growing limit, so it may be part of something larger."
-    return ok(text, [{"op": "refresh_measurements"}, {"op": "measurement_focus", "id": mid}], {"measurement_id": mid})
+    return ok(text, [_open_op(uid, _image_of(uid, m["points_lps"][0])), {"op": "refresh_measurements"},
+                     {"op": "measurement_focus", "id": mid}], {"measurement_id": mid}, [_card(m)])
 
 
 def t_list_measurements(args, ctx):
@@ -545,7 +557,8 @@ def t_compare_over_time(args, ctx):
     if added:
         lines.append("Measured the same spot on: " + ", ".join(added) + " (approximate, mapped through the comparison).")
     ops = [{"op": "refresh_measurements"}] if added else []
-    return ok("\n".join(lines), ops, {"measurement_id": m["id"], "chain": chain})
+    cards = [_card(r) for r in (store.get(e["id"]) for e in chain) if r]
+    return ok("\n".join(lines), ops, {"measurement_id": m["id"], "chain": chain}, cards)
 
 
 def t_show_structures(args, ctx):
@@ -621,7 +634,7 @@ def t_focus_on(args, ctx):
         flat = measure_api._flat_points(m)[0]
         ops.append(_focus_op(m["series_uid"], np.mean(np.asarray(flat, float), axis=0)))
     ops.append({"op": "measurement_focus", "id": m["id"]})
-    return ok(f"Showing {m.get('label') or measure_api_kind_name(m['kind'])} ({compute.format_values(m['kind'], m['values'])}).", ops)
+    return ok(f"Showing {m.get('label') or measure_api_kind_name(m['kind'])} ({compute.format_values(m['kind'], m['values'])}).", ops, cards=[_card(m)])
 
 
 def t_close_up(args, ctx):
@@ -658,7 +671,7 @@ def t_update_measurement(args, ctx):
     store.update(mid, **fields)
     m = store.get(mid)
     return ok(f"Updated measurement {mid}: now {m.get('label') or 'unnamed'}" + (f", colour {m['color']}" if "color" in fields else "") + ".",
-              [{"op": "refresh_measurements"}], {"measurement_id": mid})
+              [{"op": "refresh_measurements"}], {"measurement_id": mid}, [_card(m)])
 
 
 def t_delete_measurement(args, ctx):

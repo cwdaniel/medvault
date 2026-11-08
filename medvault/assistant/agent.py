@@ -116,7 +116,7 @@ def run_turn(conv_id, message, ctx, on_step=None, model=None):
     emit = on_step or (lambda s: None)
     msgs = [{"role": "system", "content": system_prompt(ctx)}] + history(conv_id)
     msgs.append({"role": "user", "content": message})
-    steps, ops = [], []
+    steps, ops, cards = [], [], []
     reply = ""
     nudged = False
     for _ in range(MAX_ROUNDS):
@@ -148,6 +148,9 @@ def run_turn(conv_id, message, ctx, on_step=None, model=None):
             else:
                 text = result["text"]
                 ops.extend(result.get("ops") or [])
+                for c in result.get("cards") or []:  # once each, in the order they came up
+                    if not any(x["kind"] == c["kind"] and x["id"] == c["id"] for x in cards):
+                        cards.append(c)
             step = {**step, "text": text, "ok": "error" not in result, "done": True}
             steps.append({k: step[k] for k in ("tool", "args", "title", "text", "ok")})
             emit(step)
@@ -159,10 +162,10 @@ def run_turn(conv_id, message, ctx, on_step=None, model=None):
             reply = "I took as many steps as I'm allowed for one message. " + (steps[-1]["text"] if steps else "")
     if not reply:
         reply = steps[-1]["text"] if steps else "I have nothing to report."
-    meta = json.dumps({"steps": steps, "ops": ops}, ensure_ascii=False)
+    meta = json.dumps({"steps": steps, "ops": ops, "cards": cards}, ensure_ascii=False)
     now = time.time()
     db.execute("INSERT INTO chat_messages(conv_id, role, content, created_at) VALUES (?,?,?,?)",
                (conv_id, "user", message, now))
     db.execute("INSERT INTO chat_messages(conv_id, role, content, created_at, meta) VALUES (?,?,?,?,?)",
                (conv_id, "assistant", reply, now + 0.001, meta))
-    return {"conv_id": conv_id, "reply": reply, "steps": steps, "ops": ops, "model": model}
+    return {"conv_id": conv_id, "reply": reply, "steps": steps, "ops": ops, "cards": cards, "model": model}

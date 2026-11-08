@@ -376,7 +376,7 @@ export function MVProvider({ children }: { children: React.ReactNode }) {
       const r = await sendAssistant({ conv_id: convRef.current, message: text, context: ctx },
         (st) => setAssistant((a) => ({ ...a, live: st.done ? null : st.title })))
       setAssistant((a) => ({ ...a, busy: false, live: null, conv: r.conv_id, tick: a.tick + 1,
-        msgs: [...a.msgs, { role: "assistant", content: r.reply, created_at: Date.now() / 1000, meta: { steps: r.steps, ops: r.ops } }] }))
+        msgs: [...a.msgs, { role: "assistant", content: r.reply, created_at: Date.now() / 1000, meta: { steps: r.steps, ops: r.ops, cards: r.cards } }] }))
       await runOps(r.ops)
     } catch (e) {
       setAssistant((a) => ({ ...a, busy: false, live: null, err: (e as Error).message, msgs: a.msgs.slice(0, -1) }))
@@ -459,5 +459,7 @@ export function MVProvider({ children }: { children: React.ReactNode }) {
     measureTool, setMeasureTool, measureFocus, setMeasureFocus, measureTick, bumpMeasures, openMeasurement,
     assistant, assistantSend, assistantSelect, lastPoint, setLastPoint, in3d, setIn3d, viewerCmds, sendViewerCmd,
   }
+  // for headless checks and debugging in the console (like canvas.flyEngine in Fly)
+  if (typeof window !== "undefined") (window as unknown as { mvStore?: MV }).mvStore = value
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>
 }

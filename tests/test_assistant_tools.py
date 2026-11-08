@@ -109,7 +109,8 @@ def test_grow_at_from_context_point(mv):
     mid = r["data"]["measurement_id"]
     m = store.get(mid)
     assert m["kind"] == "volume_grow" and m["values"]["volume_ml"] == pytest.approx(2.14, abs=0.2)
-    assert {o["op"] for o in r["ops"]} == {"refresh_measurements", "measurement_focus"}
+    assert [o["op"] for o in r["ops"]] == ["open_series", "refresh_measurements", "measurement_focus"]
+    assert r["cards"][0]["id"] == mid
     # the default tolerance (CT: 48) works too, and a 2D pixel context point
     r = tools.run("grow_at", {}, {"series_uid": uid, "pixel": {"image_index": 31, "x": 31.5, "y": 31.5}})
     assert "tolerance 48" in r["text"]
@@ -182,8 +183,17 @@ def test_find_abnormalities_ct_runs_fake(mv, monkeypatch):
     seen = []
     r = tools.run("find_abnormalities", {"kind": "lung_nodules"}, {"series_uid": uid}, progress=seen.append)
     assert seen and "Found 2" in r["text"] and "Lung nodule 1" in r["text"] and "in the Left kidney" in r["text"]
-    assert {o["op"] for o in r["ops"]} == {"refresh_measurements", "focus", "measurement_focus"}
+    assert [o["op"] for o in r["ops"]] == ["open_series", "refresh_measurements", "focus", "measurement_focus"]
+    assert r["ops"][0]["series_uid"] == uid and r["ops"][0]["image_index"] is not None
     assert len(r["data"]["measurement_ids"]) == 2
+    # the finds come back as cards the chat shows as clickable pictures
+    assert [c["label"] for c in r["cards"]] == ["Lung nodule 1", "Lung nodule 2"]
+    c = r["cards"][0]
+    assert c["kind"] == "measurement" and c["series_uid"] == uid and c["study_uid"] == "STL" and "mL" in c["text"]
+    from fastapi.testclient import TestClient
+    from medvault import app as medapp
+    snap = TestClient(medapp.app).get(f"/api/measurements/{c['id']}/snapshot.png?size=320")
+    assert snap.status_code == 200 and snap.headers["content-type"] == "image/png"
 
 
 def test_describe():

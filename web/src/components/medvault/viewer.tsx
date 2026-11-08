@@ -252,10 +252,13 @@ export function Viewer() {
     if (tool || mtool) return // the Tag tool / a measuring tool owns left clicks
     if (swiped.current) { swiped.current = false; return } // the end of a swipe through images
     const img = imgRef.current, stage = stageRef.current
-    if (!img?.naturalWidth || !stage || !uid) { setTip(null); return }
+    // the image's pixel size: this image's, or (still loading after a fast scroll) the last one's
+    // (every image of a series has the same size)
+    const nw = img?.naturalWidth || nat?.w || 0, nh = img?.naturalHeight || nat?.h || 0
+    if (!img || !nw || !nh || !stage || !uid) { setTip(null); return }
     // account for object-fit: contain letterboxing
-    const b = img.getBoundingClientRect(), sc = Math.min(b.width / img.naturalWidth, b.height / img.naturalHeight)
-    const w = img.naturalWidth * sc, h = img.naturalHeight * sc, ox = b.left + (b.width - w) / 2, oy = b.top + (b.height - h) / 2
+    const b = img.getBoundingClientRect(), sc = Math.min(b.width / nw, b.height / nh)
+    const w = nw * sc, h = nh * sc, ox = b.left + (b.width - w) / 2, oy = b.top + (b.height - h) / 2
     if (e.clientX < ox || e.clientX > ox + w || e.clientY < oy || e.clientY > oy + h) return
     const x = Math.floor((e.clientX - ox) / sc), y = Math.floor((e.clientY - oy) / sc)
     setLastPoint({ pixel: { image_index: idx, x: x + 0.5, y: y + 0.5 } }) // the Assistant's "this spot"

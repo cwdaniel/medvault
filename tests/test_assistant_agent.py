@@ -75,6 +75,19 @@ def test_loop_string_arguments_and_empty_reply(mv, fake):
     out = agent.run_turn(None, "open it", {})
     assert out["ops"] == [{"op": "open_series", "series_uid": "S1", "study_uid": "ST1", "image_index": None}]
     assert out["reply"].startswith("Opened SAG T1 3D")  # the last step's text stands in for an empty reply
+    assert out["cards"] == []
+
+
+def test_loop_collects_cards_once(mv, fake, monkeypatch):
+    from medvault.assistant import tools as T
+    card = {"kind": "measurement", "id": 7, "label": "Spot", "text": "1 mL", "series_uid": "S1", "study_uid": "ST1", "color": None}
+    monkeypatch.setitem(T._RUN, "list_scans", lambda a, c: T.ok("x", cards=[card]))
+    fake({"role": "assistant", "content": "", "tool_calls": [_call("list_scans"), _call("list_scans")]},
+         {"role": "assistant", "content": "Here."})
+    out = agent.run_turn(None, "go", {})
+    assert out["cards"] == [card]
+    rows = db.rows("SELECT meta FROM chat_messages WHERE conv_id=? AND role='assistant'", (out["conv_id"],))
+    assert json.loads(rows[0]["meta"])["cards"] == [card]
 
 
 def test_loop_nudges_a_toolless_action_reply(mv, fake):

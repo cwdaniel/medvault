@@ -121,7 +121,7 @@ export type Profile = Record<"dob" | "sex" | "conditions" | "medications" | "all
 export type ChatMessage = {
   role: "user" | "assistant"; content: string; created_at: number
   /** the Assistant's steps and view ops on its replies (null on plain chat rows) */
-  meta?: { steps?: import("./assistant-api").AssistantStep[]; ops?: import("./assistant-api").ViewerOp[] } | null
+  meta?: { steps?: import("./assistant-api").AssistantStep[]; ops?: import("./assistant-api").ViewerOp[]; cards?: import("./assistant-api").FindingCard[] } | null
 }
 export type Conversation = { conv_id: number; first: string; updated: number }
 export type Highlight = { label: string; note: string; box: [number, number, number, number] }
