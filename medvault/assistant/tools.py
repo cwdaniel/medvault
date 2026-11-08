@@ -1,0 +1,670 @@
+"""The tools the assistant's model may call. Each returns {"text", "ops", "data"}: text is what
+the model reads (and may quote), ops are view commands the frontend executes, data carries ids
+for the UI. A failure returns {"text": "", "error": "...", "ops": [], "data": {}} - tools never
+raise to the loop.
+
+The screen context (from the frontend): {series_uid, image_index, in_3d, point_lps,
+pixel: {image_index, x, y}, measurement_id} - all optional.
+"""
+import json
+import logging
+import re
+
+import nibabel as nib
+import numpy as np
+
+from .. import analysis, db, jobs, synthseg, volume3d
+from ..measure import api as measure_api
+from ..measure import compute, store
+from ..tags import geometry, validate
+from ..tags.images import Bad
+from . import catalog, lesions
+
+log = logging.getLogger("medvault.assistant.tools")
+
+NO_SCAN = "No scan is open. Use list_scans to see them and open_scan to open one."
+NO_FINDER = ("MedVault has no abnormality finder for this kind of scan ({what}); it can look for "
+             "lung nodules, kidney cysts, liver lesions, brain bleeds and fluid around the lungs or heart on "
+             "CT, and liver lesions on abdominal MRI. If you click a spot on the scan I can grow and measure "
+             "the region there (grow_at).")
+
+
+def _tool(name, description, props=None, required=()):
+    return {"type": "function", "function": {
+        "name": name, "description": description,
+        "parameters": {"type": "object", "properties": props or {}, "required": list(required)}}}
+
+
+_UID = {"type": "string", "description": "series_uid of the scan (from list_scans); omit for the scan on screen"}
+_WHAT = {"type": "string", "description": "a structure name (e.g. 'left hippocampus', 'liver') or a measurement's label or id"}
+
+TOOLS = [
+    _tool("list_scans", "List every scan in the library by date: study, series, modality, images, which "
+          "structure maps exist (organs / brain), and which scan is open now."),
+    _tool("open_scan", "Open a scan in the viewer (optionally at an image).",
+          {"series_uid": {"type": "string"}, "image_index": {"type": "integer", "description": "0-based"}},
+          ["series_uid"]),
+    _tool("list_structures", "List the structures mapped on a scan with their volumes in mL (organ map "
+          "from TotalSegmentator, brain map from SynthSeg) and any left/right asymmetry notes.",
+          {"series_uid": _UID}),
+    _tool("map_structures", "Start mapping structures on a scan (a background job of a few minutes): "
+          "'organs' = TotalSegmentator organ/bone/vessel map (CT or MR), 'brain' = SynthSeg brain map "
+          "(lobes, ventricles, hippocampus...; brain MRI only).",
+          {"series_uid": _UID, "which": {"type": "string", "enum": ["organs", "brain"]}}, ["which"]),
+    _tool("measure_structure", "Volume (mL), widths (mm, longest first) and centre of one mapped structure.",
+          {"name": {"type": "string"}, "series_uid": _UID}, ["name"]),
+    _tool("find_abnormalities", "Look for abnormalities with TotalSegmentator's lesion finders (CT: lung "
+          "nodules, kidney cysts, liver lesions, brain bleeds, pleural/pericardial effusion; abdominal MRI: "
+          "liver lesions). Takes minutes. Everything found is saved as a coloured, measured region.",
+          {"series_uid": _UID, "kind": {"type": "string", "description": "'auto' (default) or one task: " + ", ".join(lesions.ALL_TASKS)}}),
+    _tool("grow_at", "Grow and measure the region at the point the user last clicked on the scan "
+          "(volume in mL and widths in mm); saved as a measurement.",
+          {"tolerance": {"type": "number", "description": "how different a voxel may be and still count (scan units); omit for the default"}}),
+    _tool("list_measurements", "The saved measurements (rulers, diameters, angles, areas, volumes, found "
+          "regions) with their values and dates.",
+          {"scope": {"type": "string", "enum": ["scan", "all"], "description": "the open scan, or every scan"}}),
+    _tool("compare_over_time", "How a structure's volume or a measurement changed between dates.",
+          {"what": _WHAT, "from_date": {"type": "string", "description": "YYYY-MM-DD (default: earliest)"},
+           "to_date": {"type": "string", "description": "YYYY-MM-DD (default: latest)"}}, ["what"]),
+    _tool("show_structures", "Show structures in colour in the 3D view: only these (others hidden or faded), "
+          "or everything again.",
+          {"names": {"type": "array", "items": {"type": "string"}, "description": "structure names, or ['all']"},
+           "how": {"type": "string", "enum": ["only", "fade_others", "everything"]}}, ["names"]),
+    _tool("focus_on", "Move the viewer to a structure or a measurement (the slice through it; in 3D the "
+          "crosshair; a measurement also opens its card).", {"what": _WHAT}, ["what"]),
+    _tool("close_up", "Open the Fly view close up on a structure (only it shown) or framed on a measurement.",
+          {"what": _WHAT}, ["what"]),
+    _tool("update_measurement", "Rename or recolour a measurement.",
+          {"id": {"type": "integer"}, "label": {"type": "string"}, "color": {"type": "string", "description": "#rrggbb"}}, ["id"]),
+    _tool("delete_measurement", "Delete a measurement.", {"id": {"type": "integer"}}, ["id"]),
+    _tool("look_at_image", "Ask the picture model (MedGemma) what it sees on the image shown (or a given one). "
+          "An impression of the picture, not a measurement.",
+          {"question": {"type": "string"}, "image_index": {"type": "integer"}}, ["question"]),
+    _tool("patient_records", "The patient's health profile and every exam's details and AI summary."),
+]
+TOOL_NAMES = [t["function"]["name"] for t in TOOLS]
+
+
+def ok(text, ops=None, data=None):
+    return {"text": text, "ops": ops or [], "data": data or {}}
+
+
+def err(msg):
+    return {"text": "", "error": str(msg), "ops": [], "data": {}}
+
+
+# ---------------------------------------------------------------------------
+# helpers
+# ---------------------------------------------------------------------------
+
+def resolve_uid(args, ctx):
+    uid = args.get("series_uid") or ctx.get("series_uid")
+    if not isinstance(uid, str) or not uid:
+        return None, err(NO_SCAN)
+    if not db.one("SELECT 1 x FROM series WHERE series_uid=?", (uid,)):
+        return None, err(f"No scan with series_uid {uid!r}; use list_scans.")
+    return uid, None
+
+
+def scan_name(uid):
+    s = catalog.scan_summary(uid)
+    return f"{s['description']} ({s['date']})" if s else uid
+
+
+def _row(uid):
+    return db.one("SELECT * FROM series WHERE series_uid=?", (uid,))
+
+
+def _study_date(study_uid):
+    st = db.one("SELECT study_date FROM studies WHERE study_uid=?", (study_uid,)) or {}
+    return str(st.get("study_date") or "")
+
+
+def _measurement_line(m):
+    text = compute.format_values(m["kind"], m["values"])
+    name = m.get("label") or measure_api_kind_name(m["kind"])
+    return f"{name}: {text} [measurement id {m['id']}, {scan_name(m['series_uid'])}]"
+
+
+def measure_api_kind_name(kind):
+    return {"ruler": "Ruler", "diameters": "Diameters", "angle": "Angle", "area": "Area",
+            "volume_outlines": "Volume", "volume_grow": "Volume (grown)"}.get(kind, kind)
+
+
+def _find_measurement(what, ctx):
+    """A measurement by id ("12", 12, "measurement 12") or label (case-insensitive), the open
+    scan's first; None when nothing matches."""
+    s = str(what).strip()
+    m = re.search(r"\d+", s)
+    if m and (s.isdigit() or s.lower().startswith("measurement") or s.lower().startswith("id")):
+        row = store.get(int(m.group()))
+        if row:
+            return row
+    rows = store.list_for_study(None)
+    uid = ctx.get("series_uid")
+    rows.sort(key=lambda r: 0 if r["series_uid"] == uid else 1)
+    low = s.lower()
+    for r in rows:
+        if (r.get("label") or "").lower() == low:
+            return r
+    for r in rows:
+        if low and low in (r.get("label") or "").lower():
+            return r
+    return None
+
+
+def _structure_or_error(uid, name):
+    hit, cands = catalog.match_structure(uid, name)
+    if hit:
+        return hit, None
+    if cands:
+        return None, err(f"Which one? {name!r} matches: " + ", ".join(c["name"] for c in cands[:12]))
+    maps = catalog.maps_of(uid)
+    if not maps:
+        return None, err(f"{scan_name(uid)} has no structure map yet; map_structures makes one.")
+    return None, err(f"No structure called {name!r} on {scan_name(uid)}; list_structures shows the names.")
+
+
+def _focus_op(uid, lps):
+    return {"op": "focus", "lps": [round(float(v), 2) for v in lps], "series_uid": uid}
+
+
+def _image_of(uid, lps):
+    try:
+        geoms = measure_api._geoms(uid)
+        hit = validate._nearest_image(geoms, lps) if any(geoms) else None
+        return None if hit is None else int(hit[0])
+    except Exception:
+        return None
+
+
+def _organ_at(uid, lps):
+    """Name of the organ-map structure containing an LPS point, or None."""
+    if "organs" not in catalog.maps_of(uid):
+        return None
+    try:
+        img = nib.load(str(volume3d.labels_path(uid)))
+        ras = np.array([-lps[0], -lps[1], lps[2], 1.0])
+        ijk = np.rint(np.linalg.inv(np.asarray(img.affine, float)) @ ras)[:3].astype(int)
+        shape = img.shape[:3]
+        if np.any(ijk < 0) or np.any(ijk >= np.array(shape)):
+            return None
+        v = int(np.asarray(img.dataobj)[tuple(ijk)])
+        if not v:
+            return None
+        names = json.loads(volume3d.labels_json_path(uid).read_text())
+        raw = names.get(str(v))
+        return catalog.pretty(raw) if raw else None
+    except Exception:
+        return None
+
+
+def _default_tolerance(uid):
+    """The viewer's default: 12 % of the display window (CT: the 400 HU soft-tissue window;
+    MR: the scan's 1st-99th percentile range)."""
+    row = _row(uid)
+    if (row.get("modality") or "").upper() == "CT":
+        return 48.0
+    try:
+        img = nib.load(str(volume3d.ensure_volume(uid)))
+        a = np.asarray(img.dataobj, dtype=np.float32)
+        lo, hi = np.percentile(a[::4, ::4, ::4], [1, 99])
+        return max(round(float(hi - lo) * 0.12, 2), 0.01)
+    except Exception:
+        return 60.0
+
+
+# ---------------------------------------------------------------------------
+# the tools
+# ---------------------------------------------------------------------------
+
+def t_list_scans(args, ctx):
+    scans = catalog.list_scans(ctx.get("series_uid"))
+    if not scans:
+        return ok("The library is empty: no scans yet.")
+    lines = []
+    for st in scans:
+        lines.append(f"{st['date']} — {st['description'] or 'untitled study'} ({st['modality']})")
+        for s in st["series"]:
+            bits = [f"{s['images']} images"]
+            if s["has_3d"]:
+                bits.append("3D")
+            if s["maps"]:
+                bits.append("maps: " + ", ".join(s["maps"]))
+            if s["open"]:
+                bits.append("OPEN NOW")
+            lines.append(f"  • {s['description']} [{s['modality']}] series_uid={s['series_uid']} — " + ", ".join(bits))
+    return ok("\n".join(lines), data={"scans": scans})
+
+
+def t_open_scan(args, ctx):
+    uid = args.get("series_uid")
+    s = catalog.scan_summary(uid) if isinstance(uid, str) else None
+    if not s:
+        return err(f"No scan with series_uid {uid!r}; use list_scans.")
+    i = args.get("image_index")
+    i = int(i) if isinstance(i, (int, float)) and 0 <= int(i) < max(s["images"], 1) else None
+    maps = ", ".join(s["maps"]) or "none yet"
+    text = (f"Opened {s['description']} ({s['date']}, {s['modality']}, {s['images']} images"
+            + (f", image {i + 1}" if i is not None else "") + f"). Structure maps: {maps}.")
+    return ok(text, [{"op": "open_series", "series_uid": uid, "image_index": i}], {"series_uid": uid})
+
+
+def t_list_structures(args, ctx):
+    uid, e = resolve_uid(args, ctx)
+    if e:
+        return e
+    items = catalog.structures(uid)
+    if not items:
+        row = _row(uid)
+        brain = synthseg.why_not(row) is None
+        which = "which='brain' (SynthSeg brain map)" if brain else "which='organs' (TotalSegmentator)"
+        return ok(f"{scan_name(uid)} has no structure map yet, so no structure volumes are known. "
+                  f"map_structures with {which} would make one (a few minutes).")
+    lines = [f"Structures on {scan_name(uid)}:"]
+    for s in items:
+        lines.append(f"  • {s['name']}: {catalog.fmt_ml(s['volume_ml'])} ({s['map']} map)")
+    fl = catalog.flags(uid)
+    if fl:
+        lines.append("Notes from the organ map: " + " ".join(fl))
+    return ok("\n".join(lines), data={"structures": [{k: v for k, v in s.items() if k != "raw"} for s in items]})
+
+
+def t_map_structures(args, ctx):
+    uid, e = resolve_uid(args, ctx)
+    if e:
+        return e
+    which = args.get("which") or "organs"
+    row = _row(uid)
+    if which == "brain":
+        reason = synthseg.why_not(row)
+        if reason:
+            return err(f"Can't map brain detail on {scan_name(uid)}: {reason}")
+        if not synthseg.available():
+            return err(f"The SynthSeg service is not running. {synthseg.START_MSG}")
+        jid = jobs.enqueue_brain_detail(row["study_uid"], uid)
+        what = "brain map (SynthSeg)"
+    elif (row.get("modality") or "").upper() == "CT":
+        if not analysis.totalseg_available():
+            return err("TotalSegmentator is not installed (see README step 4).")
+        jid = jobs.enqueue_analysis(row["study_uid"], [uid], ("totalseg",))
+        what = "organ map (TotalSegmentator)"
+    else:
+        reason = analysis.can_segment_mr(row)
+        if reason:
+            return err(f"Can't map structures on {scan_name(uid)}: {reason}")
+        jid = jobs.enqueue_segment(row["study_uid"], uid)
+        what = "structure map (TotalSegmentator total_mr)"
+    if jid is None:
+        return ok(f"The {what} for {scan_name(uid)} is already being made; ask again in a few minutes.")
+    return ok(f"Started the {what} for {scan_name(uid)} (job {jid}). It usually takes a few minutes; "
+              "the structures will be there when it finishes — ask again then.",
+              [{"op": "job_started", "id": jid}], {"job": jid})
+
+
+def t_measure_structure(args, ctx):
+    uid, e = resolve_uid(args, ctx)
+    if e:
+        return e
+    s, e = _structure_or_error(uid, args.get("name") or "")
+    if e:
+        return e
+    m = catalog.structure_metrics(uid, s)
+    vol = s.get("volume_ml") if s.get("volume_ml") is not None else m["volume_ml"]
+    text = (f"{s['name']} on {scan_name(uid)}: {catalog.fmt_ml(vol)} · {catalog.fmt_axes(m['axes_mm'])} "
+            f"(from the {s['map']} map)")
+    ops = [_focus_op(uid, m["centre_lps"])] if m["centre_lps"] else []
+    return ok(text, ops, {"structure": {k: v for k, v in s.items() if k != "raw"}, "metrics": m})
+
+
+def t_find_abnormalities(args, ctx, progress=None):
+    uid, e = resolve_uid(args, ctx)
+    if e:
+        return e
+    row = _row(uid)
+    kind = args.get("kind") or "auto"
+    if kind != "auto" and kind not in lesions.ALL_TASKS:
+        return err(f"Unknown finder {kind!r}; use 'auto' or one of: " + ", ".join(lesions.ALL_TASKS))
+    tasks = [kind] if kind != "auto" else lesions.tasks_for(row, catalog.structures(uid))
+    if not tasks:
+        what = " ".join(x for x in ((row.get("modality") or ""), (row.get("body_part") or "").lower()) if x)
+        return ok(NO_FINDER.format(what=what or "this scan"))
+    if not analysis.totalseg_available():
+        return err("TotalSegmentator is not installed (see README step 4), so nothing can be searched.")
+    found, failed = [], []
+    for t in tasks:
+        try:
+            found += lesions.find(uid, t, progress=progress)
+        except Exception as ex:  # one finder failing must not lose the others' results
+            log.exception("finder %s failed on %s", t, uid)
+            failed.append(f"{lesions.TASK_WORDS[t]}: {ex}")
+    words = ", ".join(lesions.TASK_WORDS[t] for t in tasks)
+    if not found:
+        text = f"Nothing found on {scan_name(uid)} (looked for {words})."
+        if failed:
+            text += " Problems: " + "; ".join(failed)
+        return ok(text, [{"op": "refresh_measurements"}])
+    found.sort(key=lambda m: -(m["values"] or {}).get("volume_ml", 0))
+    lines = [f"Found {len(found)} on {scan_name(uid)} (looked for {words}); each is saved as a coloured, measured region:"]
+    for m in found:
+        p = m["points_lps"][0]
+        where = _organ_at(uid, p)
+        i = _image_of(uid, p)
+        bits = [compute.format_values(m["kind"], m["values"])]
+        if where:
+            bits.append(f"in the {where}")
+        if i is not None:
+            bits.append(f"image {i + 1}")
+        lines.append(f"  • {m['label']}: " + ", ".join(bits) + f" [measurement id {m['id']}]")
+    if failed:
+        lines.append("Problems: " + "; ".join(failed))
+    big = found[0]
+    ops = [{"op": "refresh_measurements"}, _focus_op(uid, big["points_lps"][0]),
+           {"op": "measurement_focus", "id": big["id"]}]
+    return ok("\n".join(lines), ops, {"measurement_ids": [m["id"] for m in found]})
+
+
+def t_grow_at(args, ctx):
+    uid, e = resolve_uid(args, ctx)
+    if e:
+        return e
+    body = {"series_uid": uid, "kind": "volume_grow"}
+    p = ctx.get("point_lps")
+    px = ctx.get("pixel")
+    if isinstance(p, (list, tuple)) and len(p) == 3:
+        body["points_ras"] = [geometry.lps_to_ras(p)]
+    elif isinstance(px, dict) and all(k in px for k in ("image_index", "x", "y")):
+        body["image_index"] = px["image_index"]
+        body["pixel_points"] = [[px["x"], px["y"]]]
+    else:
+        return err("No point to grow from: click the spot on the scan first (in 2D or 3D), then ask again.")
+    tol = args.get("tolerance")
+    body["tolerance"] = float(tol) if isinstance(tol, (int, float)) and tol > 0 else _default_tolerance(uid)
+    fields = {"study_uid": _row(uid)["study_uid"], "series_uid": uid, "kind": "volume_grow", "label": None,
+              "color": measure_api.PALETTE[store.count() % len(measure_api.PALETTE)]}
+    try:
+        mid = measure_api._create_volume(uid, "volume_grow", body, fields)
+    except Bad as ex:
+        return err(str(ex))
+    m = store.get(mid)
+    text = (f"Grown region at the clicked spot on {scan_name(uid)}: {compute.format_values('volume_grow', m['values'])} "
+            f"(tolerance {body['tolerance']:g}; saved as measurement id {mid}).")
+    if (m["values"] or {}).get("limited"):
+        text += " It reached the growing limit, so it may be part of something larger."
+    return ok(text, [{"op": "refresh_measurements"}, {"op": "measurement_focus", "id": mid}], {"measurement_id": mid})
+
+
+def t_list_measurements(args, ctx):
+    scope = args.get("scope") or ("scan" if ctx.get("series_uid") else "all")
+    if scope == "scan":
+        uid, e = resolve_uid(args, ctx)
+        if e:
+            return e
+        rows = store.list_for_series(uid)
+    else:
+        rows = store.list_for_study(None)
+    if not rows:
+        return ok("No measurements saved" + (f" on {scan_name(uid)}" if scope == "scan" else "") + ".")
+    return ok("\n".join(_measurement_line(m) for m in rows), data={"ids": [m["id"] for m in rows]})
+
+
+def _parse_date(s):
+    if not s:
+        return None
+    d = re.sub(r"\D", "", str(s))
+    return d if len(d) == 8 else None
+
+
+def _structure_history(what, ctx):
+    """[(yyyymmdd, date text, scan name, volume_ml)] of a structure on every mapped scan."""
+    out = []
+    for st in catalog.list_scans():
+        for s in st["series"]:
+            if not s["maps"]:
+                continue
+            hit, _ = catalog.match_structure(s["series_uid"], what)
+            if not hit:
+                continue
+            vol = hit.get("volume_ml")
+            if vol is None:
+                vol = catalog.structure_metrics(s["series_uid"], hit)["volume_ml"]
+            out.append((re.sub(r"\D", "", st["date"]), st["date"], s["description"], hit["name"], float(vol)))
+    out.sort(key=lambda t: t[0])
+    return out
+
+
+def _change_line(a, b, unit="mL"):
+    d = b[1] - a[1]
+    pct = f" ({d / a[1] * 100:+.0f}%)" if a[1] else ""
+    return f"Change {a[0]} → {b[0]}: {d:+.2f} {unit}{pct}"
+
+
+def t_compare_over_time(args, ctx):
+    what = str(args.get("what") or "").strip()
+    if not what:
+        return err("Say what to compare: a structure name or a measurement label / id.")
+    f, t = _parse_date(args.get("from_date")), _parse_date(args.get("to_date"))
+    hist = _structure_history(what, ctx)
+    if hist:
+        lines = [f"{hist[0][3]} volume by date:"] + [f"  {h[1]} ({h[2]}): {catalog.fmt_ml(h[4])}" for h in hist]
+        a = next((h for h in hist if not f or h[0] >= f), hist[0])
+        b = next((h for h in reversed(hist) if not t or h[0] <= t), hist[-1])
+        if a is not b:
+            lines.append(_change_line((a[1], a[4]), (b[1], b[4])))
+        elif len(hist) == 1:
+            lines.append("Only one date has a map of it; map the other scans (map_structures) to compare.")
+        return ok("\n".join(lines), data={"history": [{"date": h[1], "scan": h[2], "volume_ml": h[4]} for h in hist]})
+    m = _find_measurement(what, ctx)
+    if not m:
+        return err(f"Nothing called {what!r}: no mapped structure with that name and no measurement with that label.")
+    # a measurement: fill in the other dates it can be re-measured on, then read its chain
+    added = []
+    try:
+        for tgt in measure_api._targets(m["id"]):
+            if tgt.get("measurement_id") is None:
+                try:
+                    measure_api._same_spot(m["id"], {"target_series_uid": tgt["series_uid"]})
+                    added.append(tgt["date"])
+                except Bad as ex:
+                    log.info("same spot on %s: %s", tgt["date"], ex)
+    except Exception:
+        log.exception("targets failed")
+    chain = measure_api.chain_entries(m["id"])
+    label = m.get("label") or measure_api_kind_name(m["kind"])
+    lines = [f"{label} over time:"] + [f"  {measure_api.chain_entry_text(e)}" for e in chain]
+    vols = [(e["date"], (e["values"] or {}).get("volume_ml")) for e in chain]
+    nums = [(d, v) for d, v in vols if isinstance(v, (int, float))]
+    if len(nums) >= 2:
+        lines.append(_change_line(nums[0], nums[-1]))
+    if len(chain) < 2:
+        lines.append("Only one date has this measurement; it can be measured on another date once a "
+                     "comparison between the two scans exists (Compare dates).")
+    if added:
+        lines.append("Measured the same spot on: " + ", ".join(added) + " (approximate, mapped through the comparison).")
+    ops = [{"op": "refresh_measurements"}] if added else []
+    return ok("\n".join(lines), ops, {"measurement_id": m["id"], "chain": chain})
+
+
+def t_show_structures(args, ctx):
+    uid, e = resolve_uid(args, ctx)
+    if e:
+        return e
+    names = args.get("names") or []
+    if isinstance(names, str):
+        names = [names]
+    how = args.get("how") or "only"
+    if how == "everything" or [n.lower() for n in names] == ["all"]:
+        return ok(f"Showing every structure on {scan_name(uid)} in 3D.",
+                  [{"op": "show_3d", "on": True}, {"op": "show_only", "ids": None, "mode": "hide"}])
+    ids, found, problems = [], [], []
+    for n in names:
+        s, e = _structure_or_error(uid, n)
+        if s:
+            ids.append(s["id"]); found.append(s["name"])
+        else:
+            problems.append(e["error"])
+    if not ids:
+        return err(" ".join(problems) or "Say which structures to show.")
+    mode = "fade" if how == "fade_others" else "hide"
+    text = f"Showing only {', '.join(found)} in 3D on {scan_name(uid)} (the rest {'faded' if mode == 'fade' else 'hidden'})."
+    if problems:
+        text += " " + " ".join(problems)
+    return ok(text, [{"op": "show_3d", "on": True}, {"op": "show_only", "ids": ids, "mode": mode}], {"ids": ids})
+
+
+def _target(args, ctx):
+    """('structure', uid, s) | ('measurement', m) | error for focus_on / close_up."""
+    what = str(args.get("what") or "").strip()
+    uid = ctx.get("series_uid")
+    if uid and catalog.maps_of(uid):
+        hit, cands = catalog.match_structure(uid, what)
+        if hit:
+            return ("structure", uid, hit), None
+        if cands:
+            return None, err(f"Which one? {what!r} matches: " + ", ".join(c["name"] for c in cands[:12]))
+    m = _find_measurement(what, ctx)
+    if m:
+        return ("measurement", m), None
+    return None, err(f"Nothing called {what!r} on the open scan (structures need a map; measurements by label or id).")
+
+
+def t_focus_on(args, ctx):
+    tgt, e = _target(args, ctx)
+    if e:
+        return e
+    if tgt[0] == "structure":
+        _, uid, s = tgt
+        m = catalog.structure_metrics(uid, s)
+        if not m["centre_lps"]:
+            return err(f"{s['name']} has no voxels on this map.")
+        return ok(f"Moved the view to {s['name']} on {scan_name(uid)}.", [_focus_op(uid, m["centre_lps"])])
+    m = tgt[1]
+    ops = []
+    if m["series_uid"] != ctx.get("series_uid"):
+        ops.append({"op": "open_series", "series_uid": m["series_uid"], "image_index": None})
+    if m.get("points_lps"):
+        flat = measure_api._flat_points(m)[0]
+        ops.append(_focus_op(m["series_uid"], np.mean(np.asarray(flat, float), axis=0)))
+    ops.append({"op": "measurement_focus", "id": m["id"]})
+    return ok(f"Showing {m.get('label') or measure_api_kind_name(m['kind'])} ({compute.format_values(m['kind'], m['values'])}).", ops)
+
+
+def t_close_up(args, ctx):
+    tgt, e = _target(args, ctx)
+    if e:
+        return e
+    if tgt[0] == "structure":
+        _, uid, s = tgt
+        return ok(f"Opening Fly close up on {s['name']}.",
+                  [{"op": "open_fly", "series_uid": uid, "show_only": [s["id"]], "map": s["map"], "frame": None}])
+    m = tgt[1]
+    return ok(f"Opening Fly framed on {m.get('label') or measure_api_kind_name(m['kind'])}.",
+              [{"op": "open_fly", "series_uid": m["series_uid"], "show_only": None, "map": None,
+                "frame": {"kind": "measurement", "id": m["id"]}}])
+
+
+def t_update_measurement(args, ctx):
+    try:
+        mid = int(args.get("id"))
+    except (TypeError, ValueError):
+        return err("id must be a measurement id (a number).")
+    if not store.get(mid):
+        return err(f"No measurement with id {mid}.")
+    fields = {}
+    if args.get("label") is not None:
+        fields["label"] = str(args["label"]).strip()[:120] or None
+    if args.get("color") is not None:
+        c = str(args["color"]).strip().lower()
+        if not validate._HEX.fullmatch(c):
+            return err("color must be like #ff0000")
+        fields["color"] = c
+    if not fields:
+        return err("Nothing to change: give a label and/or a color.")
+    store.update(mid, **fields)
+    m = store.get(mid)
+    return ok(f"Updated measurement {mid}: now {m.get('label') or 'unnamed'}" + (f", colour {m['color']}" if "color" in fields else "") + ".",
+              [{"op": "refresh_measurements"}], {"measurement_id": mid})
+
+
+def t_delete_measurement(args, ctx):
+    try:
+        mid = int(args.get("id"))
+    except (TypeError, ValueError):
+        return err("id must be a measurement id (a number).")
+    m = store.get(mid)
+    if not m:
+        return err(f"No measurement with id {mid}.")
+    store.delete(mid)
+    return ok(f"Deleted {m.get('label') or measure_api_kind_name(m['kind'])} (id {mid}).", [{"op": "refresh_measurements"}])
+
+
+def t_look_at_image(args, ctx):
+    uid, e = resolve_uid(args, ctx)
+    if e:
+        return e
+    i = args.get("image_index")
+    if not isinstance(i, (int, float)):
+        i = ctx.get("image_index") or 0
+    q = str(args.get("question") or "What do you see on this image?")
+    try:
+        text = analysis.ask_image(uid, int(i), q)
+    except Exception as ex:
+        return err(f"The picture model couldn't look: {ex}")
+    return ok(f"What the picture model sees on image {int(i) + 1} of {scan_name(uid)} (an impression, not a measurement): {text}",
+              [{"op": "open_series", "series_uid": uid, "image_index": int(i)}])
+
+
+def t_patient_records(args, ctx):
+    return ok(analysis.records_context() or "No health profile or exam summaries are stored yet.")
+
+
+_RUN = {
+    "list_scans": t_list_scans, "open_scan": t_open_scan, "list_structures": t_list_structures,
+    "map_structures": t_map_structures, "measure_structure": t_measure_structure,
+    "find_abnormalities": t_find_abnormalities, "grow_at": t_grow_at, "list_measurements": t_list_measurements,
+    "compare_over_time": t_compare_over_time, "show_structures": t_show_structures, "focus_on": t_focus_on,
+    "close_up": t_close_up, "update_measurement": t_update_measurement, "delete_measurement": t_delete_measurement,
+    "look_at_image": t_look_at_image, "patient_records": t_patient_records,
+}
+
+
+def run(name, args, ctx, progress=None):
+    fn = _RUN.get(name)
+    if not fn:
+        return err(f"Unknown tool {name!r}. The tools are: " + ", ".join(TOOL_NAMES))
+    if not isinstance(args, dict):
+        args = {}
+    ctx = ctx or {}
+    try:
+        if name == "find_abnormalities":
+            return fn(args, ctx, progress=progress)
+        return fn(args, ctx)
+    except Bad as ex:
+        return err(str(ex))
+    except Exception as ex:
+        log.exception("tool %s failed", name)
+        return err(f"{name} failed: {ex}")
+
+
+def describe(name, args):
+    """The step's title in plain words, shown live while it runs."""
+    a = args if isinstance(args, dict) else {}
+    what = a.get("what") or a.get("name") or ""
+    return {
+        "list_scans": "Looking through the scans",
+        "open_scan": "Opening the scan",
+        "list_structures": "Reading the structure map",
+        "map_structures": f"Starting the {'brain' if a.get('which') == 'brain' else 'organ'} map",
+        "measure_structure": f"Measuring {what}" if what else "Measuring a structure",
+        "find_abnormalities": "Finding abnormalities with TotalSegmentator",
+        "grow_at": "Growing the region at the clicked spot",
+        "list_measurements": "Reading the measurements",
+        "compare_over_time": f"Comparing {what} over time" if what else "Comparing over time",
+        "show_structures": "Showing structures in 3D",
+        "focus_on": f"Moving to {what}" if what else "Moving the view",
+        "close_up": f"Opening Fly on {what}" if what else "Opening Fly",
+        "update_measurement": "Updating the measurement",
+        "delete_measurement": "Deleting the measurement",
+        "look_at_image": "Asking the picture model",
+        "patient_records": "Reading the health records",
+    }.get(name, name.replace("_", " ").capitalize())
