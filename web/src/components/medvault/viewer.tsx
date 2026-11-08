@@ -61,6 +61,7 @@ export function Viewer() {
   // Tag tool (T): left click / drag on the image makes a tag; the draft (drawn, not saved yet)
   // gets its card in the side panel's Tags tab
   const { tagTool: tool, setTagTool: setTool, tagDraft: draft, setTagDraft: setDraft, want3d, setWant3d, setTab } = mv
+  const { setIn3d, setLastPoint, viewerCmd } = mv
   // the measuring tools (Measure menu; M = the last one used): left click / drag measures
   const { measureTool: mtool, setMeasureTool: setMtool, measureFocus, setMeasureFocus, measureTick, bumpMeasures, openMeasurement } = mv
   const [lastTool, setLastTool] = React.useState<MeasureTool>("ruler")
@@ -80,6 +81,16 @@ export function Viewer() {
   React.useEffect(() => {
     if (from3dHash) history.replaceState(null, "", location.pathname + location.search)
   }, [from3dHash])
+  // the Assistant's context: is 3D on
+  React.useEffect(() => { setIn3d(in3d); return () => setIn3d(false) }, [in3d, setIn3d])
+  // its "show_3d" command switches this view (own state, adjusted while rendering; the store
+  // clears want3d itself when turning 3D off)
+  const [seenCmd, setSeenCmd] = React.useState(0)
+  if (viewerCmd && viewerCmd.seq !== seenCmd && viewerCmd.cmd.op === "show_3d") {
+    setSeenCmd(viewerCmd.seq)
+    if (show3d !== viewerCmd.cmd.on) setShow3d(viewerCmd.cmd.on)
+    if (playing) setPlaying(false)
+  }
 
   const n = series?.info.count || 0
   const uid = series?.series_uid
@@ -240,12 +251,14 @@ export function Viewer() {
     if (tool || mtool) return // the Tag tool / a measuring tool owns left clicks
     if (swiped.current) { swiped.current = false; return } // the end of a swipe through images
     const img = imgRef.current, stage = stageRef.current
-    if (!ov || !img?.naturalWidth || !stage || !uid) { setTip(null); return }
+    if (!img?.naturalWidth || !stage || !uid) { setTip(null); return }
     // account for object-fit: contain letterboxing
     const b = img.getBoundingClientRect(), sc = Math.min(b.width / img.naturalWidth, b.height / img.naturalHeight)
     const w = img.naturalWidth * sc, h = img.naturalHeight * sc, ox = b.left + (b.width - w) / 2, oy = b.top + (b.height - h) / 2
     if (e.clientX < ox || e.clientX > ox + w || e.clientY < oy || e.clientY > oy + h) return
     const x = Math.floor((e.clientX - ox) / sc), y = Math.floor((e.clientY - oy) / sc)
+    setLastPoint({ pixel: { image_index: idx, x: x + 0.5, y: y + 0.5 } }) // the Assistant's "this spot"
+    if (!ov) { setTip(null); return }
     const j = await api<{ name: string | null }>(`${seriesUrl(uid)}/label?i=${idx}&x=${x}&y=${y}`)
     const sr = stage.getBoundingClientRect()
     setTip({ x: e.clientX - sr.left + 12, y: e.clientY - sr.top + 12, text: j.name ? j.name.replace(/_/g, " ") : "no labelled structure here" })

@@ -2,7 +2,11 @@
 // in `npm run dev` Next forwards /api to the Python server (see next.config.ts).
 
 export type Status = {
-  ollama: { ok: boolean; vision_ok: boolean; text_ok: boolean; vision_model: string; text_model: string; message: string }
+  ollama: {
+    ok: boolean; vision_ok: boolean; text_ok: boolean; vision_model: string; text_model: string; message: string
+    /** the Assistant's tool-calling model (null: none installed), and the one config asks for */
+    tool_model?: string | null; tools_ok?: boolean; tool_model_wanted?: string
+  }
   totalseg: boolean
   watcher: string
   media: { root: string; label: string; type: string }[]
@@ -114,7 +118,11 @@ export type Profile = Record<"dob" | "sex" | "conditions" | "medications" | "all
   data_dir: string
 }
 
-export type ChatMessage = { role: "user" | "assistant"; content: string; created_at: number }
+export type ChatMessage = {
+  role: "user" | "assistant"; content: string; created_at: number
+  /** the Assistant's steps and view ops on its replies (null on plain chat rows) */
+  meta?: { steps?: import("./assistant-api").AssistantStep[]; ops?: import("./assistant-api").ViewerOp[] } | null
+}
 export type Conversation = { conv_id: number; first: string; updated: number }
 export type Highlight = { label: string; note: string; box: [number, number, number, number] }
 

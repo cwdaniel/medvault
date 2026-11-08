@@ -7,11 +7,12 @@ import * as React from "react"
 import { toast } from "sonner"
 import {
   api, enc, seriesUrl,
-  type Finding, type Job, type SegResult, type SeriesDetail, type Status, type Study, type StudySummary,
+  type ChatMessage, type Finding, type Job, type SegResult, type SeriesDetail, type Status, type Study, type StudySummary,
 } from "@/lib/api"
 import { locateTag, type Draft } from "@/lib/tags-api"
 import { locateMeasurement, type MeasureTool } from "@/lib/measure-api"
 import type { FlyInit } from "./fly/state"
+import { sendAssistant, type AssistantContext, type ViewerOp } from "@/lib/assistant-api"
 
 export type View =
   | { kind: "empty" } | { kind: "study" } | { kind: "chat" }
@@ -20,7 +21,23 @@ export type View =
   /** the three.js fly-through view of one series (#fly/<series uid>) */
   | { kind: "fly"; seriesUid: string }
 export type Dialogs = "profile" | "details" | "import" | null
-export type Tab = "notes" | "organs" | "ask" | "tags" | "measure" | "info"
+export type Tab = "assistant" | "notes" | "organs" | "ask" | "tags" | "measure" | "info"
+
+/** the point the user last clicked on the scan (3D: the picked / crosshair point in LPS mm;
+ * 2D: the image and pixel), for the Assistant's "how big is this?" */
+export type LastPoint = { lps?: [number, number, number]; pixel?: { image_index: number; x: number; y: number } }
+/** a view command from the Assistant for the 2D viewer / 3D view (store.sendViewerCmd) */
+export type ViewerCmd = { seq: number; cmd: ViewerOp }
+export type AssistantState = {
+  conv: number | null
+  msgs: ChatMessage[]
+  busy: boolean
+  /** the step running now, in plain words */
+  live: string | null
+  err: string | null
+  /** bumps when the conversation list changed */
+  tick: number
+}
 
 type MV = {
   status: Status | null
@@ -90,6 +107,17 @@ type MV = {
   bumpMeasures: () => void
   /** open the measurement's study and series, jump to its image, open its card */
   openMeasurement: (m: { id: number; study_uid: string; series_uid: string }) => Promise<void>
+  /** the Assistant's conversation (follows the user between Ask the AI and the viewer) */
+  assistant: AssistantState
+  assistantSend: (text: string) => Promise<void>
+  assistantSelect: (conv: number | null) => void
+  lastPoint: LastPoint | null
+  setLastPoint: (p: LastPoint | null) => void
+  /** the viewer reports whether its 3D view is on (the Assistant's context) */
+  in3d: boolean
+  setIn3d: (b: boolean) => void
+  viewerCmd: ViewerCmd | null
+  sendViewerCmd: (cmd: ViewerOp) => void
   /** bumps whenever a comparison job changes, so the Compare view can refresh its set */
   compareTick: number
   reloadSeries: () => Promise<void>
@@ -148,6 +176,13 @@ export function MVProvider({ children }: { children: React.ReactNode }) {
   // one drawing tool at a time: the Tag tool and the measuring tools both own left clicks
   const setTagTool = React.useCallback((b: boolean) => { setTagToolRaw(b); if (b) setMeasureToolRaw(null) }, [])
   const setMeasureTool = React.useCallback((t: MeasureTool | null) => { setMeasureToolRaw(t); if (t) setTagToolRaw(false) }, [])
+  const [assistant, setAssistant] = React.useState<AssistantState>({ conv: null, msgs: [], busy: false, live: null, err: null, tick: 0 })
+  const [lastPoint, setLastPointRaw] = React.useState<LastPoint | null>(null)
+  const setLastPoint = React.useCallback((p: LastPoint | null) => setLastPointRaw(p), [])
+  const [in3d, setIn3d] = React.useState(false)
+  const [viewerCmd, setViewerCmd] = React.useState<ViewerCmd | null>(null)
+  const cmdSeq = React.useRef(0)
+  const sendViewerCmd = React.useCallback((cmd: ViewerOp) => setViewerCmd({ seq: ++cmdSeq.current, cmd }), [])
 
   // refs so polling callbacks see current values without re-subscribing
   const seriesRef = React.useRef(series)
@@ -272,6 +307,82 @@ export function MVProvider({ children }: { children: React.ReactNode }) {
     setMeasureFocus(m.id)
   }, [openStudy, openSeries, setIdx])
 
+  // ---- the Assistant --------------------------------------------------------------------------
+  const lastPointRef = React.useRef(lastPoint)
+  const in3dRef = React.useRef(in3d)
+  const measureFocusRef = React.useRef(measureFocus)
+  const convRef = React.useRef(assistant.conv)
+  React.useLayoutEffect(() => { lastPointRef.current = lastPoint; in3dRef.current = in3d; measureFocusRef.current = measureFocus; convRef.current = assistant.conv })
+
+  /** execute the view commands a reply carried, in order */
+  const runOps = React.useCallback(async (ops: ViewerOp[]) => {
+    for (const o of ops) {
+      try {
+        if (o.op === "open_series") {
+          const st = o.study_uid
+          if (st && studyRef.current?.study_uid !== st) await openStudy(st, false, o.series_uid)
+          else {
+            dropApptHash(); setView({ kind: "study" })
+            if (seriesRef.current?.series_uid !== o.series_uid) await openSeries(o.series_uid)
+          }
+          if (o.image_index != null) setIdx(o.image_index)
+          setTab("assistant")
+        } else if (o.op === "focus") {
+          if (seriesRef.current?.series_uid !== o.series_uid) continue
+          if (in3dRef.current) sendViewerCmd(o)
+          else if (o.image_index != null) setIdx(o.image_index)
+        } else if (o.op === "show_3d") {
+          if (!o.on) setWant3d(null)
+          sendViewerCmd(o)
+        } else if (o.op === "show_only") {
+          sendViewerCmd(o)
+        } else if (o.op === "overlay") {
+          setOverlay(o.on)
+        } else if (o.op === "open_fly") {
+          openFly(o.series_uid, { map: o.map === "brain" ? "brain" : o.map === "organs" ? "body" : undefined, showOnly: o.show_only, frame: o.frame ?? undefined })
+        } else if (o.op === "measurement_focus") {
+          setMeasureFocus(o.id)
+        } else if (o.op === "refresh_measurements") {
+          bumpMeasures()
+        }
+      } catch (e) { toast.error((e as Error).message) }
+    }
+  }, [openStudy, openSeries, setIdx, sendViewerCmd, openFly, bumpMeasures])
+
+  const assistantSend = React.useCallback(async (text: string) => {
+    const s = seriesRef.current
+    const ctx: AssistantContext = {}
+    if (s && viewRef.current.kind === "study") {
+      ctx.series_uid = s.series_uid
+      ctx.image_index = idxRef.current
+      ctx.in_3d = in3dRef.current
+      const p = lastPointRef.current
+      if (p?.lps && in3dRef.current) ctx.point_lps = p.lps
+      else if (p?.pixel && !in3dRef.current && p.pixel.image_index === idxRef.current) ctx.pixel = p.pixel
+      else if (p?.lps) ctx.point_lps = p.lps
+      if (measureFocusRef.current != null) ctx.measurement_id = measureFocusRef.current
+    } else if (s && viewRef.current.kind === "fly") {
+      ctx.series_uid = s.series_uid; ctx.in_3d = true
+      if (lastPointRef.current?.lps) ctx.point_lps = lastPointRef.current.lps
+    }
+    setAssistant((a) => ({ ...a, busy: true, live: null, err: null, msgs: [...a.msgs, { role: "user", content: text, created_at: Date.now() / 1000 }] }))
+    try {
+      const r = await sendAssistant({ conv_id: convRef.current, message: text, context: ctx },
+        (st) => setAssistant((a) => ({ ...a, live: st.done ? null : st.title })))
+      setAssistant((a) => ({ ...a, busy: false, live: null, conv: r.conv_id, tick: a.tick + 1,
+        msgs: [...a.msgs, { role: "assistant", content: r.reply, created_at: Date.now() / 1000, meta: { steps: r.steps, ops: r.ops } }] }))
+      await runOps(r.ops)
+    } catch (e) {
+      setAssistant((a) => ({ ...a, busy: false, live: null, err: (e as Error).message, msgs: a.msgs.slice(0, -1) }))
+      throw e
+    }
+  }, [runOps])
+
+  const assistantSelect = React.useCallback((conv: number | null) => {
+    setAssistant((a) => ({ ...a, conv, msgs: [], err: null }))
+    if (conv != null) api<ChatMessage[]>(`/api/chats/${conv}`).then((m) => setAssistant((a) => a.conv === conv ? { ...a, msgs: m } : a)).catch(() => {})
+  }, [])
+
   // ---- polling ----------------------------------------------------------------
   const lastSig = React.useRef("")
   React.useEffect(() => {
@@ -340,6 +451,7 @@ export function MVProvider({ children }: { children: React.ReactNode }) {
     openStudy, openSeries, openChat, openCompare, openReport, openQuestions, openAppointment, openFly, flyInit, apptReturn, setApptReturn, compareTick, reloadSeries, reloadStudies, closeStudy,
     tagFocus, setTagFocus, tagDraft, setTagDraft, want3d, setWant3d, tagTool, setTagTool, tagTick, bumpTags, openTag,
     measureTool, setMeasureTool, measureFocus, setMeasureFocus, measureTick, bumpMeasures, openMeasurement,
+    assistant, assistantSend, assistantSelect, lastPoint, setLastPoint, in3d, setIn3d, viewerCmd, sendViewerCmd,
   }
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>
 }

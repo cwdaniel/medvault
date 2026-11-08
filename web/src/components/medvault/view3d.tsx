@@ -239,6 +239,8 @@ export function View3D({ series, initialLayout = "render" }: { series: SeriesDet
   const onlyRef = React.useRef<ReadonlySet<number> | null>(null)
   // Map structures (MR without labels): POST /segment, then follow the job in the store's polling
   const mv = useMV()
+  const setLastPoint = mv.setLastPoint
+  const viewerCmd = mv.viewerCmd
   const [segJob, setSegJob] = React.useState<number | null>(null)
   const [segErr, setSegErr] = React.useState("")
   const [segBusy, setSegBusy] = React.useState(false)
@@ -363,6 +365,7 @@ export function View3D({ series, initialLayout = "render" }: { series: SeriesDet
         }
       }
       setPicked(probe(mm))
+      setLastPoint({ lps: [-mm[0], -mm[1], mm[2]] }) // NiiVue's mm is RAS; the Assistant's "this spot" is LPS
       prevCross = crossOf(nv)
       setCross(prevCross)
     }
@@ -662,7 +665,7 @@ export function View3D({ series, initialLayout = "render" }: { series: SeriesDet
     }
     // only a new series rebuilds the view: labels arriving after Map structures / Brain detail, or a
     // re-map, are swapped in place by the effect below (camera, cut and slices kept)
-  }, [uid])
+  }, [uid, setLastPoint]) // (setLastPoint is a stable store callback)
 
   // ---- the structure map: load it onto the scan, or swap Body <-> Brain detail in place ----------
   // Only nv.volumes[1] changes: camera, cut, slice positions (crosshair) and tag meshes stay.
@@ -959,6 +962,37 @@ export function View3D({ series, initialLayout = "render" }: { series: SeriesDet
     setOnly(null) // a selection belongs to one map's ids
     setLabelNote("") // a new attempt (an earlier failure's note would hide its spinner)
   }
+  // the Assistant's view commands. "show_only" (these structures, on their map) adjusts this
+  // view's own state while rendering, once the view is ready and its labels are on the right map
+  // (React's adjust-state-while-rendering pattern); "focus" moves NiiVue's crosshair in an effect.
+  const [seenCmd, setSeenCmd] = React.useState(0)
+  const pendingCmd = viewerCmd && viewerCmd.seq !== seenCmd && phase === "ready" ? viewerCmd : null
+  if (pendingCmd && pendingCmd.cmd.op === "show_only") {
+    const c = pendingCmd.cmd
+    const want: MapKind | null = c.map === "brain" ? "brain" : c.map === "organs" ? "body" : null
+    if (want && loadedKind !== want) {
+      if (want !== map) chooseMap(want) // then wait for that map's labels
+    } else if (!c.ids) {
+      setSeenCmd(pendingCmd.seq)
+      if (only) setOnly(null)
+    } else if (legend.length) {
+      setSeenCmd(pendingCmd.seq)
+      setOnly(new Set(c.ids)); setOnlyMode(c.mode); setOnlyOpen(true)
+    }
+  }
+  const focusSeen = React.useRef(0)
+  React.useEffect(() => {
+    if (!pendingCmd || pendingCmd.cmd.op !== "focus" || focusSeen.current === pendingCmd.seq) return
+    const c = pendingCmd.cmd
+    const nv = nvRef.current
+    if (!nv || !nv.volumes.length) return
+    focusSeen.current = pendingCmd.seq
+    const f = nv.mm2frac([-c.lps[0], -c.lps[1], c.lps[2]], 0, true)
+    if (![0, 1, 2].every((i) => Number.isFinite(f[i]) && f[i] >= 0 && f[i] <= 1)) return
+    for (let i = 0; i < 3; i++) nv.scene.crosshairPos[i] = f[i]
+    nv.createOnLocationChange()
+    nv.drawScene()
+  }, [pendingCmd])
   // the structure under the pointer / last click, with its volume and a hint (brain map)
   const infoStruct = isBrainMap && info?.id != null ? legend.find((l) => l.id === info.id) : undefined
   const infoHint = brainHint(infoStruct?.group)

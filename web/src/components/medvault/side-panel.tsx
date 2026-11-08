@@ -17,6 +17,7 @@ import { prettyName } from "./show-only"
 import { TagsPanel } from "./tags-panel"
 import { MeasurementsPanel } from "./measure-card"
 import { AddToReportButton } from "./add-to-report"
+import { AssistantChat } from "./assistant-chat"
 
 function NoteText({ parts, q }: { parts: NotePart[]; q?: boolean }) {
   return (
@@ -205,6 +206,7 @@ export function SidePanel() {
   return (
     <Tabs value={tab} onValueChange={(v) => setTab(v as Tab)} className="flex h-full min-h-0 flex-col gap-0 bg-card">
       <TabsList variant="line" className="w-full shrink-0 justify-start border-b px-2">
+        <TabsTrigger value="assistant">Assistant</TabsTrigger>
         <TabsTrigger value="notes">AI notes</TabsTrigger>
         <TabsTrigger value="organs">Organs</TabsTrigger>
         <TabsTrigger value="ask">Ask</TabsTrigger>
@@ -213,6 +215,7 @@ export function SidePanel() {
         <TabsTrigger value="info">Info</TabsTrigger>
       </TabsList>
       <div className="min-h-0 flex-1 overflow-auto p-3">
+        <TabsContent value="assistant" className="h-full"><AssistantChat compact /></TabsContent>
         <TabsContent value="notes"><Notes s={series} /></TabsContent>
         <TabsContent value="organs"><Organs s={series} /></TabsContent>
         <TabsContent value="ask"><Ask s={series} /></TabsContent>
