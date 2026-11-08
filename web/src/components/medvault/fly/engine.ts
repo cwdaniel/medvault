@@ -38,6 +38,8 @@ export type CameraLPS = { position_lps: Vec3; target_lps: Vec3; up_lps: Vec3; fo
 export const SPEED_DEFAULT = 40 // mm/s
 export const FOV = 50
 export const RENDER_SCALE_MIN = 0.5
+/** cut planes the GPU structure pick applies (more are ignored there) */
+const MAX_PICK_PLANES = 8
 const SLAB_MM = 0.75 // half-thickness of the structures drawn in a slice view
 /** packed picks (no renderable float format): distances up to this many mm, 24 bits */
 const PICK_RANGE_MM = 4096
@@ -254,6 +256,15 @@ export class Engine {
   slices: SlicePlanes | null = null
   showVolume = true
   showSlices3d = false
+  /** Spread (0 = together): the structures slid apart (MeshLayer.setSpread). While spread, the
+   * scan render and the 3D slices are hidden: they can't be split into parts */
+  spread = 0
+  get volumeOn() { return this.showVolume && this.spread === 0 }
+  get slicesOn() { return this.showSlices3d && this.spread === 0 }
+  private movedCbs = new Set<() => void>()
+  /** the structures moved (Spread, or Show only changed the centre they spread from) */
+  onPartsMoved(cb: () => void) { this.movedCbs.add(cb); return () => { this.movedCbs.delete(cb) } }
+  private partsMoved() { for (const cb of this.movedCbs) cb() }
   renderScale = 1
   /** the adaptive render scale never steps above this (lowered after a lost WebGL context) */
   private maxRenderScale = 1
@@ -453,7 +464,7 @@ export class Engine {
     this.volScene.add(v.box)
     v.setClip(this.state.clip)
     this.slices = new SlicePlanes(v.worldBox, v.sliceMaterial(true), v.sliceMaterial(false))
-    this.slices.show3d(this.showSlices3d)
+    this.slices.show3d(this.slicesOn)
     this.scene.add(this.slices.group)
     this.setCrosshairRas(v.worldBox.getCenter(new THREE.Vector3()), false)
     for (const vp of this.viewports) this.resetViewport(vp)
@@ -468,9 +479,11 @@ export class Engine {
     if (layer) {
       this.scene.add(layer.group)
       layer.group.visible = this.showMeshes
-      layer.setShowOnly(this.state.showOnly, this.onlyStyle.mode, this.onlyStyle.fade)
       layer.setClip(this.state.clip.map(clipToThree))
+      layer.setShowOnly(this.state.showOnly, this.onlyStyle.mode, this.onlyStyle.fade)
+      layer.setSpread(this.spread)
     }
+    this.partsMoved()
     this.render()
   }
 
@@ -524,6 +537,7 @@ export class Engine {
   private applyOnly() {
     const { mode, fade } = this.onlyStyle
     this.meshes?.setShowOnly(this.state.showOnly, mode, fade)
+    if (this.meshes && this.spread) this.partsMoved()
     for (const v of this.viewports) v.resetInside()
     this.volume?.setVisibility(this.state.showOnly, mode === "hide" ? 0 : fadeGain(fade))
   }
@@ -547,7 +561,16 @@ export class Engine {
   /** the structure meshes on / off (the scan alone, e.g. to fly through tissue) */
   showMeshes = true
   setShowMeshes(b: boolean) { this.showMeshes = b; if (this.meshes) this.meshes.group.visible = b; for (const v of this.viewports) v.resetInside(); this.render() }
-  setShowSlices(b: boolean) { this.showSlices3d = b; this.slices?.show3d(b); this.render() }
+  setShowSlices(b: boolean) { this.showSlices3d = b; this.slices?.show3d(this.slicesOn); this.render() }
+  /** spread the structures apart (0 = together .. 1) */
+  setSpread(f: number) {
+    this.spread = Math.max(0, f)
+    this.meshes?.setSpread(this.spread)
+    this.slices?.show3d(this.slicesOn)
+    for (const v of this.viewports) v.resetInside()
+    this.partsMoved()
+    this.render()
+  }
 
   /** the scan's box (or the meshes', before the scan is in) */
   bounds(): THREE.Box3 {
@@ -574,7 +597,7 @@ export class Engine {
     const clip = this.state.clip
     for (const h of hits) {
       if (vp.mode === "free" && h.distance < this.nearCut) continue // cleared away in front
-      if (clip.length && clip.every((c) => { const p = rasToLps(h.point); return c.normal_lps[0] * p[0] + c.normal_lps[1] * p[1] + c.normal_lps[2] * p[2] > c.offset_mm })) continue
+      if (clip.length && clip.every((c) => { const p = rasToLps(h.point.clone().sub(h.object.position)); return c.normal_lps[0] * p[0] + c.normal_lps[1] * p[1] + c.normal_lps[2] * p[2] > c.offset_mm })) continue
       return h
     }
     return null
@@ -586,14 +609,14 @@ export class Engine {
    * One pixel, rendered by the ray-march shader in pick mode into a float target.
    */
   volumeHitAt(vp: Viewport, xCss: number, yCss: number): THREE.Vector3 | null {
-    if (!this.volume || vp.mode !== "free" || !this.showVolume) return null
+    if (!this.volume || vp.mode !== "free" || !this.volumeOn) return null
     try { return this.volumePick(vp, xCss, yCss) } finally { this.render() }
   }
 
   /** volumeHitAt without asking for a new frame (the pick draws into its own 1×1 target only):
    * for the hover marker, which must not redraw the whole view on every mouse move */
   volumeHitQuiet(vp: Viewport, xCss: number, yCss: number): THREE.Vector3 | null {
-    if (!this.volume || vp.mode !== "free" || !this.showVolume) return null
+    if (!this.volume || vp.mode !== "free" || !this.volumeOn) return null
     return this.volumePick(vp, xCss, yCss)
   }
 
@@ -658,53 +681,69 @@ export class Engine {
   }
 
   /**
-   * The nearest visible, opaque structure-mesh point under CSS px (x, y), RAS, from the GPU: one
-   * pixel of the meshes drawn with a material that writes the world position (cut planes
-   * applied, faded and hidden structures left out), or its packed distance (pickEncoding).
-   * Cheap enough for the hover marker (the 1-pixel frustum culls almost every structure),
-   * unlike the brute-force raycast. Draws nothing on screen.
+   * The nearest visible, opaque structure-mesh point under CSS px (x, y), RAS as drawn, and the
+   * structure it is on, from the GPU: one pixel of the meshes drawn with a material that writes
+   * the world position (or its packed distance, pickEncoding) and the structure's index (alpha).
+   * Cut planes are applied to the true (unspread) position, like the meshes' own. Cheap enough
+   * for the hover marker (the 1-pixel frustum culls almost every structure), unlike the
+   * brute-force raycast. Draws nothing on screen.
    */
-  meshPickAt(vp: Viewport, xCss: number, yCss: number): THREE.Vector3 | null {
+  meshPickAt(vp: Viewport, xCss: number, yCss: number): { point: THREE.Vector3; id: number } | null {
     const layer = this.meshes
     if (!layer || !this.showMeshes || vp.mode !== "free") return null
     const packed = this.pickEncoding === "packed"
     if (!this.meshPickRT) {
       this.meshPickRT = this.pickTarget(true)
       this.meshPickMat = new THREE.ShaderMaterial({
-        uniforms: { uPacked: { value: packed }, uPickRange: { value: PICK_RANGE_MM }, uNearCut: { value: 0 } },
+        uniforms: {
+          uPacked: { value: packed }, uPickRange: { value: PICK_RANGE_MM }, uNearCut: { value: 0 }, uPart: { value: 0 },
+          uPlanes: { value: Array.from({ length: MAX_PICK_PLANES }, () => new THREE.Vector4()) }, uPlaneCount: { value: 0 },
+        },
         vertexShader: [
-          "#include <clipping_planes_pars_vertex>",
           "varying vec3 vWorld;",
+          "varying vec3 vTrue;",
           "void main() {",
-          "  vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);",
+          "  vTrue = position;", // (the geometry is in true RAS; Spread only moves the object)
           "  vWorld = (modelMatrix * vec4(position, 1.0)).xyz;",
-          "  gl_Position = projectionMatrix * mvPosition;",
-          "#include <clipping_planes_vertex>",
+          "  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);",
           "}",
         ].join("\n"),
         fragmentShader: [
-          "#include <clipping_planes_pars_fragment>",
+          `#define MAX_PLANES ${MAX_PICK_PLANES}`,
           "uniform bool uPacked;",
           "uniform float uPickRange;",
           "uniform float uNearCut;",
+          "uniform float uPart;",
+          "uniform vec4 uPlanes[MAX_PLANES];",
+          "uniform int uPlaneCount;",
           "varying vec3 vWorld;",
+          "varying vec3 vTrue;",
           "void main() {",
-          "#include <clipping_planes_fragment>",
+          // cut away where on the negative side of every plane (clipIntersection, as the meshes)
+          "  if (uPlaneCount > 0) {",
+          "    bool cut = true;",
+          "    for (int i = 0; i < MAX_PLANES; i++) {",
+          "      if (i >= uPlaneCount) break;",
+          "      if (dot(uPlanes[i].xyz, vTrue) + uPlanes[i].w >= 0.0) { cut = false; break; }",
+          "    }",
+          "    if (cut) discard;",
+          "  }",
           "  if (uNearCut > 0.0 && length(vWorld - cameraPosition) < uNearCut) discard;",
-          "  if (!uPacked) { gl_FragColor = vec4(vWorld, 1.0); return; }",
+          // alpha: a hit (>= 0.5) and which structure (float: 1 + index; packed: (128 + index) / 255)
+          "  if (!uPacked) { gl_FragColor = vec4(vWorld, 1.0 + uPart); return; }",
           "  float q = floor(clamp(length(vWorld - cameraPosition) / uPickRange, 0.0, 1.0) * 16777215.0);",
           "  float r = floor(q / 65536.0), g = floor((q - r * 65536.0) / 256.0), b = q - r * 65536.0 - g * 256.0;",
-          "  gl_FragColor = vec4(r / 255.0, g / 255.0, b / 255.0, 1.0);",
+          "  gl_FragColor = vec4(r / 255.0, g / 255.0, b / 255.0, (128.0 + uPart) / 255.0);",
           "}",
         ].join("\n"),
-        side: THREE.DoubleSide, clipping: true, clipIntersection: true,
+        side: THREE.DoubleSide,
       })
     }
     const rt = this.meshPickRT, mat = this.meshPickMat!
     mat.uniforms.uNearCut.value = this.nearCut
-    const planes = layer.clip
-    if ((mat.clippingPlanes?.length ?? 0) !== planes.length) { mat.clippingPlanes = planes.length ? planes : null; mat.needsUpdate = true }
-    else if (planes.length) mat.clippingPlanes = planes
+    const planes = layer.clip.slice(0, MAX_PICK_PLANES)
+    mat.uniforms.uPlaneCount.value = planes.length
+    planes.forEach((p, i) => (mat.uniforms.uPlanes.value[i] as THREE.Vector4).set(p.normal.x, p.normal.y, p.normal.z, p.constant))
     const cam = vp.persp
     const hidden: THREE.Object3D[] = []
     const hide = (o: THREE.Object3D) => { if (o.visible) { o.visible = false; hidden.push(o) } }
@@ -712,6 +751,14 @@ export class Engine {
     for (const id of vp.inside) { const m = layer.meshes.get(id); if (m) hide(m) }
     hide(this.overlays)
     if (this.slices) hide(this.slices.group)
+    // each structure says which it is (its index, into alpha) as it is drawn
+    const ids = [...layer.meshes.keys()]
+    const before = new Map<THREE.Mesh, THREE.Object3D["onBeforeRender"]>()
+    ids.forEach((id, k) => {
+      const m = layer.meshes.get(id)!
+      before.set(m, m.onBeforeRender)
+      m.onBeforeRender = () => { mat.uniforms.uPart.value = k; mat.uniformsNeedUpdate = true }
+    })
     const mask = cam.layers.mask
     // (the pixel's ray, taken before the 1-pixel view offset changes the projection)
     const ray = packed ? vp.ray(xCss, yCss).ray : null
@@ -726,8 +773,12 @@ export class Engine {
       this.renderer.render(this.scene, cam)
       const px = this.readPick(rt)
       if (px[3] < 0.5) return null
-      return ray ? ray.origin.clone().addScaledVector(ray.direction, px[0]) : new THREE.Vector3(px[0], px[1], px[2])
+      const id = ids[packed ? Math.round(px[3] * 255) - 128 : Math.round(px[3]) - 1]
+      if (id == null) return null
+      const point = ray ? ray.origin.clone().addScaledVector(ray.direction, px[0]) : new THREE.Vector3(px[0], px[1], px[2])
+      return { point, id }
     } finally {
+      for (const [m, f] of before) m.onBeforeRender = f
       this.scene.overrideMaterial = null
       for (const o of hidden) o.visible = true
       cam.layers.mask = mask
@@ -891,7 +942,7 @@ export class Engine {
     this.blitMat.uniforms.uColor.value = sceneTarget.texture
     this.blitMat.uniforms.uBuf.value.copy(buf)
     r.render(this.blitScene, this.blitCam)
-    if (vp.mode === "free" && this.volume && this.showVolume) {
+    if (vp.mode === "free" && this.volume && this.volumeOn) {
       this.volume.prepareCamera(cam, px, buf, sceneTarget.depthTexture)
       r.render(this.volScene, cam)
     }

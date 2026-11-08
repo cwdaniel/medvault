@@ -164,8 +164,13 @@ function dot(p: THREE.Vector3, color: THREE.Color, r: number) {
 
 const mid = (a: THREE.Vector3, b: THREE.Vector3) => a.clone().add(b).multiplyScalar(0.5)
 
-/** the drawing of one measurement (its grown mesh added later when it has loaded) */
-export function measureObject(m: Measurement, scale: number, text: string, selected: boolean, grow?: GrowMesh | null): THREE.Group {
+/** where a measurement's k-th saved (true) point is drawn: Spread moves it with the structure it
+ * is on (the identity when together) */
+export type PlacePoint = (p: THREE.Vector3, k: number) => THREE.Vector3
+
+/** the drawing of one measurement (its grown mesh added later when it has loaded); `place` moves
+ * its points to where their structures are drawn (Spread) */
+export function measureObject(m: Measurement, scale: number, text: string, selected: boolean, grow?: GrowMesh | null, place?: PlacePoint): THREE.Group {
   const g = new THREE.Group()
   g.name = `measurement ${m.id}`
   g.userData = { measurementId: m.id }
@@ -175,19 +180,22 @@ export function measureObject(m: Measurement, scale: number, text: string, selec
   const dashed = m.approximate
   const pts3 = (m.points_lps as number[][][] | number[][])
   let anchor: THREE.Vector3 | null = null
+  let k = 0
+  const at = (q: number[]) => { const p = lpsToRas(q); return place ? place(p, k++) : p }
   if (m.kind === "volume_outlines") {
     for (const o of pts3 as number[][][]) {
-      const p = o.map((q) => lpsToRas(q))
+      const p = o.map(at)
       if (p.length >= 3) g.add(polyline(p, col, { loop: true, dashed }))
       anchor ??= p[0]
     }
   } else if (m.kind === "volume_grow") {
-    const seed = lpsToRas((pts3 as number[][])[0])
+    const raw = lpsToRas((pts3 as number[][])[0])
+    const seed = at((pts3 as number[][])[0])
     g.add(dot(seed, col, r))
     anchor = seed
-    if (grow) g.add(growObject(grow, css, selected))
+    if (grow) { const gm = growObject(grow, css, selected); gm.position.copy(seed).sub(raw); g.add(gm) }
   } else {
-    const p = (pts3 as number[][]).map((q) => lpsToRas(q))
+    const p = (pts3 as number[][]).map(at)
     if (m.kind === "ruler" && p.length >= 2) { g.add(polyline([p[0], p[1]], col, { dashed })); anchor = mid(p[0], p[1]) }
     else if (m.kind === "diameters" && p.length >= 4) {
       g.add(polyline([p[0], p[1]], col, { dashed }), polyline([p[2], p[3]], col, { dashed }))

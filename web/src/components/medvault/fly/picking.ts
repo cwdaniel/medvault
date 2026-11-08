@@ -9,6 +9,11 @@
 //     (more than SCAN_IN_FRONT_MM nearer along the ray) the scan point is what is seen and wins.
 // Slice viewports (front / top / side): the point on the slice under the cursor.
 //
+// Spread (structures slid apart): a hit on a structure is where it is drawn (`shown_ras`); its
+// true position (`point_ras`, what is measured and saved) is that point with the structure's
+// slide taken back off. Structures only slide, so distances on one are unchanged, and between two
+// they come out true.
+//
 // `fast` (the hover marker): the structure hit comes from a 1-pixel GPU pick (engine.meshPickAt)
 // instead of the CPU raycast over every triangle, which is fine per click but too slow per mouse
 // move; nothing is redrawn on screen.
@@ -20,8 +25,12 @@ import { isCut } from "./state"
 
 export type PickSource = "mesh" | "plane" | "volume"
 export type PickHit = {
-  /** RAS world mm */
+  /** RAS world mm, in the true anatomy (Spread taken off) */
   point_ras: THREE.Vector3
+  /** where it is drawn now (differs from point_ras only on a spread structure) */
+  shown_ras: THREE.Vector3
+  /** the structure it is on (label id), when on one */
+  part?: number
   source: PickSource
   /** the surface normal there (RAS, unit) when known: meshes and slice planes */
   normal_ras?: THREE.Vector3
@@ -42,27 +51,29 @@ export function pick(vp: Viewport, x: number, y: number, opts: { fast?: boolean 
     const p = o.clone().addScaledVector(d, t)
     p.setComponent(a, e.crosshairRas.getComponent(a))
     if (!box.expandByScalar(1).containsPoint(p)) return null
-    return { point_ras: p, source: "plane", normal_ras: new THREE.Vector3().setComponent(a, 1) }
+    return { point_ras: p, shown_ras: p.clone(), source: "plane", normal_ras: new THREE.Vector3().setComponent(a, 1) }
   }
 
   let best: PickHit | null = null
   let bestT = Infinity
   const origin = rc.ray.origin
   // 1. structure meshes
+  const layer = e.meshes
   if (opts.fast) {
-    const p = e.meshPickAt(vp, x, y)
-    if (p) { best = { point_ras: p, source: "mesh" }; bestT = p.distanceTo(origin) }
-  } else if (e.showMeshes) {
+    const h = e.meshPickAt(vp, x, y)
+    if (h && layer) { best = { point_ras: layer.toTrue(h.point, h.id), shown_ras: h.point, part: h.id, source: "mesh" }; bestT = h.point.distanceTo(origin) }
+  } else if (e.showMeshes && layer) {
     const h = e.raycastMeshes(vp, x, y)
     if (h) {
       const n = h.face ? h.face.normal.clone().transformDirection(h.object.matrixWorld) : undefined
       if (n && n.dot(rc.ray.direction) > 0) n.negate() // towards the viewer (meshes are double sided)
-      best = { point_ras: h.point.clone(), source: "mesh", normal_ras: n }
+      const id = h.object.userData.labelId as number | undefined
+      best = { point_ras: layer.toTrue(h.point, id), shown_ras: h.point.clone(), part: id, source: "mesh", normal_ras: n }
       bestT = h.distance
     }
   }
   // …or a slice plane drawn in 3D, when nearer
-  if (e.showSlices3d && e.slices) {
+  if (e.slicesOn && e.slices) {
     for (const m of ["front", "top", "side"] as const) {
       const a = SLICE_AXIS[m]
       const d = rc.ray.direction.getComponent(a)
@@ -73,7 +84,7 @@ export function pick(vp: Viewport, x: number, y: number, opts: { fast?: boolean 
       p.setComponent(a, e.crosshairRas.getComponent(a))
       if (!box.containsPoint(p) || isCut(e.state.clip, p)) continue
       const n = new THREE.Vector3().setComponent(a, d > 0 ? -1 : 1)
-      best = { point_ras: p, source: "plane", normal_ras: n }
+      best = { point_ras: p, shown_ras: p.clone(), source: "plane", normal_ras: n }
       bestT = t
     }
   }
@@ -81,7 +92,7 @@ export function pick(vp: Viewport, x: number, y: number, opts: { fast?: boolean 
   const v = opts.fast ? e.volumeHitQuiet(vp, x, y) : e.volumeHitAt(vp, x, y)
   if (v) {
     const t = v.distanceTo(origin)
-    if (!best || t < bestT - SCAN_IN_FRONT_MM) return { point_ras: v, source: "volume" }
+    if (!best || t < bestT - SCAN_IN_FRONT_MM) return { point_ras: v, shown_ras: v.clone(), source: "volume" }
   }
   return best
 }

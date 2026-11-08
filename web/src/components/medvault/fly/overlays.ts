@@ -153,6 +153,8 @@ export const CONTROLS_HINT: { keys: string; what: string }[] = [
   { keys: "Middle drag", what: "pan · scroll: forward / back" },
   { keys: "F", what: "frame the shown structures" },
   { keys: "Clear in front", what: "cut away what is between you and the spot (toolbar slider)" },
+  { keys: "Click a structure", what: "its name, volume and Close up (point at one to name it)" },
+  { keys: "Spread", what: "slide the structures apart; measurements stay true size (toolbar slider)" },
   { keys: "Slice views", what: "click: crosshair · scroll: slice · Ctrl+scroll: zoom" },
   { keys: "?", what: "hide / show this help" },
 ]

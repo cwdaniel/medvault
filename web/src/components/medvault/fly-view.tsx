@@ -18,6 +18,12 @@
 // measurements are listed in ./fly/views-panel.tsx. Each viewport has a Picture button
 // (1× / 2×, with or without overlays and the hint), uploaded as a capture.
 //
+// Spread (the toolbar slider) slides the structures apart so the hidden ones show; clicks on a
+// spread structure are measured at its true position (./fly/picking.ts), saved measurements are
+// drawn on the structure they lie on, and their numbers are the true size. With no tool on,
+// pointing at a structure names it with its volume, and a click opens its card (Close up, Show
+// only this).
+//
 // A lost WebGL context can't be recovered in place (the scan's CPU copy is dropped once it is on
 // the GPU), so FlyView remounts the inner view on a new canvas, back on the same cameras and
 // settings, saying "Graphics reset — reloading view", at half the texture budget and the lowest
@@ -28,7 +34,7 @@ import * as THREE from "three"
 import { NVImage } from "@niivue/niivue"
 import {
   ArrowLeftIcon, BookmarkIcon, BoxIcon, BrainIcon, CameraIcon, ChevronDownIcon, CircleHelpIcon, DownloadIcon, LayersIcon,
-  ListFilterIcon, Loader2Icon, MapPinIcon, RotateCcwIcon, RulerIcon, ScissorsIcon, Trash2Icon, XIcon,
+  ListFilterIcon, Loader2Icon, MapPinIcon, RotateCcwIcon, RulerIcon, ScissorsIcon, Trash2Icon, XIcon, ZoomInIcon,
 } from "lucide-react"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
@@ -63,7 +69,7 @@ import { pick, project, type PickHit, type PickSource } from "./fly/picking"
 import { addWithPicture } from "./fly/views-panel"
 import {
   TOOL3D_NAME, TOOL3D_POINTS, TOOLS_3D, anglePlane, createMeasurement3D, diametersPlane, disposeMeasureGroup, draftObject, drawable, fetchGrowMesh,
-  measureBox, measureObject, squareDiameters, toolStep, type Tool3D,
+  measureBox, measureObject, squareDiameters, toolStep, type PlacePoint, type Tool3D,
 } from "./fly/measure-tools"
 import type { GrowMesh } from "./fly/surface-nets"
 import { ViewsPanel } from "./fly/views-panel"
@@ -108,7 +114,7 @@ type ViewLayout = { v: 1; layout: LayoutKind; modes: ViewMode[]; cameras: Camera
 type ViewState = {
   v: 1; map: MapKind | null; showOnly: number[] | null; cutSide: CutSide | null; flip: boolean; customClip: ClipPlane[] | null
   crosshair_lps: Vec3; overlays: FlyState["overlays"]; onlyMode: OnlyMode; fade: number
-  showScan: boolean; opacity: number; surface: number; clear?: number; slices3d: boolean; showMeshes: boolean; win: string | null
+  showScan: boolean; opacity: number; surface: number; clear?: number; spread?: number; slices3d: boolean; showMeshes: boolean; win: string | null
 }
 type Snapshot = { layout: ViewLayout; state: ViewState }
 type CurrentView = { id: number; name: string; approx: boolean; from?: string }
@@ -119,6 +125,8 @@ const planeOf = (d: DraftPoint[]) => (d.length >= 3 ? diametersPlane(d[0].point_
 
 /** "Clear in front" slider's far end, mm (the starting camera is ~2 scan sizes away) */
 const CLEAR_MAX_MM = 600
+/** a structure's volume, as the lists show it */
+const mlText = (ml?: number) => (ml == null ? "" : `${ml < 1 ? ml.toFixed(2) : ml < 100 ? ml.toFixed(1) : Math.round(ml)} mL`)
 const PICK_WORD: Record<PickSource, string> = { mesh: "structure", plane: "slice", volume: "scan surface" }
 const HINT_LINES = CONTROLS_HINT.map((h) => `${h.keys} — ${h.what}`)
 const addV = (a: ArrayLike<number>, d: Vec3): Vec3 => [a[0] + d[0], a[1] + d[1], a[2] + d[2]]
@@ -162,7 +170,7 @@ function cleanState(raw: unknown): Partial<ViewState> | null {
   if (isObj(raw.overlays) && typeof raw.overlays.tags === "boolean" && typeof raw.overlays.measurements === "boolean")
     st.overlays = { tags: raw.overlays.tags, measurements: raw.overlays.measurements }
   if (raw.onlyMode === "hide" || raw.onlyMode === "fade") st.onlyMode = raw.onlyMode
-  for (const k of ["fade", "opacity", "surface", "clear"] as const) if (isNum(raw[k])) st[k] = raw[k] as number
+  for (const k of ["fade", "opacity", "surface", "clear", "spread"] as const) if (isNum(raw[k])) st[k] = raw[k] as number
   st.showScan = raw.showScan !== false
   st.slices3d = raw.slices3d === true
   st.showMeshes = raw.showMeshes !== false
@@ -205,34 +213,6 @@ const heapMB = () => {
 
 async function errText(r: Response) {
   try { const j = await r.json(); return (j?.error as string) || `${r.status} ${r.statusText}` } catch { return `${r.status} ${r.statusText}` }
-}
-
-/**
- * The structure a measurement was made on: the surface its points lie closest to (the median
- * over the points of the distance to the nearest vertex, about 1 mm apart on these meshes);
- * null when none is within 3 mm (made on a slice or the scan, not on a structure).
- */
-function nearestStructure(layer: MeshLayer, pts: THREE.Vector3[]): number | null {
-  if (!pts.length) return null
-  let best: { id: number; d: number } | null = null
-  for (const [id, mesh] of layer.meshes) {
-    const bb = mesh.geometry.boundingBox
-    if (!bb || !pts.some((p) => bb.distanceToPoint(p) < 3)) continue
-    const pos = mesh.geometry.getAttribute("position") as THREE.BufferAttribute
-    const arr = pos.array as Float32Array
-    const ds = pts.map((p) => {
-      let m = Infinity
-      for (let k = 0; k < arr.length; k += 3) {
-        const dx = arr[k] - p.x, dy = arr[k + 1] - p.y, dz = arr[k + 2] - p.z
-        const d = dx * dx + dy * dy + dz * dz
-        if (d < m) m = d
-      }
-      return Math.sqrt(m)
-    }).sort((a, b) => a - b)
-    const med = ds[Math.floor(ds.length / 2)]
-    if (!best || med < best.d) best = { id, d: med }
-  }
-  return best && best.d <= 3 ? best.id : null
 }
 
 /** a measurement's points (RAS; outlines: every outline point) */
@@ -340,6 +320,18 @@ function FlyInner({ seriesUid, init, resume, recovered, budget, lowRes, volKeep,
   const [surface, setSurface] = React.useState(SURFACE_DEFAULT)
   /** "Clear in front": mm cut away in front of each 3D camera (0 = off) */
   const [clear, setClear] = React.useState(0)
+  /** Spread: 0 = together .. 1 = the structures slid apart */
+  const [spread, setSpread] = React.useState(0)
+  /** no tool on: the structure under the pointer, and the one clicked (its card) */
+  const [partHover, setPartHover] = React.useState<{ x: number; y: number; id: number } | null>(null)
+  const [part, setPart] = React.useState<number | null>(null)
+  /** bumped when the engine moved the structures (measurements are redrawn on them) */
+  const [partsTick, setPartsTick] = React.useState(0)
+  React.useEffect(() => {
+    const e = engineRef.current
+    if (phase !== "ready" || !e) return
+    return e.onPartsMoved(() => setPartsTick((t) => t + 1))
+  }, [phase])
   const [slices3d, setSlices3d] = React.useState(false)
   const [showMeshes, setShowMeshes] = React.useState(true)
   const [winId, setWinId] = React.useState<string | null>(null)
@@ -388,9 +380,9 @@ function FlyInner({ seriesUid, init, resume, recovered, budget, lowRes, volKeep,
   // the hand-over (init: a saved view, something to frame, a picture for a report) is done
   const handedOver = React.useRef(!init?.view && !init?.frame && !init?.addToReport)
   // the latest settings, for snapshots taken from event handlers (a lost context, Save view)
-  const latest = React.useRef<{ map: MapKind | null; fly: FlyState; cutSide: CutSide | null; flip: boolean; customClip: ClipPlane[] | null; onlyMode: OnlyMode; fade: number; showScan: boolean; opacity: number; surface: number; clear: number; slices3d: boolean; showMeshes: boolean; winId: string | null; layout: LayoutKind; modes: ViewMode[] } | null>(null)
+  const latest = React.useRef<{ map: MapKind | null; fly: FlyState; cutSide: CutSide | null; flip: boolean; customClip: ClipPlane[] | null; onlyMode: OnlyMode; fade: number; showScan: boolean; opacity: number; surface: number; clear: number; spread: number; slices3d: boolean; showMeshes: boolean; winId: string | null; layout: LayoutKind; modes: ViewMode[] } | null>(null)
   React.useEffect(() => {
-    latest.current = { map, fly, cutSide, flip, customClip, onlyMode, fade, showScan, opacity, surface, clear, slices3d, showMeshes, winId, layout, modes }
+    latest.current = { map, fly, cutSide, flip, customClip, onlyMode, fade, showScan, opacity, surface, clear, spread, slices3d, showMeshes, winId, layout, modes }
   })
   const onLostRef = React.useRef(onLost)
   const studyRef = React.useRef<string | null>(null)
@@ -405,7 +397,7 @@ function FlyInner({ seriesUid, init, resume, recovered, budget, lowRes, volKeep,
       state: {
         v: 1, map: l.map, showOnly: l.fly.showOnly, cutSide: l.cutSide, flip: l.flip, customClip: l.customClip,
         crosshair_lps: [...e.state.crosshair_lps] as Vec3, overlays: l.fly.overlays, onlyMode: l.onlyMode, fade: l.fade,
-        showScan: l.showScan, opacity: l.opacity, surface: l.surface, clear: l.clear, slices3d: l.slices3d, showMeshes: l.showMeshes, win: l.winId,
+        showScan: l.showScan, opacity: l.opacity, surface: l.surface, clear: l.clear, spread: l.spread, slices3d: l.slices3d, showMeshes: l.showMeshes, win: l.winId,
       },
     }
   }, [])
@@ -588,7 +580,42 @@ function FlyInner({ seriesUid, init, resume, recovered, budget, lowRes, volKeep,
     }
     return () => { alive = false; abort.abort() }
   }, [measures, grown])
-  // draw them (rebuilt when the list, a mesh or the selection changes)
+  // Spread: which structure each saved point lies on (looked up once per point and layer: the
+  // nearest-surface search reads every vertex near it), so it can be drawn where that structure is
+  const partCache = React.useRef<{ layer: MeshLayer | null; parts: Map<string, number | null> }>({ layer: null, parts: new Map() })
+  const partOf = React.useCallback((key: string, find: (l: MeshLayer) => number | null): number | null => {
+    const l = engineRef.current?.meshes ?? null
+    if (!l) return null
+    const c = partCache.current
+    if (c.layer !== l) { c.layer = l; c.parts = new Map() }
+    if (!c.parts.has(key)) c.parts.set(key, find(l))
+    return c.parts.get(key) ?? null
+  }, [])
+  /** where measurement `m`'s points are drawn while spread (undefined = together: where saved) */
+  const placeFor = React.useCallback((m: Measurement): PlacePoint | undefined => {
+    const l = engineRef.current?.meshes
+    if (!l || !spread) return undefined
+    const key = growKey(m)
+    if (m.kind === "ruler" || m.kind === "diameters" || m.kind === "angle") {
+      // each end on its own structure (a ruler between two structures spans the gap)
+      return (p, k) => l.toShown(p, partOf(`${key}#${k}`, (x) => x.nearestPart([p])))
+    }
+    // the whole drawing moves with one structure: the one it lies on (a grown volume: the one
+    // its seed is inside)
+    const pts = probePoints(m)
+    const id = partOf(key, (x) => (m.kind === "volume_grow" && pts[0] ? x.containingPart(pts[0]) ?? x.nearestPart(pts) : x.nearestPart(pts)))
+    return (p) => l.toShown(p, id)
+  }, [spread, partOf])
+  /** a measurement's frame box where it is drawn now */
+  const measureBoxShown = React.useCallback((m: Measurement) => {
+    const b = measureBox(m, grown.get(growKey(m)))
+    const place = placeFor(m)
+    if (!place || b.isEmpty()) return b
+    const c = b.getCenter(new THREE.Vector3())
+    const first = probePoints(m)[0] ?? c
+    return b.translate(place(first.clone(), 0).sub(first))
+  }, [grown, placeFor])
+  // draw them (rebuilt when the list, a mesh, the selection or the Spread changes)
   React.useEffect(() => {
     const engine = engineRef.current
     if (phase !== "ready" || !engine) return
@@ -597,23 +624,28 @@ function FlyInner({ seriesUid, init, resume, recovered, budget, lowRes, volKeep,
     const g = new THREE.Group()
     g.name = "saved measurements"
     for (const m of measures) {
-      g.add(measureObject(m, scale, shortValueLine(m), m.id === selected, grown.get(growKey(m))))
+      // while spread the gaps on screen aren't real: the number is (measured on the true anatomy)
+      const text = shortValueLine(m) + (spread ? " · true size" : "")
+      g.add(measureObject(m, scale, text, m.id === selected, grown.get(growKey(m)), placeFor(m)))
     }
     engine.measures.add(g)
     engine.render()
     return () => { disposeMeasureGroup(g); engine.render() }
-  }, [phase, measures, grown, selected])
+  }, [phase, measures, grown, selected, spread, placeFor, partsTick])
   // the half-placed one
   React.useEffect(() => {
     const engine = engineRef.current
     if (phase !== "ready" || !engine || !tool || !draft.length) return
     const s = engine.bounds().getSize(new THREE.Vector3())
     const pts = draft.map((d) => d.point_ras)
-    const g = draftObject(tool, tool === "diameters" ? squareDiameters(pts, planeOf(draft)).pts : pts, Math.max(s.x, s.y, s.z))
+    const l = engine.meshes
+    // (measured in true positions; each point drawn on its structure, wherever Spread put it)
+    const shown = (tool === "diameters" ? squareDiameters(pts, planeOf(draft)).pts : pts).map((p, k) => (l ? l.toShown(p, draft[k]?.part) : p))
+    const g = draftObject(tool, shown, Math.max(s.x, s.y, s.z))
     engine.measures.add(g)
     engine.render()
     return () => { disposeMeasureGroup(g); engine.render() }
-  }, [phase, tool, draft])
+  }, [phase, tool, draft, partsTick])
 
   // ---- shared state → engine --------------------------------------------------------------------
   const clip = React.useMemo<ClipPlane[]>(() => customClip ?? (cutSide ? [cutAt(cutDirection(cutSide, flip), fly.crosshair_lps)] : []),
@@ -641,6 +673,7 @@ function FlyInner({ seriesUid, init, resume, recovered, budget, lowRes, volKeep,
   React.useEffect(() => { engineRef.current?.setVolumeOpacity(opacity) }, [opacity, phase])
   React.useEffect(() => { engineRef.current?.setVolumeSurface(surface) }, [surface, phase])
   React.useEffect(() => { engineRef.current?.setNearCut(clear) }, [clear, phase])
+  React.useEffect(() => { engineRef.current?.setSpread(spread) }, [spread, phase, meshNow?.status])
   React.useEffect(() => { engineRef.current?.setShowVolume(showScan) }, [showScan, phase])
   React.useEffect(() => { engineRef.current?.setShowSlices(slices3d) }, [slices3d, phase])
   React.useEffect(() => { engineRef.current?.setShowMeshes(showMeshes) }, [showMeshes, phase])
@@ -650,8 +683,8 @@ function FlyInner({ seriesUid, init, resume, recovered, budget, lowRes, volKeep,
   const frameRef = React.useRef<() => THREE.Box3 | null>(() => null)
   React.useEffect(() => {
     const m = measures.find((x) => x.id === selected)
-    frameRef.current = () => (m ? measureBox(m, grown.get(growKey(m))) : null)
-  }, [measures, selected, grown])
+    frameRef.current = () => (m ? measureBoxShown(m) : null)
+  }, [measures, selected, measureBoxShown])
   React.useEffect(() => {
     const engine = engineRef.current
     if (phase !== "ready" || !engine) return
@@ -660,7 +693,7 @@ function FlyInner({ seriesUid, init, resume, recovered, budget, lowRes, volKeep,
     const ctl = engine.viewports.map((v) => attachFlyControls(v, engine.canvas, {
       onSpeed: setSpeed,
       frame: () => frameRef.current(),
-      pick: (x, y) => pick(v, x, y)?.point_ras ?? null,
+      pick: (x, y) => pick(v, x, y)?.shown_ras ?? null,
     }))
     return () => { for (const c of ctl) c.dispose() }
   }, [phase, layout, modes])
@@ -700,6 +733,7 @@ function FlyInner({ seriesUid, init, resume, recovered, budget, lowRes, volKeep,
       if (typeof st.opacity === "number") setOpacity(st.opacity)
       if (typeof st.surface === "number") setSurface(st.surface)
       setClear(typeof st.clear === "number" ? st.clear : 0)
+      setSpread(typeof st.spread === "number" ? THREE.MathUtils.clamp(st.spread, 0, 1) : 0)
       setSlices3d(!!st.slices3d); setShowMeshes(st.showMeshes !== false)
       setWinId(st.win ?? null)
     }
@@ -805,7 +839,7 @@ function FlyInner({ seriesUid, init, resume, recovered, budget, lowRes, volKeep,
     // half between the camera and it, through its centre. So the view and the picture show it, not the outside
     // of the brain ("Show only → All" / "No cut" undo it)
     if (vp.mode === "free") {
-      const on = engine.meshes ? nearestStructure(engine.meshes, probes.length ? probes : [c]) : null
+      const on = engine.meshes ? engine.meshes.nearestPart(probes.length ? probes : [c]) : null
       if (on != null) setFly((s) => ({ ...s, showOnly: [on] }))
       else {
         const n = rasToLps(vp.persp.position.clone().sub(c).normalize())
@@ -935,10 +969,12 @@ function FlyInner({ seriesUid, init, resume, recovered, budget, lowRes, volKeep,
       const vp = engine.viewportAt(x, y)
       const hit = vp ? pick(vp, x, y, { fast: true }) : null
       if (!vp || !hit) { setHover(null); return }
-      const at = project(vp, hit.point_ras) ?? { x, y }
+      const at = project(vp, hit.shown_ras) ?? { x, y }
       const d = draftRef.current
+      const lastPt = d[d.length - 1]
       // the line the next click draws: from the last point (not across the diameters' two axes)
-      const from = d.length && tool !== "volume_grow" && !(tool === "diameters" && d.length === 2) ? project(vp, d[d.length - 1].point_ras) : null
+      const from = lastPt && tool !== "volume_grow" && !(tool === "diameters" && d.length === 2)
+        ? project(vp, engine.meshes ? engine.meshes.toShown(lastPt.point_ras, lastPt.part) : lastPt.point_ras) : null
       setHover({ x: at.x, y: at.y, source: hit.source, fx: from?.x, fy: from?.y })
     }
     const onMove = (e: PointerEvent) => {
@@ -965,6 +1001,62 @@ function FlyInner({ seriesUid, init, resume, recovered, budget, lowRes, volKeep,
       canvas.removeEventListener("wheel", onWheel)
     }
   }, [phase, tool, finish, runGrow, tolDefault])
+
+  // no tool on: pointing at a structure names it (with its volume); a click (not a drag) opens
+  // its card. GPU picks, at most ~10 a second
+  React.useEffect(() => {
+    const engine = engineRef.current
+    if (phase !== "ready" || !engine || tool) return
+    const canvas = engine.canvas
+    const local = (e: { clientX: number; clientY: number }) => { const b = canvas.getBoundingClientRect(); return { x: e.clientX - b.left, y: e.clientY - b.top } }
+    const at = (x: number, y: number) => {
+      const vp = engine.viewportAt(x, y)
+      return vp && vp.mode === "free" ? engine.meshPickAt(vp, x, y) : null
+    }
+    let last = 0, lx = -99, ly = -99, timer = 0
+    let press: { x: number; y: number } | null = null
+    const run = (x: number, y: number) => {
+      last = performance.now()
+      const h = at(x, y)
+      setPartHover(h ? { x, y, id: h.id } : null)
+    }
+    const onMove = (e: PointerEvent) => {
+      if (e.buttons) { setPartHover(null); return }
+      const { x, y } = local(e)
+      if (Math.abs(x - lx) < 2 && Math.abs(y - ly) < 2) return
+      lx = x; ly = y
+      clearTimeout(timer)
+      const wait = 100 - (performance.now() - last)
+      if (wait <= 0) run(x, y)
+      else timer = window.setTimeout(() => run(lx, ly), wait)
+    }
+    const onDown = (e: PointerEvent) => { press = e.button === 0 && !e.altKey ? local(e) : null }
+    const onUp = (e: PointerEvent) => {
+      const p = press
+      press = null
+      if (!p || e.button !== 0) return
+      const { x, y } = local(e)
+      if (Math.hypot(x - p.x, y - p.y) > 5) return
+      const h = at(x, y)
+      setPartHover(null)
+      setPart(h ? h.id : null)
+    }
+    const onLeave = () => { clearTimeout(timer); setPartHover(null) }
+    canvas.addEventListener("pointermove", onMove)
+    canvas.addEventListener("pointerdown", onDown)
+    canvas.addEventListener("pointerup", onUp)
+    canvas.addEventListener("pointerleave", onLeave)
+    canvas.addEventListener("wheel", onLeave, { passive: true })
+    return () => {
+      clearTimeout(timer)
+      setPartHover(null)
+      canvas.removeEventListener("pointermove", onMove)
+      canvas.removeEventListener("pointerdown", onDown)
+      canvas.removeEventListener("pointerup", onUp)
+      canvas.removeEventListener("pointerleave", onLeave)
+      canvas.removeEventListener("wheel", onLeave)
+    }
+  }, [phase, tool])
 
   // "?" shows / hides the controls hint; Esc stops measuring, Backspace takes the last point back
   // (never while typing)
@@ -1045,7 +1137,7 @@ function FlyInner({ seriesUid, init, resume, recovered, budget, lowRes, volKeep,
     setSelected(m.id)
     const i = mainViewport()
     const vp = e.viewports[i]
-    const box = measureBox(m, grown.get(growKey(m)))
+    const box = measureBoxShown(m)
     const c = box.getCenter(new THREE.Vector3())
     if (!project(vp, c)) vp.frame(box, false) // not in view: frame it first
     reported.current.add(m.id) // (it is going into a report: Grow again keeps it)
@@ -1062,7 +1154,22 @@ function FlyInner({ seriesUid, init, resume, recovered, budget, lowRes, volKeep,
     const e = engineRef.current
     if (!e) return
     const vp = e.viewports[e.activeIndex >= 0 && e.viewports[e.activeIndex].mode === "free" ? e.activeIndex : mainViewport()]
-    vp.frame(measureBox(m, grown.get(growKey(m))), true)
+    vp.frame(measureBoxShown(m), true)
+  }
+
+  /** frame one structure where it is drawn: in a second 3D viewport when one is open (the
+   * overview stays), else the main one */
+  const closeUp = (id: number) => {
+    const e = engineRef.current
+    const l = e?.meshes
+    if (!e || !l) return
+    const box = l.bounds([id])
+    if (box.isEmpty()) return
+    setPartHover(null)
+    const free = e.viewports.map((v, i) => (v.mode === "free" ? i : -1)).filter((i) => i >= 0)
+    const main = mainViewport()
+    const i = free.find((k) => k !== main) ?? (free.length ? free[0] : 0)
+    e.viewports[i].frame(box, true)
   }
 
   // the viewport under the cursor is the active one (keys and mouse act on it)
@@ -1095,6 +1202,8 @@ function FlyInner({ seriesUid, init, resume, recovered, budget, lowRes, volKeep,
   const tolMax = Math.max(tolDefault * 4, 1)
   const tolStep = tolMax > 50 ? 1 : tolMax > 5 ? 0.1 : 0.01
   const growMeasure = grow?.m ? measures.find((m) => m.id === grow.m!.id) ?? grow.m : null
+  const partInfo = part != null ? list.find((x) => x.id === part) : undefined
+  const hoverInfo = partHover ? list.find((x) => x.id === partHover.id) : undefined
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -1156,6 +1265,13 @@ function FlyInner({ seriesUid, init, resume, recovered, budget, lowRes, volKeep,
           <Slider className="w-20 shrink-0 data-horizontal:w-20" min={0} max={1} step={0.005} value={[Math.sqrt(clear / CLEAR_MAX_MM)]} disabled={!ready} aria-label="Clear in front of the camera, mm"
             onValueChange={(v) => { const f = Array.isArray(v) ? v[0] : (v as number); setClear(Math.round(CLEAR_MAX_MM * f * f)) }} />
           <span className="w-10 tabular-nums">{clear ? `${clear} mm` : "off"}</span>
+        </label>
+        <label className="flex shrink-0 items-center gap-1 text-[11px] text-muted-foreground"
+          title="Spread: slide the structures apart so the hidden ones show (the scan picture and slices hide meanwhile). Measuring on them still gives their true size. 0 = together.">
+          Spread
+          <Slider className="w-16 shrink-0 data-horizontal:w-16" min={0} max={1} step={0.01} value={[spread]} disabled={!ready || meshNow?.status !== "ready"} aria-label="Spread the structures apart"
+            onValueChange={(v) => setSpread(Array.isArray(v) ? v[0] : (v as number))} />
+          <span className="w-8 tabular-nums">{spread ? `${Math.round(spread * 100)}%` : "off"}</span>
         </label>
         {isCT && CT_WINDOWS.map((w) => (
           <Button key={w.id} size="xs" variant={win === w.id ? "secondary" : "ghost"} aria-pressed={win === w.id} disabled={!ready}
@@ -1234,6 +1350,34 @@ function FlyInner({ seriesUid, init, resume, recovered, budget, lowRes, volKeep,
             )}
           </div>
         ))}
+        {/* no tool: the structure under the pointer */}
+        {!tool && ready && partHover && hoverInfo && (
+          <div className="pointer-events-none absolute z-10 rounded bg-black/75 px-2 py-0.5 text-[12px] whitespace-nowrap text-white ring-1 ring-white/10"
+            style={{ left: partHover.x + 14, top: partHover.y + 12 }}>
+            {hoverInfo.name}{hoverInfo.ml != null ? <span className="text-white/70"> · {mlText(hoverInfo.ml)}</span> : null}
+          </div>
+        )}
+        {/* the clicked structure's card */}
+        {ready && partInfo && (
+          <div className="pointer-events-auto absolute top-12 left-2 z-10 w-64 rounded-md bg-black/80 p-2.5 text-[12px] text-white/90 ring-1 ring-white/10"
+            role="dialog" aria-label={partInfo.name} onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); setPart(null) } }}>
+            <div className="flex items-start gap-2">
+              <span className="mt-1 size-3 shrink-0 rounded-full" style={{ background: `rgb(${partInfo.rgb.join(",")})` }} />
+              <div className="min-w-0 flex-1">
+                <div className="font-medium break-words text-white">{partInfo.name}</div>
+                {partInfo.ml != null && <div className="tabular-nums">Volume {mlText(partInfo.ml)}</div>}
+              </div>
+              <button type="button" className="rounded px-1 text-white/60 hover:bg-white/15" onClick={() => setPart(null)} aria-label="Close"><XIcon className="size-3.5" /></button>
+            </div>
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              <Button size="xs" variant="secondary" onClick={() => closeUp(partInfo.id)}
+                title={layout === "1" ? "Fly the camera to it" : "Frame it in the second 3D view, keeping this one"}><ZoomInIcon /> Close up</Button>
+              <Button size="xs" variant="ghost" className="text-white/85 hover:bg-white/15" onClick={() => setFly((f) => ({ ...f, showOnly: [partInfo.id] }))}>Show only this</Button>
+              <Button size="xs" variant="ghost" className="text-white/85 hover:bg-white/15" onClick={() => chooseTool("ruler")}><RulerIcon /> Measure</Button>
+            </div>
+            {spread > 0 && <p className="mt-1.5 text-[11px] text-white/60">Measurements on spread structures are their true size.</p>}
+          </div>
+        )}
         {/* the hover marker: where a click will land (and the line to the last point) */}
         {tool && hover && ready && (
           <svg className="pointer-events-none absolute inset-0 size-full" aria-hidden>
@@ -1331,6 +1475,7 @@ function FlyInner({ seriesUid, init, resume, recovered, budget, lowRes, volKeep,
             {perf ? ` · ${Math.round(perf.scale * 100)}% · ${perf.ms} ms` : ""}
             {dims ? ` · scan ${dims}${down ? " (reduced to fit)" : ""}` : ""}
             {meshNow?.status === "ready" ? ` · ${Math.round(meshNow.tris / 1000)}k triangles` : ""}
+            {spread > 0 ? <span className="block text-sky-300">Spread: the scan and slices are hidden · measurements are true size</span> : null}
             {maskNote?.key === meshKey && maskNote.text && meshNow?.status !== "error"
               ? <span className="block max-w-[40rem] truncate text-flag" title={maskNote.text}>{maskNote.text}</span> : null}
           </div>

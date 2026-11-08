@@ -67,13 +67,23 @@ const tick = () => new Promise<void>((r) => setTimeout(r, 0))
 const ENCLOSE_RAYS = [new THREE.Vector3(0.43, 0.61, 0.66).normalize(), new THREE.Vector3(-0.58, -0.31, 0.75).normalize()]
 /** how see-through a structure the camera is inside is drawn */
 export const INSIDE_OPACITY = 0.12
+/** Spread: at 1, each part sits this much further out (2.5× its distance from the centre) */
+export const SPREAD_GAIN = 1.5
+/** a measured point belongs to the part whose surface is within this, mm */
+export const PART_NEAR_MM = 3
 
 /** All structures of one map. Visibility follows Show only; cut planes clip them. */
 export class MeshLayer {
   readonly group = new THREE.Group()
   readonly meshes = new Map<number, THREE.Mesh>()
   readonly index: MeshIndex
+  /** the cut planes in true (unspread) positions; each structure's material gets its own copy,
+   * moved with the structure (see applyClip) */
   private planes: THREE.Plane[] = []
+  private meshPlanes = new Map<number, THREE.Plane[]>()
+  /** 0 = together .. 1 = fully spread apart (each structure only slides: no stretch, no turn) */
+  spread = 0
+  private kept: Set<number> | null = null
   /** shared by every structure's shader: cut away what is nearer the camera than this, mm (0 = off) */
   readonly nearCut = { value: 0 }
 
@@ -129,6 +139,7 @@ export class MeshLayer {
   /** Show only: kept ids (null = all). "hide" hides the rest; "fade" draws them see-through. */
   setShowOnly(only: ReadonlySet<number> | number[] | null, mode: OnlyMode = "hide", fade = 0.7) {
     const keep = only ? new Set(only) : null
+    this.kept = keep
     const a = fadeGain(fade)
     for (const [id, mesh] of this.meshes) {
       const kept = !keep || keep.has(id)
@@ -144,22 +155,92 @@ export class MeshLayer {
         if (!m.transparent || m.opacity !== op) { m.transparent = true; m.opacity = op; m.depthWrite = false; m.needsUpdate = true }
       }
     }
+    this.setSpread(this.spread) // (the centre is the kept structures')
+  }
+
+  /**
+   * Spread the kept structures apart (0 = together): each moves outward from the centre of the
+   * kept ones by (its centre − that centre) × f × SPREAD_GAIN. Only object positions change (no
+   * geometry or shader rebuild); the cut planes move with each structure so they still cut the
+   * true anatomy.
+   */
+  setSpread(f: number) {
+    this.spread = Math.max(0, f)
+    const ids = [...this.meshes.keys()].filter((id) => !this.kept || this.kept.has(id))
+    const c = new THREE.Vector3()
+    if (this.spread > 0 && ids.length) {
+      const b = new THREE.Box3()
+      for (const id of ids) { const bb = this.meshes.get(id)!.geometry.boundingBox; if (bb) b.union(bb) }
+      b.getCenter(c)
+    }
+    for (const mesh of this.meshes.values()) {
+      const bb = mesh.geometry.boundingBox
+      if (this.spread > 0 && bb) bb.getCenter(mesh.position).sub(c).multiplyScalar(this.spread * SPREAD_GAIN)
+      else mesh.position.set(0, 0, 0)
+      mesh.updateMatrixWorld()
+    }
+    this.applyClip()
+  }
+  /** how far structure `id` is moved by Spread (RAS mm; zero when together) */
+  offset(id: number | null | undefined): THREE.Vector3 {
+    const m = id == null ? undefined : this.meshes.get(id)
+    return m ? m.position.clone() : new THREE.Vector3()
+  }
+  /** a point as drawn → its true position (the structure it is on slid back) */
+  toTrue(shown: THREE.Vector3, id: number | null | undefined) { return shown.clone().sub(this.offset(id)) }
+  /** a true point on structure `id` → where it is drawn now */
+  toShown(p: THREE.Vector3, id: number | null | undefined) { return p.clone().add(this.offset(id)) }
+
+  /**
+   * The structure true points `pts` lie on: the one whose surface is nearest (median over the
+   * points of the distance to the nearest vertex, about 1 mm apart on these meshes); null when
+   * none is within PART_NEAR_MM (made on a slice or the scan, not on a structure).
+   */
+  nearestPart(pts: THREE.Vector3[]): number | null {
+    if (!pts.length) return null
+    let best: { id: number; d: number } | null = null
+    for (const [id, mesh] of this.meshes) {
+      const bb = mesh.geometry.boundingBox
+      if (!bb || !pts.some((p) => bb.distanceToPoint(p) < PART_NEAR_MM)) continue
+      const arr = (mesh.geometry.getAttribute("position") as THREE.BufferAttribute).array as Float32Array
+      const ds = pts.map((p) => {
+        let m = Infinity
+        for (let k = 0; k < arr.length; k += 3) {
+          const dx = arr[k] - p.x, dy = arr[k + 1] - p.y, dz = arr[k + 2] - p.z
+          const d = dx * dx + dy * dy + dz * dz
+          if (d < m) m = d
+        }
+        return Math.sqrt(m)
+      }).sort((a, b) => a - b)
+      const med = ds[Math.floor(ds.length / 2)]
+      if (!best || med < best.d) best = { id, d: med }
+    }
+    return best && best.d <= PART_NEAR_MM ? best.id : null
   }
 
   /** cut planes (three.js planes in RAS, removed where on the negative side of all). The same
    * count again only updates the values in place (no shader rebuild while a linked cut moves). */
   setClip(planes: THREE.Plane[]) {
-    if (planes.length === this.planes.length && planes.length) {
-      planes.forEach((p, i) => this.planes[i].copy(p))
-      return
-    }
+    const same = planes.length === this.planes.length
     this.planes = planes.map((p) => p.clone())
-    for (const mesh of this.meshes.values()) {
+    this.applyClip(!same)
+  }
+  /** each structure's copy of the cut planes, moved by its Spread offset (a plane n·x + c = 0
+   * over geometry slid by o becomes n·x + (c − n·o) = 0) */
+  private applyClip(rebuild = false) {
+    for (const [id, mesh] of this.meshes) {
       const m = mesh.material as THREE.Material
-      m.clippingPlanes = this.planes.length ? this.planes : null
-      m.needsUpdate = true
+      let own = this.meshPlanes.get(id)
+      if (rebuild || !own || own.length !== this.planes.length) {
+        own = this.planes.map((p) => p.clone())
+        this.meshPlanes.set(id, own)
+        m.clippingPlanes = own.length ? own : null
+        m.needsUpdate = true
+      }
+      own.forEach((p, i) => { p.copy(this.planes[i]); p.constant -= p.normal.dot(mesh.position) })
     }
   }
+  /** the cut planes, in true positions */
   get clip() { return this.planes }
 
   /**
@@ -174,7 +255,7 @@ export class MeshLayer {
     rc.layers.enableAll()
     for (const [id, mesh] of this.meshes) {
       const m = mesh.material as THREE.Material
-      if (!mesh.visible || m.transparent || !mesh.geometry.boundingBox?.containsPoint(p)) continue
+      if (!mesh.visible || m.transparent || !mesh.geometry.boundingBox?.containsPoint(p.clone().sub(mesh.position))) continue
       let odd = 0
       for (const d of ENCLOSE_RAYS) {
         rc.set(p, d)
@@ -185,11 +266,28 @@ export class MeshLayer {
     return out
   }
 
-  /** world box of the shown (or given) structures */
+  /** the innermost structure (shown or not) whose surface encloses TRUE point `p`, or null:
+   * for a point inside a structure rather than on its surface (a grown volume's seed) */
+  containingPart(p: THREE.Vector3): number | null {
+    const rc = new THREE.Raycaster()
+    rc.layers.enableAll()
+    let best: { id: number; v: number } | null = null
+    for (const [id, mesh] of this.meshes) {
+      const bb = mesh.geometry.boundingBox
+      if (!bb?.containsPoint(p)) continue
+      const o = p.clone().add(mesh.position) // (the mesh is drawn slid by its offset)
+      if (!ENCLOSE_RAYS.every((d) => { rc.set(o, d); return rc.intersectObject(mesh, false).length % 2 === 1 })) continue
+      const s = bb.getSize(new THREE.Vector3()), v = s.x * s.y * s.z
+      if (!best || v < best.v) best = { id, v }
+    }
+    return best?.id ?? null
+  }
+
+  /** world box of the shown (or given) structures, where they are drawn (spread or not) */
   bounds(ids?: Iterable<number>): THREE.Box3 {
     const b = new THREE.Box3()
     const list = ids ? [...ids].map((i) => this.meshes.get(i)).filter(Boolean) as THREE.Mesh[] : [...this.meshes.values()].filter((m) => m.visible)
-    for (const m of list) if (m.geometry.boundingBox) b.union(m.geometry.boundingBox)
+    for (const m of list) if (m.geometry.boundingBox) b.union(m.geometry.boundingBox.clone().translate(m.position))
     return b
   }
 
@@ -198,6 +296,7 @@ export class MeshLayer {
   dispose() {
     for (const m of this.meshes.values()) { m.geometry.dispose(); (m.material as THREE.Material).dispose() }
     this.meshes.clear()
+    this.meshPlanes.clear()
     this.group.clear()
   }
 }
