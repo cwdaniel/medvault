@@ -22,6 +22,28 @@ MR_STRUCTURES = {"brain": 800.0, "spinal_cord": 1200.0, "vertebrae": 1500.0,
                  "intervertebral_discs": 999.0}
 
 
+# the lesion tasks (assistant.lesions): every voxel painted LESION_VALUE in the input is "found";
+# the first class file gets them, the other class files are empty (like a clean organ)
+LESION_VALUE = -42.0
+LESION_TASKS = {"lung_nodules": ["lung_nodules"], "kidney_cysts": ["kidney_cyst_left", "kidney_cyst_right"],
+                "liver_lesions": ["liver_lesions"], "liver_lesions_mr": ["liver_lesions"],
+                "cerebral_bleed": ["intracerebral_hemorrhage"],
+                "pleural_pericard_effusion": ["pleural_effusion", "pericardial_effusion"]}
+
+
+def lesions(a):
+    img = nib.load(a.i)
+    data = np.asarray(img.dataobj, dtype=np.float32)
+    out = Path(a.o)
+    out.mkdir(parents=True, exist_ok=True)
+    for k, stem in enumerate(LESION_TASKS[a.task]):
+        m = (np.abs(data - LESION_VALUE) < 0.5).astype(np.uint8) if k == 0 else np.zeros(data.shape, np.uint8)
+        mi = nib.Nifti1Image(m, img.affine, img.header)
+        mi.set_data_dtype(np.uint8)
+        nib.save(mi, str(out / f"{stem}.nii.gz"))
+    (out / "args.json").write_text(json.dumps({"task": a.task}))
+
+
 def _touches_border(m):
     return bool(m[0].any() or m[-1].any() or m[:, 0].any() or m[:, -1].any()
                 or m[:, :, 0].any() or m[:, :, -1].any())
@@ -35,6 +57,8 @@ def main():
     ap.add_argument("--fast", action="store_true")
     ap.add_argument("-ta", "--task", default="total")
     a = ap.parse_args()
+    if a.task in LESION_TASKS:
+        return lesions(a)
     if a.task not in ("total", "total_mr"):
         raise SystemExit(f"fake TotalSegmentator: unknown task {a.task}")
     table = MR_STRUCTURES if a.task == "total_mr" else ORGANS

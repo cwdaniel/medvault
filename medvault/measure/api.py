@@ -361,7 +361,10 @@ def _mask_bytes(mid):
         with np.load(store.mask_path(mid)) as z:
             mask = z["mask"]
     except (OSError, KeyError, ValueError):  # missing or damaged: grow it again
-        g = volume.grow(m["series_uid"], m["points_lps"][0], (m["values"] or {})["tolerance"])
+        v = m["values"] or {}
+        if str(v.get("source") or "").startswith("totalseg:"):  # found, not grown: nothing to regrow from
+            raise _Bad("This region was found by TotalSegmentator; run Find abnormalities again", 404)
+        g = volume.grow(m["series_uid"], m["points_lps"][0], v["tolerance"])
         mask = g["mask"]
         _save_mask(mid, mask)
     return mask.astype(np.uint8)
