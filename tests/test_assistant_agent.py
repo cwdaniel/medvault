@@ -73,7 +73,7 @@ def test_loop_string_arguments_and_empty_reply(mv, fake):
     fake({"role": "assistant", "content": "", "tool_calls": [{"function": {"name": "open_scan", "arguments": '{"series_uid": "S1"}'}}]},
          {"role": "assistant", "content": ""})
     out = agent.run_turn(None, "open it", {})
-    assert out["ops"] == [{"op": "open_series", "series_uid": "S1", "image_index": None}]
+    assert out["ops"] == [{"op": "open_series", "series_uid": "S1", "study_uid": "ST1", "image_index": None}]
     assert out["reply"].startswith("Opened SAG T1 3D")  # the last step's text stands in for an empty reply
 
 

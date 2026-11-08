@@ -166,7 +166,13 @@ def _structure_or_error(uid, name):
 
 
 def _focus_op(uid, lps):
-    return {"op": "focus", "lps": [round(float(v), 2) for v in lps], "series_uid": uid}
+    """Move the viewer to an LPS point: in 2D the slice through it (image_index), in 3D the crosshair."""
+    return {"op": "focus", "lps": [round(float(v), 2) for v in lps], "series_uid": uid, "image_index": _image_of(uid, lps)}
+
+
+def _open_op(uid, image_index=None):
+    row = _row(uid) or {}
+    return {"op": "open_series", "series_uid": uid, "study_uid": row.get("study_uid"), "image_index": image_index}
 
 
 def _image_of(uid, lps):
@@ -247,7 +253,7 @@ def t_open_scan(args, ctx):
     maps = ", ".join(s["maps"]) or "none yet"
     text = (f"Opened {s['description']} ({s['date']}, {s['modality']}, {s['images']} images"
             + (f", image {i + 1}" if i is not None else "") + f"). Structure maps: {maps}.")
-    return ok(text, [{"op": "open_series", "series_uid": uid, "image_index": i}], {"series_uid": uid})
+    return ok(text, [_open_op(uid, i)], {"series_uid": uid})
 
 
 def t_list_structures(args, ctx):
@@ -495,12 +501,14 @@ def t_show_structures(args, ctx):
     how = args.get("how") or "only"
     if how == "everything" or [n.lower() for n in names] == ["all"]:
         return ok(f"Showing every structure on {scan_name(uid)} in 3D.",
-                  [{"op": "show_3d", "on": True}, {"op": "show_only", "ids": None, "mode": "hide"}])
-    ids, found, problems = [], [], []
+                  [{"op": "show_3d", "on": True}, {"op": "show_only", "ids": None, "mode": "hide", "map": None}])
+    ids, found, problems, smap = [], [], [], None
     for n in names:
         s, e = _structure_or_error(uid, n)
-        if s:
-            ids.append(s["id"]); found.append(s["name"])
+        if s and smap and s["map"] != smap:
+            problems.append(f"{s['name']} is on the {s['map']} map, not the {smap} map shown; left out.")
+        elif s:
+            ids.append(s["id"]); found.append(s["name"]); smap = s["map"]
         else:
             problems.append(e["error"])
     if not ids:
@@ -509,7 +517,7 @@ def t_show_structures(args, ctx):
     text = f"Showing only {', '.join(found)} in 3D on {scan_name(uid)} (the rest {'faded' if mode == 'fade' else 'hidden'})."
     if problems:
         text += " " + " ".join(problems)
-    return ok(text, [{"op": "show_3d", "on": True}, {"op": "show_only", "ids": ids, "mode": mode}], {"ids": ids})
+    return ok(text, [{"op": "show_3d", "on": True}, {"op": "show_only", "ids": ids, "mode": mode, "map": smap}], {"ids": ids})
 
 
 def _target(args, ctx):
@@ -541,7 +549,7 @@ def t_focus_on(args, ctx):
     m = tgt[1]
     ops = []
     if m["series_uid"] != ctx.get("series_uid"):
-        ops.append({"op": "open_series", "series_uid": m["series_uid"], "image_index": None})
+        ops.append(_open_op(m["series_uid"]))
     if m.get("points_lps"):
         flat = measure_api._flat_points(m)[0]
         ops.append(_focus_op(m["series_uid"], np.mean(np.asarray(flat, float), axis=0)))
@@ -611,7 +619,7 @@ def t_look_at_image(args, ctx):
     except Exception as ex:
         return err(f"The picture model couldn't look: {ex}")
     return ok(f"What the picture model sees on image {int(i) + 1} of {scan_name(uid)} (an impression, not a measurement): {text}",
-              [{"op": "open_series", "series_uid": uid, "image_index": int(i)}])
+              [_open_op(uid, int(i))])
 
 
 def t_patient_records(args, ctx):

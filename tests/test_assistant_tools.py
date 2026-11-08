@@ -33,7 +33,7 @@ def test_list_scans_and_open(mv):
     r = tools.run("list_scans", {}, {"series_uid": "S2"})
     assert "2026-02-03" in r["text"] and "series_uid=S2" in r["text"] and "OPEN NOW" in r["text"]
     r = tools.run("open_scan", {"series_uid": "S1", "image_index": 3}, {})
-    assert r["ops"] == [{"op": "open_series", "series_uid": "S1", "image_index": 3}]
+    assert r["ops"] == [{"op": "open_series", "series_uid": "S1", "study_uid": "ST1", "image_index": 3}]
     assert "SAG T1 3D" in r["text"] and "image 4" in r["text"]
 
 
@@ -49,6 +49,7 @@ def test_measure_structure_text_and_focus(mv):
     r = tools.run("measure_structure", {"name": "left hippocampus"}, {"series_uid": uid})
     assert "1.2 mL" in r["text"] and "20 × 10 × 6 mm" in r["text"]
     assert len(r["ops"]) == 1 and r["ops"][0]["op"] == "focus" and r["ops"][0]["series_uid"] == uid
+    assert r["ops"][0]["image_index"] == 8  # the 4 mm slice nearest the centre of the 16-slice stack
     assert np.allclose(r["ops"][0]["lps"], [0, 0, 0], atol=1)
     r = tools.run("measure_structure", {"name": "ventricle"}, {"series_uid": uid})
     assert "Which one" in r["error"] and "Left lateral ventricle" in r["error"]
@@ -62,9 +63,9 @@ def test_show_structures_ops(mv):
     uid = _scan(mv)
     _brain_map(uid)
     r = tools.run("show_structures", {"names": ["Left hippocampus"], "how": "only"}, {"series_uid": uid})
-    assert r["ops"] == [{"op": "show_3d", "on": True}, {"op": "show_only", "ids": [17], "mode": "hide"}]
+    assert r["ops"] == [{"op": "show_3d", "on": True}, {"op": "show_only", "ids": [17], "mode": "hide", "map": "brain"}]
     r = tools.run("show_structures", {"names": ["left hippocampus", "right hippocampus"], "how": "fade_others"}, {"series_uid": uid})
-    assert r["ops"][1] == {"op": "show_only", "ids": [17, 53], "mode": "fade"}
+    assert r["ops"][1] == {"op": "show_only", "ids": [17, 53], "mode": "fade", "map": "brain"}
     r = tools.run("show_structures", {"names": ["all"]}, {"series_uid": uid})
     assert r["ops"][1]["ids"] is None
     r = tools.run("show_structures", {"names": ["nothing here"]}, {"series_uid": uid})
