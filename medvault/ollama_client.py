@@ -17,6 +17,61 @@ class OllamaError(RuntimeError):
     pass
 
 
+_caps = {}  # model name -> capabilities list (None when the Ollama build doesn't report them)
+
+
+def installed():
+    """Names of the installed models ([] when Ollama is down)."""
+    try:
+        tags = requests.get(f"{config.OLLAMA_URL}/api/tags", timeout=5).json()
+    except Exception:
+        return []
+    return [m.get("name") for m in tags.get("models", []) if m.get("name")]
+
+
+def capabilities(model):
+    if model not in _caps:
+        try:
+            info = requests.post(f"{config.OLLAMA_URL}/api/show", json={"model": model}, timeout=10).json()
+            _caps[model] = info.get("capabilities")
+        except Exception:
+            return None  # not cached: Ollama may just be busy
+    return _caps[model]
+
+
+def _installed_name(model, names):
+    for n in (model, f"{model}:latest"):
+        if n in names:
+            return n
+    return None
+
+
+def tool_model(names=None):
+    """The model the Assistant runs on: config.TOOL_MODEL when installed with the "tools"
+    capability, else the first installed model that has it; None when there is none."""
+    names = installed() if names is None else names
+    first = _installed_name(config.TOOL_MODEL, names)
+    order = ([first] if first else []) + [n for n in names if n != first]
+    for n in order:
+        caps = capabilities(n)
+        if caps is not None and "tools" in caps:
+            return n
+    return None
+
+
+def chat_tools(messages, tools, model, think=False, temperature=0.2, num_ctx=32768, max_tokens=1500):
+    """One tool-calling turn: the model's reply message ({role, content, tool_calls?})."""
+    body = {"model": model, "messages": messages, "tools": tools, "stream": False, "think": think,
+            "options": {"temperature": temperature, "num_ctx": num_ctx, "num_predict": max_tokens}}
+    try:
+        r = requests.post(f"{config.OLLAMA_URL}/api/chat", json=body, timeout=config.OLLAMA_TIMEOUT)
+    except requests.RequestException as e:
+        raise OllamaError(f"Ollama request failed: {e}") from e
+    if r.status_code != 200:
+        raise OllamaError(f"Ollama error {r.status_code}: {r.text[:300]}")
+    return r.json().get("message") or {}
+
+
 def status():
     """Report whether Ollama is up and whether the configured models exist / see images."""
     out = {"ok": False, "vision_model": config.VISION_MODEL, "text_model": config.TEXT_MODEL,
@@ -34,6 +89,9 @@ def status():
         return model in names or f"{model}:latest" in names
 
     out["text_ok"] = has(config.TEXT_MODEL)
+    out["tool_model"] = tool_model(names)
+    out["tools_ok"] = out["tool_model"] is not None
+    out["tool_model_wanted"] = config.TOOL_MODEL
     if has(config.VISION_MODEL):
         try:
             info = requests.post(f"{config.OLLAMA_URL}/api/show",

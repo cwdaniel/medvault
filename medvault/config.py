@@ -25,6 +25,9 @@ OLLAMA_URL = _env("OLLAMA_URL", "http://127.0.0.1:11434")
 VISION_MODEL = _env("MEDVAULT_VISION_MODEL", "medgemma:27b")
 # Model that writes the combined study summary from the per-image notes.
 TEXT_MODEL = _env("MEDVAULT_TEXT_MODEL", "medgemma:27b")
+# Model behind the Assistant (tool calling): must have Ollama's "tools" capability. If it isn't
+# installed, the first installed model that has it is used (see ollama_client.tool_model).
+TOOL_MODEL = _env("MEDVAULT_TOOL_MODEL", "qwen3.6:35b")
 OLLAMA_TIMEOUT = int(_env("MEDVAULT_OLLAMA_TIMEOUT", "600"))
 
 # How many images per series get sent to the vision model automatically.

@@ -201,6 +201,8 @@ REPORT_ITEM_EXTRA_COLS = (("kind", "TEXT DEFAULT 'compare'"), ("tag_id", "INTEGE
                           ("capture_id", "INTEGER"))
 # 1 = mapped from another date (shown "(approx.)"); stored, so it survives its source's deletion.
 MEASUREMENT_EXTRA_COLS = (("approximate", "INTEGER DEFAULT 0"),)
+# the Assistant's steps and view ops on its replies (JSON), null on older rows
+CHAT_EXTRA_COLS = (("meta", "TEXT"),)
 CAPTURE_EXTRA_COLS = (("approximate", "INTEGER DEFAULT 0"),)
 
 
@@ -229,7 +231,8 @@ def init():
             if col not in have:
                 c.execute(f"ALTER TABLE report_items ADD COLUMN {col} {decl}")
         for table, extra in (("measurements", MEASUREMENT_EXTRA_COLS),
-                             ("captures", CAPTURE_EXTRA_COLS)):
+                             ("captures", CAPTURE_EXTRA_COLS),
+                             ("chat_messages", CHAT_EXTRA_COLS)):
             have = {r[1] for r in c.execute(f"PRAGMA table_info({table})")}
             for col, decl in extra:
                 if col not in have:

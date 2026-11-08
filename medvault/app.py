@@ -8,6 +8,7 @@ from fastapi import Body, FastAPI, HTTPException
 from fastapi.responses import FileResponse, JSONResponse, Response
 
 from . import analysis, config, db, imaging, jobs, ollama_client, synthseg, volume3d, volume3d_api
+from .assistant import api as assistant_api
 from .compare import api as compare_api, store as compare_store
 from .measure import api as measure_api, store as measure_store
 from .tags import api as tags_api, store as tags_store
@@ -125,7 +126,13 @@ def chats():
 
 @app.get("/api/chats/{conv_id}")
 def chat_history(conv_id: int):
-    return db.rows("SELECT role, content, created_at FROM chat_messages WHERE conv_id=? ORDER BY id", (conv_id,))
+    rows = db.rows("SELECT role, content, created_at, meta FROM chat_messages WHERE conv_id=? ORDER BY id", (conv_id,))
+    for r in rows:  # the Assistant's steps and ops on its replies; None on plain chat rows
+        try:
+            r["meta"] = json.loads(r["meta"]) if r.get("meta") else None
+        except ValueError:
+            r["meta"] = None
+    return rows
 
 
 @app.delete("/api/chats/{conv_id}")
@@ -321,6 +328,7 @@ def job_list(limit: int = 15):
 
 
 app.include_router(compare_api.router)  # before the static mount, which catches everything
+app.include_router(assistant_api.router)
 app.include_router(volume3d_api.router)
 app.include_router(tags_api.router)
 app.include_router(measure_api.router)
