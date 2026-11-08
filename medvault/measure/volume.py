@@ -173,6 +173,7 @@ def grow_image(img, seed_lps, tolerance, slice_offset=0) -> dict:
     shell = (np.abs(sub - mean) <= tol) & ~inside
     limited = bool(np.any(ndimage.binary_dilation(mask) & shell))
     zs, ys, xs = np.nonzero(mask)
+    axes_mm = widths_mm(xs, ys, zs, sp)
     b0 = np.array([xs.min(), ys.min(), zs.min()])
     b1 = np.array([xs.max(), ys.max(), zs.max()]) + 1
     crop = mask[b0[2]:b1[2], b0[1]:b1[1], b0[0]:b1[0]].astype(np.uint8)
@@ -184,7 +185,24 @@ def grow_image(img, seed_lps, tolerance, slice_offset=0) -> dict:
             "spacing": sp.tolist(), "direction": [float(v) for v in img.GetDirection()],
             "order": "zyx"}
     return {"volume_ml": vol, "precision_ml": prec, "mask_bbox": bbox, "voxels": voxels,
-            "seed_mean": mean, "limited": limited, "mask": crop}
+            "seed_mean": mean, "limited": limited, "mask": crop, "axes_mm": axes_mm}
+
+
+def widths_mm(xs, ys, zs, sp) -> list:
+    """A region's size: its extent along its three principal axes (longest first), mm, from the
+    voxel indices inside it and the voxel spacing (x, y, z; the voxel axes are orthonormal, so
+    index x spacing is mm). Each extent spans voxel edges, not centres (one voxel = its size)."""
+    p = np.stack([xs * sp[0], ys * sp[1], zs * sp[2]], axis=1).astype(np.float64)
+    if len(p) < 2:
+        return sorted((round(float(v), 1) for v in sp), reverse=True)
+    q = p - p.mean(axis=0)
+    _, vecs = np.linalg.eigh(q.T @ q)
+    out = []
+    for k in range(3):
+        e = vecs[:, k]
+        t = q @ e
+        out.append(float(np.ptp(t) + np.abs(e) @ np.asarray(sp, float)))
+    return sorted((round(v, 1) for v in out), reverse=True)
 
 
 def grow(series_uid, seed_lps, tolerance) -> dict:

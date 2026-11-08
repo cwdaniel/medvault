@@ -22,7 +22,9 @@
 // spread structure are measured at its true position (./fly/picking.ts), saved measurements are
 // drawn on the structure they lie on, and their numbers are the true size. With no tool on,
 // pointing at a structure names it with its volume, and a click opens its card (Close up, Show
-// only this).
+// only this). A grown volume (a tumour, cyst or vessel grown from a click) is a part too: it can
+// be pointed at, clicked (its measurement card: name, size, over time, other dates) and, while
+// spread, it is pulled out of the structure it sits in so it can be seen from every side.
 //
 // A lost WebGL context can't be recovered in place (the scan's CPU copy is dropped once it is on
 // the GPU), so FlyView remounts the inner view on a new canvas, back on the same cameras and
@@ -47,7 +49,7 @@ import { Separator } from "@/components/ui/separator"
 import { Slider } from "@/components/ui/slider"
 import { api, fmtDate, seriesUrl, type SeriesDetail } from "@/lib/api"
 import { tags3d } from "@/lib/tags-api"
-import { deleteMeasurement, listMeasurements, shortValueLine, valueLine, type Measurement } from "@/lib/measure-api"
+import { deleteMeasurement, listMeasurements, measureName, shortValueLine, valueLine, type Measurement } from "@/lib/measure-api"
 import {
   addReportItem, deleteCapture, deleteView, getView, listViews, mappedView, saveView, updateView, uploadCapture,
   type Capture, type SavedView, type ViewCamera, type ViewTarget,
@@ -59,7 +61,7 @@ import { brainGroup, brainPresets } from "./brain-map"
 import { ShowOnlyPanel } from "./show-only-panel"
 import { AddToReportButton } from "./add-to-report"
 import { createEngine, RENDER_SCALE_MIN, SPEED_DEFAULT, type CameraLPS, type Engine, type ViewMode } from "./fly/engine"
-import { attachFlyControls, isEditableTarget } from "./fly/controls"
+import { TAP_SLOP_PX, attachFlyControls, isEditableTarget } from "./fly/controls"
 import { SURFACE_DEFAULT, TEXTURE_BUDGET, prepareLabels, prepareVolume, type NiftiLike, type PreparedVolume } from "./fly/volume-render"
 import { fetchMeshes, MeshLayer } from "./fly/mesh-layer"
 import { LAYOUTS, layoutRects, rectAt, type LayoutKind } from "./fly/layout"
@@ -73,6 +75,7 @@ import {
 } from "./fly/measure-tools"
 import type { GrowMesh } from "./fly/surface-nets"
 import { ViewsPanel } from "./fly/views-panel"
+import { MeasureCard } from "./measure-card"
 
 /** the same windows as the 2D viewer (medvault/imaging.py PRESETS): centre / width, HU */
 const CT_WINDOWS = [
@@ -125,8 +128,39 @@ const planeOf = (d: DraftPoint[]) => (d.length >= 3 ? diametersPlane(d[0].point_
 
 /** "Clear in front" slider's far end, mm (the starting camera is ~2 scan sizes away) */
 const CLEAR_MAX_MM = 600
+/** what a click with no tool picked: a structure (label id) or a grown volume (measurement id) */
+type PartRef = { kind: "structure" | "grown"; id: number }
+/** a point counts as on a grown volume's surface within this, mm */
+const ON_GROWN_MM = 1.5
+
 /** a structure's volume, as the lists show it */
 const mlText = (ml?: number) => (ml == null ? "" : `${ml < 1 ? ml.toFixed(2) : ml < 100 ? ml.toFixed(1) : Math.round(ml)} mL`)
+/**
+ * Taps on a touch screen: a touch that lifts within TAP_SLOP_PX of where it went down, with no
+ * second finger meanwhile (a drag orbits, two fingers pinch / pan: the camera controls' own).
+ * Returns the pointer handlers; `onTap` gets canvas px.
+ */
+function tapTracker(local: (e: PointerEvent) => { x: number; y: number }, onTap: (x: number, y: number) => void) {
+  const down = new Set<number>()
+  let press: { id: number; x: number; y: number; multi: boolean } | null = null
+  return {
+    down(e: PointerEvent) {
+      if (down.size && press) press.multi = true
+      down.add(e.pointerId)
+      if (down.size === 1) press = { id: e.pointerId, ...local(e), multi: false }
+    },
+    up(e: PointerEvent) {
+      down.delete(e.pointerId)
+      const p = press
+      if (!p || p.id !== e.pointerId) return
+      press = null
+      const q = local(e)
+      if (!p.multi && Math.hypot(q.x - p.x, q.y - p.y) <= TAP_SLOP_PX) onTap(q.x, q.y)
+    },
+    cancel(e: PointerEvent) { down.delete(e.pointerId); if (press?.id === e.pointerId) press = null },
+  }
+}
+
 const PICK_WORD: Record<PickSource, string> = { mesh: "structure", plane: "slice", volume: "scan surface" }
 const HINT_LINES = CONTROLS_HINT.map((h) => `${h.keys} — ${h.what}`)
 const addV = (a: ArrayLike<number>, d: Vec3): Vec3 => [a[0] + d[0], a[1] + d[1], a[2] + d[2]]
@@ -323,8 +357,8 @@ function FlyInner({ seriesUid, init, resume, recovered, budget, lowRes, volKeep,
   /** Spread: 0 = together .. 1 = the structures slid apart */
   const [spread, setSpread] = React.useState(0)
   /** no tool on: the structure under the pointer, and the one clicked (its card) */
-  const [partHover, setPartHover] = React.useState<{ x: number; y: number; id: number } | null>(null)
-  const [part, setPart] = React.useState<number | null>(null)
+  const [partHover, setPartHover] = React.useState<{ x: number; y: number } & PartRef | null>(null)
+  const [part, setPart] = React.useState<PartRef | null>(null)
   /** bumped when the engine moved the structures (measurements are redrawn on them) */
   const [partsTick, setPartsTick] = React.useState(0)
   React.useEffect(() => {
@@ -410,6 +444,7 @@ function FlyInner({ seriesUid, init, resume, recovered, budget, lowRes, volKeep,
     const abort = new AbortController()
     const canvas = document.createElement("canvas")
     canvas.tabIndex = 0 // keys fly only while the view has focus (or the right button is held)
+    canvas.style.touchAction = "none" // touch drags turn the view, not scroll or zoom the page
     canvas.className = "absolute inset-0 block h-full w-full outline-none"
     canvas.setAttribute("aria-label", "Fly-through 3D view. Hold the right mouse button and move to look around, W A S D to fly; press ? for all controls.")
     host.prepend(canvas)
@@ -591,21 +626,76 @@ function FlyInner({ seriesUid, init, resume, recovered, budget, lowRes, volKeep,
     if (!c.parts.has(key)) c.parts.set(key, find(l))
     return c.parts.get(key) ?? null
   }, [])
+  /**
+   * How far a grown volume is moved while spread: with the structure it sits in, plus pulled out
+   * of it (away from that structure's centre, by half its size at full Spread), so a tumour
+   * inside a lobe comes out where it can be seen. Zero when together.
+   */
+  const grownShift = React.useCallback((m: Measurement): THREE.Vector3 => {
+    const e = engineRef.current, l = e?.meshes
+    const out = new THREE.Vector3()
+    if (!e || !l || !spread) return out
+    const key = growKey(m)
+    const pts = probePoints(m)
+    if (!pts[0]) return out
+    const host = partOf(key, (x) => x.containingPart(pts[0]) ?? x.nearestPart(pts))
+    out.copy(l.offset(host))
+    const gm = grown.get(key)
+    const c = gm ? new THREE.Box3().setFromArray(gm.pos).getCenter(new THREE.Vector3()) : pts[0].clone()
+    const hb = host != null ? l.meshes.get(host)?.geometry.boundingBox ?? null : null
+    const box = hb ?? e.bounds()
+    const dir = c.clone().sub(box.getCenter(new THREE.Vector3()))
+    if (dir.lengthSq() < 1) dir.copy(c).sub(e.bounds().getCenter(new THREE.Vector3()))
+    if (dir.lengthSq() < 1) dir.set(0, 0, 1)
+    return out.addScaledVector(dir.normalize(), (box.getSize(new THREE.Vector3()).length() / 2) * spread)
+  }, [spread, partOf, grown])
+  /** the grown volume whose surface true point `p` lies on (within ON_GROWN_MM), or null */
+  const grownCache = React.useRef<{ grown: Map<string, GrowMesh> | null; at: Map<string, Measurement | null> }>({ grown: null, at: new Map() })
+  const onGrown = React.useCallback((key: string, p: THREE.Vector3): Measurement | null => {
+    const c = grownCache.current
+    if (c.grown !== grown) { c.grown = grown; c.at = new Map() }
+    if (!c.at.has(key)) {
+      let best: { m: Measurement; d: number } | null = null
+      for (const m of measures) {
+        const g = m.kind === "volume_grow" ? grown.get(growKey(m)) : undefined
+        if (!g) continue
+        let d2 = Infinity
+        for (let k = 0; k < g.pos.length; k += 3) {
+          const dx = g.pos[k] - p.x, dy = g.pos[k + 1] - p.y, dz = g.pos[k + 2] - p.z
+          d2 = Math.min(d2, dx * dx + dy * dy + dz * dz)
+        }
+        if (d2 <= ON_GROWN_MM * ON_GROWN_MM && (!best || d2 < best.d)) best = { m, d: d2 }
+      }
+      c.at.set(key, best?.m ?? null)
+    }
+    return c.at.get(key) ?? null
+  }, [grown, measures])
+  /** where a true point is drawn now: on the grown volume or structure it was picked on */
+  const shownOf = React.useCallback((p: THREE.Vector3, on: { part?: number; grown?: number }) => {
+    const l = engineRef.current?.meshes
+    if (on.grown != null) { const m = measures.find((x) => x.id === on.grown); return m ? p.clone().add(grownShift(m)) : p.clone() }
+    return l ? l.toShown(p, on.part) : p.clone()
+  }, [measures, grownShift])
   /** where measurement `m`'s points are drawn while spread (undefined = together: where saved) */
   const placeFor = React.useCallback((m: Measurement): PlacePoint | undefined => {
     const l = engineRef.current?.meshes
     if (!l || !spread) return undefined
     const key = growKey(m)
+    if (m.kind === "volume_grow") { const d = grownShift(m); return (p) => p.clone().add(d) }
+    const at = (p: THREE.Vector3, k: string, find: () => number | null) => {
+      const g = onGrown(k, p) // measured on a grown volume's surface: drawn on it, wherever it went
+      return g ? p.clone().add(grownShift(g)) : l.toShown(p, partOf(k, find))
+    }
     if (m.kind === "ruler" || m.kind === "diameters" || m.kind === "angle") {
       // each end on its own structure (a ruler between two structures spans the gap)
-      return (p, k) => l.toShown(p, partOf(`${key}#${k}`, (x) => x.nearestPart([p])))
+      return (p, k) => at(p, `${key}#${k}`, () => l.nearestPart([p]))
     }
-    // the whole drawing moves with one structure: the one it lies on (a grown volume: the one
-    // its seed is inside)
+    // the whole drawing moves with one structure: the one it lies on
     const pts = probePoints(m)
-    const id = partOf(key, (x) => (m.kind === "volume_grow" && pts[0] ? x.containingPart(pts[0]) ?? x.nearestPart(pts) : x.nearestPart(pts)))
-    return (p) => l.toShown(p, id)
-  }, [spread, partOf])
+    if (!pts[0]) return undefined
+    const d = at(pts[0], key, () => l.nearestPart(pts)).sub(pts[0])
+    return (p) => p.clone().add(d)
+  }, [spread, partOf, grownShift, onGrown])
   /** a measurement's frame box where it is drawn now */
   const measureBoxShown = React.useCallback((m: Measurement) => {
     const b = measureBox(m, grown.get(growKey(m)))
@@ -638,14 +728,13 @@ function FlyInner({ seriesUid, init, resume, recovered, budget, lowRes, volKeep,
     if (phase !== "ready" || !engine || !tool || !draft.length) return
     const s = engine.bounds().getSize(new THREE.Vector3())
     const pts = draft.map((d) => d.point_ras)
-    const l = engine.meshes
     // (measured in true positions; each point drawn on its structure, wherever Spread put it)
-    const shown = (tool === "diameters" ? squareDiameters(pts, planeOf(draft)).pts : pts).map((p, k) => (l ? l.toShown(p, draft[k]?.part) : p))
+    const shown = (tool === "diameters" ? squareDiameters(pts, planeOf(draft)).pts : pts).map((p, k) => shownOf(p, draft[k] ?? {}))
     const g = draftObject(tool, shown, Math.max(s.x, s.y, s.z))
     engine.measures.add(g)
     engine.render()
     return () => { disposeMeasureGroup(g); engine.render() }
-  }, [phase, tool, draft, partsTick])
+  }, [phase, tool, draft, partsTick, shownOf])
 
   // ---- shared state → engine --------------------------------------------------------------------
   const clip = React.useMemo<ClipPlane[]>(() => customClip ?? (cutSide ? [cutAt(cutDirection(cutSide, flip), fly.crosshair_lps)] : []),
@@ -868,6 +957,8 @@ function FlyInner({ seriesUid, init, resume, recovered, budget, lowRes, volKeep,
   // ---- measuring: clicks, the hover marker, keys -----------------------------------------------------
   const chooseTool = (t: Tool3D | null) => { setTool(t); setDraft([]); setHover(null); if (t !== "volume_grow") setGrow(null) }
   const draftRef = React.useRef<DraftPoint[]>([])
+  const shownOfRef = React.useRef(shownOf)
+  React.useEffect(() => { shownOfRef.current = shownOf })
   React.useEffect(() => { draftRef.current = draft })
   const growRef = React.useRef(grow)
   React.useEffect(() => { growRef.current = grow })
@@ -932,15 +1023,11 @@ function FlyInner({ seriesUid, init, resume, recovered, budget, lowRes, volKeep,
     if (phase !== "ready" || !engine || !tool) return
     const canvas = engine.canvas
     const local = (e: { clientX: number; clientY: number }) => { const b = canvas.getBoundingClientRect(); return { x: e.clientX - b.left, y: e.clientY - b.top } }
-    // a left click places a point (not Alt: that orbits); runs before the camera controls
-    const onDown = (e: PointerEvent) => {
-      if (e.button !== 0 || e.altKey) return
-      const { x, y } = local(e)
+    // a left click places a point (not Alt: that orbits); runs before the camera controls. A
+    // touch goes on to the controls (a drag turns the view) and places its point on a tap
+    const place = (x: number, y: number) => {
       const vp = engine.viewportAt(x, y)
       if (!vp) return
-      e.stopImmediatePropagation()
-      e.preventDefault()
-      canvas.focus({ preventScroll: true })
       const hit = pick(vp, x, y)
       if (!hit) { toast.message("Nothing there to measure on — point at a structure, a slice or the scan"); return }
       setHover(null)
@@ -962,6 +1049,19 @@ function FlyInner({ seriesUid, init, resume, recovered, budget, lowRes, volKeep,
       if (next.length >= TOOL3D_POINTS[tool]) finish(tool, next)
       else setDraft(next)
     }
+    const taps = tapTracker(local, place)
+    const onDown = (e: PointerEvent) => {
+      if (e.pointerType === "touch") { taps.down(e); return }
+      if (e.button !== 0 || e.altKey) return
+      const { x, y } = local(e)
+      if (!engine.viewportAt(x, y)) return
+      e.stopImmediatePropagation()
+      e.preventDefault()
+      canvas.focus({ preventScroll: true })
+      place(x, y)
+    }
+    const onUp = (e: PointerEvent) => { if (e.pointerType === "touch") taps.up(e) }
+    const onCancel = (e: PointerEvent) => taps.cancel(e)
     // the hover marker: at most ~10 picks a second, only after the pointer moved, GPU picking
     let last = 0, lx = -99, ly = -99, timer = 0
     const run = (x: number, y: number) => {
@@ -974,11 +1074,11 @@ function FlyInner({ seriesUid, init, resume, recovered, budget, lowRes, volKeep,
       const lastPt = d[d.length - 1]
       // the line the next click draws: from the last point (not across the diameters' two axes)
       const from = lastPt && tool !== "volume_grow" && !(tool === "diameters" && d.length === 2)
-        ? project(vp, engine.meshes ? engine.meshes.toShown(lastPt.point_ras, lastPt.part) : lastPt.point_ras) : null
+        ? project(vp, shownOfRef.current(lastPt.point_ras, lastPt)) : null
       setHover({ x: at.x, y: at.y, source: hit.source, fx: from?.x, fy: from?.y })
     }
     const onMove = (e: PointerEvent) => {
-      if (e.buttons) { setHover(null); return }
+      if (e.buttons || e.pointerType === "touch") { setHover(null); return }
       const { x, y } = local(e)
       if (Math.abs(x - lx) < 2 && Math.abs(y - ly) < 2) return
       lx = x; ly = y
@@ -990,12 +1090,16 @@ function FlyInner({ seriesUid, init, resume, recovered, budget, lowRes, volKeep,
     const onLeave = () => { clearTimeout(timer); setHover(null) }
     const onWheel = () => setHover(null)
     canvas.addEventListener("pointerdown", onDown, true)
+    canvas.addEventListener("pointerup", onUp)
+    canvas.addEventListener("pointercancel", onCancel)
     canvas.addEventListener("pointermove", onMove)
     canvas.addEventListener("pointerleave", onLeave)
     canvas.addEventListener("wheel", onWheel, { passive: true })
     return () => {
       clearTimeout(timer)
       canvas.removeEventListener("pointerdown", onDown, true)
+      canvas.removeEventListener("pointerup", onUp)
+      canvas.removeEventListener("pointercancel", onCancel)
       canvas.removeEventListener("pointermove", onMove)
       canvas.removeEventListener("pointerleave", onLeave)
       canvas.removeEventListener("wheel", onWheel)
@@ -1009,19 +1113,23 @@ function FlyInner({ seriesUid, init, resume, recovered, budget, lowRes, volKeep,
     if (phase !== "ready" || !engine || tool) return
     const canvas = engine.canvas
     const local = (e: { clientX: number; clientY: number }) => { const b = canvas.getBoundingClientRect(); return { x: e.clientX - b.left, y: e.clientY - b.top } }
-    const at = (x: number, y: number) => {
+    const at = (x: number, y: number): PartRef | null => {
       const vp = engine.viewportAt(x, y)
-      return vp && vp.mode === "free" ? engine.meshPickAt(vp, x, y) : null
+      if (!vp || vp.mode !== "free") return null
+      const g = engine.raycastGrown(vp, x, y) // (drawn over everything: seen first)
+      if (g) return { kind: "grown", id: g.id }
+      const h = engine.meshPickAt(vp, x, y)
+      return h ? { kind: "structure", id: h.id } : null
     }
     let last = 0, lx = -99, ly = -99, timer = 0
     let press: { x: number; y: number } | null = null
     const run = (x: number, y: number) => {
       last = performance.now()
       const h = at(x, y)
-      setPartHover(h ? { x, y, id: h.id } : null)
+      setPartHover(h ? { x, y, ...h } : null)
     }
     const onMove = (e: PointerEvent) => {
-      if (e.buttons) { setPartHover(null); return }
+      if (e.buttons || e.pointerType === "touch") { setPartHover(null); return }
       const { x, y } = local(e)
       if (Math.abs(x - lx) < 2 && Math.abs(y - ly) < 2) return
       lx = x; ly = y
@@ -1030,8 +1138,14 @@ function FlyInner({ seriesUid, init, resume, recovered, budget, lowRes, volKeep,
       if (wait <= 0) run(x, y)
       else timer = window.setTimeout(() => run(lx, ly), wait)
     }
-    const onDown = (e: PointerEvent) => { press = e.button === 0 && !e.altKey ? local(e) : null }
+    const taps = tapTracker(local, (x, y) => { setPartHover(null); setPart(at(x, y)) })
+    const onDown = (e: PointerEvent) => {
+      if (e.pointerType === "touch") { press = null; taps.down(e); return }
+      press = e.button === 0 && !e.altKey ? local(e) : null
+    }
+    const onCancel = (e: PointerEvent) => taps.cancel(e)
     const onUp = (e: PointerEvent) => {
+      if (e.pointerType === "touch") { taps.up(e); return }
       const p = press
       press = null
       if (!p || e.button !== 0) return
@@ -1039,17 +1153,19 @@ function FlyInner({ seriesUid, init, resume, recovered, budget, lowRes, volKeep,
       if (Math.hypot(x - p.x, y - p.y) > 5) return
       const h = at(x, y)
       setPartHover(null)
-      setPart(h ? h.id : null)
+      setPart(h)
     }
     const onLeave = () => { clearTimeout(timer); setPartHover(null) }
     canvas.addEventListener("pointermove", onMove)
     canvas.addEventListener("pointerdown", onDown)
     canvas.addEventListener("pointerup", onUp)
+    canvas.addEventListener("pointercancel", onCancel)
     canvas.addEventListener("pointerleave", onLeave)
     canvas.addEventListener("wheel", onLeave, { passive: true })
     return () => {
       clearTimeout(timer)
       setPartHover(null)
+      canvas.removeEventListener("pointercancel", onCancel)
       canvas.removeEventListener("pointermove", onMove)
       canvas.removeEventListener("pointerdown", onDown)
       canvas.removeEventListener("pointerup", onUp)
@@ -1160,6 +1276,7 @@ function FlyInner({ seriesUid, init, resume, recovered, budget, lowRes, volKeep,
   /** frame one structure where it is drawn: in a second 3D viewport when one is open (the
    * overview stays), else the main one */
   const closeUp = (id: number) => {
+    setPartHover(null)
     const e = engineRef.current
     const l = e?.meshes
     if (!e || !l) return
@@ -1202,8 +1319,14 @@ function FlyInner({ seriesUid, init, resume, recovered, budget, lowRes, volKeep,
   const tolMax = Math.max(tolDefault * 4, 1)
   const tolStep = tolMax > 50 ? 1 : tolMax > 5 ? 0.1 : 0.01
   const growMeasure = grow?.m ? measures.find((m) => m.id === grow.m!.id) ?? grow.m : null
-  const partInfo = part != null ? list.find((x) => x.id === part) : undefined
-  const hoverInfo = partHover ? list.find((x) => x.id === partHover.id) : undefined
+  const partInfo = part?.kind === "structure" ? list.find((x) => x.id === part.id) : undefined
+  const partGrown = part?.kind === "grown" ? measures.find((m) => m.id === part.id) : undefined
+  const hoverText = (() => {
+    if (!partHover) return null
+    if (partHover.kind === "grown") { const m = measures.find((x) => x.id === partHover.id); return m ? { name: measureName(m), extra: m.text } : null }
+    const st = list.find((x) => x.id === partHover.id)
+    return st ? { name: st.name, extra: st.ml != null ? mlText(st.ml) : "" } : null
+  })()
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -1351,10 +1474,20 @@ function FlyInner({ seriesUid, init, resume, recovered, budget, lowRes, volKeep,
           </div>
         ))}
         {/* no tool: the structure under the pointer */}
-        {!tool && ready && partHover && hoverInfo && (
+        {!tool && ready && partHover && hoverText && (
           <div className="pointer-events-none absolute z-10 rounded bg-black/75 px-2 py-0.5 text-[12px] whitespace-nowrap text-white ring-1 ring-white/10"
             style={{ left: partHover.x + 14, top: partHover.y + 12 }}>
-            {hoverInfo.name}{hoverInfo.ml != null ? <span className="text-white/70"> · {mlText(hoverInfo.ml)}</span> : null}
+            {hoverText.name}{hoverText.extra ? <span className="text-white/70"> · {hoverText.extra}</span> : null}
+          </div>
+        )}
+        {/* a clicked grown volume: its measurement card (name, size, over time, other dates) */}
+        {ready && partGrown && (
+          <div className="pointer-events-auto absolute top-12 left-2 z-10 flex max-h-[calc(100%-4rem)] w-80 flex-col gap-1.5 overflow-y-auto">
+            <div className="flex flex-wrap gap-1.5">
+              <Button size="xs" variant="secondary" onClick={() => { setPartHover(null); const e = engineRef.current; const vp = e?.viewports[mainViewport()]; vp?.frame(measureBoxShown(partGrown), true) }}><ZoomInIcon /> Close up</Button>
+              <Button size="xs" variant="secondary" onClick={() => chooseTool("diameters")}><RulerIcon /> Measure on it</Button>
+            </div>
+            <MeasureCard id={partGrown.id} inFly onClose={() => setPart(null)} />
           </div>
         )}
         {/* the clicked structure's card */}

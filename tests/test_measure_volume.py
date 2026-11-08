@@ -66,7 +66,7 @@ def test_grow_api_and_mask(mv):
     assert r.status_code == 200, r.text
     m = r.json()
     assert m["values"]["volume_ml"] == pytest.approx(2.14, rel=0.1)
-    assert m["text"].endswith(" mL") and m["precision_text"].startswith("± ")
+    assert " mL · " in m["text"] and m["text"].endswith(" mm") and m["precision_text"].startswith("± ")
     assert m["points_lps"] == [[0.0, 0.0, 0.0]] or np.allclose(m["points_lps"], [[0, 0, 0]])
     b = c.get(f"/api/measurements/{m['id']}/mask.bin")
     assert b.status_code == 200 and b.headers["content-type"] == "application/octet-stream"
@@ -284,3 +284,41 @@ def test_surface_pick_note(mv):
                      surface_pick=bad).status_code == 400
     assert _post(c, series_uid=uid, kind="ruler", image_index=32,
                  pixel_points=[[30, 32], [34, 32]], surface_pick=True).status_code == 400
+
+
+# ---- a grown shape's widths (its size, tracked with its volume) --------------------------------
+
+def _box_series(mv, uid="UB", n=64, size=(20, 10, 6)):
+    """a bright box (x, y, z mm on a 1 mm grid) centred in a dark volume"""
+    vol = np.zeros((n, n, n), np.float32)
+    c = n // 2
+    sx, sy, sz = size
+    vol[c - sz // 2:c + sz // 2, c - sy // 2:c + sy // 2, c - sx // 2:c + sx // 2] = 1000.0
+    o = -(n - 1) / 2
+    write_series(mv, study_uid="SB", series_uid=uid, study_date="20250101", study_desc="CT",
+                 series_desc="box", volume=vol, spacing=(1.0, 1.0, 1.0), origin=(o, o, o),
+                 modality="CT")
+    return uid
+
+
+def test_grow_widths_box(mv):
+    uid = _box_series(mv)
+    g = volume.grow(uid, [-0.5, -0.5, -0.5], 300)
+    a = g["axes_mm"]
+    assert len(a) == 3 and a == sorted(a, reverse=True)
+    assert a[0] == pytest.approx(20, abs=1.5)
+    assert a[1] == pytest.approx(10, abs=1.5)
+    assert a[2] == pytest.approx(6, abs=1.5)
+
+
+def test_grow_widths_sphere_and_text(mv):
+    c = TestClient(medapp.app)
+    uid = _sphere_series(mv)
+    m = _post(c, series_uid=uid, kind="volume_grow", points_ras=[[0, 0, 0]], tolerance=300).json()
+    a = m["values"]["axes_mm"]
+    assert all(a_ == pytest.approx(16, abs=2) for a_ in a)
+    # the label says the size too: "2.1 mL · 16 × 16 × 16 mm"
+    assert m["text"].startswith(compute.format_values("volume_grow", {"volume_ml": m["values"]["volume_ml"]}))
+    assert " · " in m["text"] and m["text"].endswith(" mm") and m["text"].count("×") == 2
+    # an older row without widths keeps the plain volume text
+    assert compute.format_values("volume_grow", {"volume_ml": 2.0}) == "2 mL"

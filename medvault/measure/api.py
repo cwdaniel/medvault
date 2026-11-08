@@ -317,7 +317,7 @@ def _grow_fields(uid, seed, tol):
     except volume.GrowTooBig as e:
         raise _Bad(str(e))
     values = {"volume_ml": round(g["volume_ml"], 4), "voxels": g["voxels"], "tolerance": tol,
-              "mask_bbox": g["mask_bbox"]}
+              "mask_bbox": g["mask_bbox"], "axes_mm": g["axes_mm"]}
     note = volume.REACHED_LIMIT if g.get("limited") else None
     return values, {"ml": round(g["precision_ml"], 4)}, note, g["mask"]
 

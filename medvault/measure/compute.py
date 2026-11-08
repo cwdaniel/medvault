@@ -164,7 +164,11 @@ def format_values(kind, values) -> str:
         ml = v.get("volume_ml")
         if ml is None:
             return ""
-        return f"{ml:.2f} mL" if ml < 1 else f"{_num(ml)} mL"
+        t = f"{ml:.2f} mL" if ml < 1 else f"{_num(ml)} mL"
+        ax = v.get("axes_mm")  # a grown shape's size: its three widths, longest first
+        if kind == "volume_grow" and isinstance(ax, list) and len(ax) == 3:
+            t += " · " + " × ".join(_num(a) for a in ax) + " mm"
+        return t
     if kind == "angle":
         return f"{_num(v['angle_deg'])}°"
     for u in ("mm", "px"):

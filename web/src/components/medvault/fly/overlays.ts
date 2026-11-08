@@ -156,5 +156,6 @@ export const CONTROLS_HINT: { keys: string; what: string }[] = [
   { keys: "Click a structure", what: "its name, volume and Close up (point at one to name it)" },
   { keys: "Spread", what: "slide the structures apart; measurements stay true size (toolbar slider)" },
   { keys: "Slice views", what: "click: crosshair · scroll: slice · Ctrl+scroll: zoom" },
+  { keys: "Touch", what: "drag: orbit · pinch: closer / further · two fingers: pan · tap: pick / place a point" },
   { keys: "?", what: "hide / show this help" },
 ]

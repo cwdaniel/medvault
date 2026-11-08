@@ -10,6 +10,10 @@
 // Slice (front / top / side) viewports: left click / drag moves the crosshair, wheel = next /
 // previous slice, Ctrl + wheel = zoom, middle or right drag = pan, F = fit.
 //
+// Touch (phones, tablets): one finger drag orbits about the point under it (slice views: moves
+// the crosshair); two fingers pinch to move closer / further (slice views: zoom) and drag to pan.
+// A tap (a touch that didn't move) is left to the view: it picks a structure or places a point.
+//
 // Safety (Review Focus #1): key events whose target is an input, textarea, select or
 // contenteditable are ignored; resetInput() — all keys up, motion stopped at once, no drift —
 // runs on window blur, the tab going hidden, pointercancel and lostpointercapture (e.g. the
@@ -45,6 +49,9 @@ export type FlyControlsOptions = {
 
 export type FlyControls = { resetInput: () => void; dispose: () => void }
 
+/** a touch moves this far (CSS px) before it is a drag, not a tap */
+export const TAP_SLOP_PX = 8
+
 const MOVE_KEYS: Record<string, [number, number, number]> = {
   // [forward, right, up]
   KeyW: [1, 0, 0], KeyS: [-1, 0, 0], KeyA: [0, -1, 0], KeyD: [0, 1, 0], KeyQ: [0, 0, -1], KeyE: [0, 0, 1],
@@ -58,6 +65,9 @@ export function attachFlyControls(viewport: Viewport, dom: HTMLElement, opts: Fl
   const velocity = new THREE.Vector3() // world mm/s
   let drag: null | { kind: "look" | "orbit" | "pan" | "cross"; id: number; x: number; y: number; pivot?: THREE.Vector3 } = null
   let ticking = false
+  // touch: the fingers down on this viewport, and the gesture they make
+  const touches = new Map<number, { x: number; y: number }>()
+  let touch: null | { kind: "one" | "two"; moved: boolean; pivot?: THREE.Vector3; dist: number; mid: { x: number; y: number } } = null
 
   const local = (e: { clientX: number; clientY: number }) => {
     const b = dom.getBoundingClientRect()
@@ -108,6 +118,9 @@ export function attachFlyControls(viewport: Viewport, dom: HTMLElement, opts: Fl
       try { dom.releasePointerCapture(drag.id) } catch { /* not captured */ }
       drag = null
     }
+    for (const id of touches.keys()) { try { dom.releasePointerCapture(id) } catch { /* not captured */ } }
+    touches.clear()
+    touch = null
     if (ticking) { engine.removeTicker(tick); ticking = false }
     dom.style.cursor = ""
     engine.render()
@@ -179,9 +192,75 @@ export function attachFlyControls(viewport: Viewport, dom: HTMLElement, opts: Fl
     engine.changeState({ crosshair_lps: rasToLps(p) })
   }
 
+  // ---- touch ------------------------------------------------------------------------------------
+  const pair = () => {
+    const [a, b] = [...touches.values()]
+    return { dist: Math.hypot(a.x - b.x, a.y - b.y), mid: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 } }
+  }
+  const touchDown = (e: PointerEvent, x: number, y: number) => {
+    if (touches.size >= 2 || (!touches.size && !inside(x, y))) return
+    touches.set(e.pointerId, { x, y })
+    try { dom.setPointerCapture(e.pointerId) } catch { /* synthetic */ }
+    engine.stopAnimation(vp)
+    if (touches.size === 1) {
+      const pivot = vp.mode === "free" ? (opts.pick?.(x, y) ?? vp.target.clone()) : undefined
+      touch = { kind: "one", moved: false, pivot, dist: 0, mid: { x, y } }
+    } else {
+      const p = pair()
+      touch = { kind: "two", moved: true, dist: p.dist, mid: p.mid }
+    }
+  }
+  const touchMove = (e: PointerEvent) => {
+    const t = touches.get(e.pointerId)
+    if (!t || !touch) return
+    const { x, y } = local(e)
+    const dx = x - t.x, dy = y - t.y
+    t.x = x; t.y = y
+    if (touch.kind === "one") {
+      if (!touch.moved && Math.hypot(x - touch.mid.x, y - touch.mid.y) < TAP_SLOP_PX) return
+      if (!touch.moved) { touch.moved = true; if (vp.mode !== "free") crossAt(touch.mid.x, touch.mid.y) }
+      if (vp.mode === "free") orbit(touch.pivot ?? vp.target.clone(), dx, dy)
+      else crossAt(x, y)
+    } else if (touches.size === 2) {
+      const p = pair()
+      const ratio = p.dist / Math.max(1, touch.dist)
+      pan(p.mid.x - touch.mid.x, p.mid.y - touch.mid.y)
+      if (vp.mode === "free") {
+        // fingers apart = closer: move by the share of the distance the pinch changed
+        const d = targetDist()
+        const step = THREE.MathUtils.clamp(d * (1 - 1 / ratio), -d * 0.5, d * 0.5)
+        const f = forward()
+        vp.persp.position.addScaledVector(f, step)
+        if (vp.persp.position.distanceTo(vp.target) < 2 || forward().dot(f) < 0) vp.target.copy(vp.persp.position).addScaledVector(f, Math.max(2, d - step))
+        vp.persp.lookAt(vp.target)
+        vp.persp.updateMatrixWorld()
+      } else {
+        vp.sliceHeight = THREE.MathUtils.clamp(vp.sliceHeight / ratio, 5, 3000)
+        vp.updateCamera()
+      }
+      touch.dist = p.dist; touch.mid = p.mid
+    }
+    engine.render()
+  }
+  const touchUp = (e: PointerEvent) => {
+    if (!touches.delete(e.pointerId)) return
+    try { dom.releasePointerCapture(e.pointerId) } catch { /* not captured */ }
+    // lifting one of two fingers: the other carries on as a one-finger drag (no tap)
+    if (touches.size === 1) {
+      const [rest] = [...touches.values()]
+      touch = { kind: "one", moved: true, pivot: vp.target.clone(), dist: 0, mid: { ...rest } }
+    } else if (!touches.size) {
+      // a slice view tap moves the crosshair (a 3D tap is the view's: pick / place a point)
+      if (touch?.kind === "one" && !touch.moved && vp.mode !== "free") crossAt(touch.mid.x, touch.mid.y)
+      touch = null
+    }
+    engine.render()
+  }
+
   // ---- DOM events -------------------------------------------------------------------------------
   const onDown = (e: PointerEvent) => {
     const { x, y } = local(e)
+    if (e.pointerType === "touch") { if (!drag) touchDown(e, x, y); return }
     if (!inside(x, y) || drag) return
     let kind: "look" | "orbit" | "pan" | "cross" | null = null
     let pivot: THREE.Vector3 | undefined
@@ -207,6 +286,7 @@ export function attachFlyControls(viewport: Viewport, dom: HTMLElement, opts: Fl
     engine.render()
   }
   const onMove = (e: PointerEvent) => {
+    if (e.pointerType === "touch") { touchMove(e); return }
     if (!drag || e.pointerId !== drag.id) return
     const dx = e.movementX || e.clientX - drag.x, dy = e.movementY || e.clientY - drag.y
     drag.x = e.clientX; drag.y = e.clientY
@@ -218,6 +298,7 @@ export function attachFlyControls(viewport: Viewport, dom: HTMLElement, opts: Fl
     engine.render()
   }
   const onUp = (e: PointerEvent) => {
+    if (e.pointerType === "touch") { touchUp(e); return }
     if (!drag || e.pointerId !== drag.id) return
     try { dom.releasePointerCapture(e.pointerId) } catch { /* not captured */ }
     const wasLook = drag.kind === "look"
@@ -228,7 +309,7 @@ export function attachFlyControls(viewport: Viewport, dom: HTMLElement, opts: Fl
     if (wasLook) engine.render()
   }
   const onCancel = () => resetInput()
-  const onLost = (e: PointerEvent) => { if (drag && e.pointerId === drag.id) resetInput() }
+  const onLost = (e: PointerEvent) => { if ((drag && e.pointerId === drag.id) || touches.has(e.pointerId)) resetInput() }
   const onWheel = (e: WheelEvent) => {
     const { x, y } = local(e)
     if (!(looking() || inside(x, y))) return

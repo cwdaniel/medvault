@@ -193,7 +193,7 @@ export function measureObject(m: Measurement, scale: number, text: string, selec
     const seed = at((pts3 as number[][])[0])
     g.add(dot(seed, col, r))
     anchor = seed
-    if (grow) { const gm = growObject(grow, css, selected); gm.position.copy(seed).sub(raw); g.add(gm) }
+    if (grow) { const gm = growObject(grow, css, selected); gm.position.copy(seed).sub(raw); gm.userData.growOf = m.id; g.add(gm) }
   } else {
     const p = (pts3 as number[][]).map(at)
     if (m.kind === "ruler" && p.length >= 2) { g.add(polyline([p[0], p[1]], col, { dashed })); anchor = mid(p[0], p[1]) }

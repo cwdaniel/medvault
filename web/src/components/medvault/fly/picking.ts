@@ -31,6 +31,8 @@ export type PickHit = {
   shown_ras: THREE.Vector3
   /** the structure it is on (label id), when on one */
   part?: number
+  /** the grown volume it is on (its measurement id), when on one */
+  grown?: number
   source: PickSource
   /** the surface normal there (RAS, unit) when known: meshes and slice planes */
   normal_ras?: THREE.Vector3
@@ -53,6 +55,10 @@ export function pick(vp: Viewport, x: number, y: number, opts: { fast?: boolean 
     if (!box.expandByScalar(1).containsPoint(p)) return null
     return { point_ras: p, shown_ras: p.clone(), source: "plane", normal_ras: new THREE.Vector3().setComponent(a, 1) }
   }
+
+  // 0. a grown volume: drawn over everything, so when it is under the cursor it is what is seen
+  const g = e.raycastGrown(vp, x, y)
+  if (g) return { point_ras: g.point.clone().sub(g.object.position), shown_ras: g.point, grown: g.id, source: "mesh" }
 
   let best: PickHit | null = null
   let bestT = Infinity

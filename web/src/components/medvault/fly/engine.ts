@@ -603,6 +603,18 @@ export class Engine {
     return null
   }
 
+  /** the nearest grown volume (a measurement's surface, drawn over everything) under CSS px
+   * (x, y): where it is drawn, and its measurement id; null = none */
+  raycastGrown(vp: Viewport, xCss: number, yCss: number): { point: THREE.Vector3; id: number; object: THREE.Object3D; distance: number } | null {
+    if (!this.measures.visible || vp.mode !== "free") return null
+    const list: THREE.Object3D[] = []
+    this.measures.traverseVisible((o) => { if (o.userData.growOf != null) list.push(o) })
+    if (!list.length) return null
+    this.measures.updateMatrixWorld()
+    const h = vp.ray(xCss, yCss).intersectObjects(list, false)[0]
+    return h ? { point: h.point.clone(), id: h.object.userData.growOf as number, object: h.object, distance: h.distance } : null
+  }
+
   /**
    * The first point along the ray through CSS px (x, y) where the scan render becomes visible
    * (accumulated opacity > 0.3 at the current window, opacity and cut), RAS; null = nothing.
