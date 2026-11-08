@@ -208,17 +208,23 @@ def _organ_at(uid, lps):
         return None
 
 
-def _default_tolerance(uid):
+def _default_tolerance(uid, image_index=None):
     """The viewer's default: 12 % of the display window (CT: the 400 HU soft-tissue window;
-    MR: the scan's 1st-99th percentile range)."""
+    MR: the scan's own window from its DICOM header, as the viewer's "auto" shows it, else the
+    middle image's 0.5-99.5 percentile range, as imaging._window falls back to)."""
+    from .. import imaging
     row = _row(uid)
     if (row.get("modality") or "").upper() == "CT":
         return 48.0
     try:
-        img = nib.load(str(volume3d.ensure_volume(uid)))
-        a = np.asarray(img.dataobj, dtype=np.float32)
-        lo, hi = np.percentile(a[::4, ::4, ::4], [1, 99])
-        return max(round(float(hi - lo) * 0.12, 2), 0.01)
+        n = len(imaging.get_index(uid).entries)
+        i = int(image_index) if isinstance(image_index, (int, float)) and 0 <= int(image_index) < n else n // 2
+        arr, meta = imaging.get_image(uid, i)
+        ww = meta.get("ww") if isinstance(meta, dict) else None
+        if not ww:
+            lo, hi = np.percentile(np.asarray(arr, np.float32), (0.5, 99.5))
+            ww = float(hi - lo)
+        return max(round(float(ww) * 0.12, 2), 0.01)
     except Exception:
         return 60.0
 
@@ -436,7 +442,7 @@ def t_grow_at(args, ctx):
     else:
         return err("No point to grow from: click the spot on the scan first (in 2D or 3D), then ask again.")
     tol = args.get("tolerance")
-    body["tolerance"] = float(tol) if isinstance(tol, (int, float)) and tol > 0 else _default_tolerance(uid)
+    body["tolerance"] = float(tol) if isinstance(tol, (int, float)) and tol > 0 else _default_tolerance(uid, ctx.get("image_index"))
     fields = {"study_uid": _row(uid)["study_uid"], "series_uid": uid, "kind": "volume_grow", "label": None,
               "color": measure_api.PALETTE[store.count() % len(measure_api.PALETTE)]}
     try:
