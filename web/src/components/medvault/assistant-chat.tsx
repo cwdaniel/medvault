@@ -6,12 +6,12 @@
 // conversation itself lives in the store (it follows the user from the page into the viewer).
 
 import * as React from "react"
-import { CheckIcon, ChevronRightIcon, Loader2Icon, PlusIcon, SendIcon, XIcon } from "lucide-react"
+import { CheckIcon, ChevronRightIcon, Loader2Icon, PlusIcon, ScanLineIcon, SendIcon, XIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Textarea } from "@/components/ui/textarea"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { api, type ChatMessage, type Conversation } from "@/lib/api"
-import type { AssistantStep, FindingCard } from "@/lib/assistant-api"
+import type { AssistantStep, FindingCard, ViewerOp } from "@/lib/assistant-api"
 import { cn } from "@/lib/utils"
 import { useMV } from "./store"
 import { RichText } from "./rich-text"
@@ -42,20 +42,40 @@ function Steps({ steps }: { steps: AssistantStep[] }) {
   )
 }
 
-/** the measurements a reply found or measured: a picture each (the measurement drawn on its
- * image), the label and the value; a click opens the scan on it with its card */
-function Cards({ cards, compact }: { cards: FindingCard[]; compact: boolean }) {
-  const { openMeasurement } = useMV()
+/** what a reply left behind, so its result can be reopened later: the scan it opened (a click
+ * replays the reply's view ops: open it there, focus the finding, 3D…) and the measurements it
+ * found or measured (a picture each, the measurement drawn on its image; a click opens it) */
+function Cards({ cards, ops, compact }: { cards: FindingCard[]; ops?: ViewerOp[]; compact: boolean }) {
+  const { openMeasurement, openStudy, runOps } = useMV()
+  const [gone, setGone] = React.useState<number[]>([])   // measurements deleted since (snapshot 404)
   if (!cards.length) return null
+  const size = compact ? 320 : 480
   return (
     <div className={cn("mt-2 grid gap-2", compact ? "grid-cols-2" : "grid-cols-[repeat(auto-fill,minmax(180px,1fr))]")}>
-      {cards.map((c) => (
-        <button key={`${c.kind}-${c.id}`} type="button" title={`Open ${c.label} in the viewer`}
-          onClick={() => openMeasurement({ id: c.id, study_uid: c.study_uid, series_uid: c.series_uid }).catch(() => {})}
-          className="flex flex-col overflow-hidden rounded-lg border bg-background text-left transition-colors hover:border-info/60">
+      {cards.map((c) => c.kind === "scan" ? (
+        <button key={`scan-${c.series_uid}`} type="button" title={`Open ${c.label} as it was shown here`}
+          onClick={() => (ops?.length ? runOps(ops) : openStudy(c.study_uid, false, c.series_uid)).catch(() => {})}
+          className="flex flex-col overflow-hidden rounded-lg border border-info/40 bg-background text-left transition-colors hover:border-info">
           {/* eslint-disable-next-line @next/next/no-img-element -- a dynamic same-origin PNG; next/image would add nothing */}
-          <img src={`/api/measurements/${c.id}/snapshot.png?size=${compact ? 320 : 480}`} alt={`${c.label} on its image`} loading="lazy"
-            className="aspect-square w-full bg-black object-contain" />
+          <img src={c.image_index != null ? `/api/series/${encodeURIComponent(c.series_uid)}/image/${c.image_index}?size=${size}` : `/api/series/${encodeURIComponent(c.series_uid)}/thumb`}
+            alt={`${c.label}, the image the assistant showed`} loading="lazy" className="aspect-square w-full bg-black object-contain" />
+          <div className="flex items-center gap-1.5 px-2 py-1.5 text-[12px]">
+            <ScanLineIcon className="size-3.5 shrink-0 text-info" />
+            <span className="min-w-0 flex-1 truncate font-medium">{c.label}</span>
+            <span className="shrink-0 text-muted-foreground">{c.text}</span>
+          </div>
+        </button>
+      ) : (
+        <button key={`m-${c.id}`} type="button" disabled={gone.includes(c.id)}
+          title={gone.includes(c.id) ? `${c.label} was deleted since` : `Open ${c.label} in the viewer`}
+          onClick={() => openMeasurement({ id: c.id, study_uid: c.study_uid, series_uid: c.series_uid }).catch(() => {})}
+          className="flex flex-col overflow-hidden rounded-lg border bg-background text-left transition-colors hover:border-info/60 disabled:opacity-60">
+          {gone.includes(c.id)
+            ? <div className="flex aspect-square w-full items-center justify-center bg-muted text-[12px] text-muted-foreground">deleted since</div>
+            // eslint-disable-next-line @next/next/no-img-element -- a dynamic same-origin PNG; next/image would add nothing
+            : <img src={`/api/measurements/${c.id}/snapshot.png?size=${size}`} alt={`${c.label} on its image`} loading="lazy"
+              onError={() => setGone((g) => g.includes(c.id) ? g : [...g, c.id])}
+              className="aspect-square w-full bg-black object-contain" />}
           <div className="flex items-center gap-1.5 px-2 py-1.5 text-[12px]">
             <span className="size-2.5 shrink-0 rounded-full" style={{ background: c.color || "#999" }} />
             <span className="min-w-0 flex-1 truncate font-medium">{c.label}</span>
@@ -105,7 +125,7 @@ export function AssistantChat({ compact = false }: { compact?: boolean }) {
           compact ? "max-w-full" : "max-w-[min(760px,85%)]",
           m.role === "user" ? "self-end border-info/30 bg-info/10" : "self-start bg-card")}>
           <RichText text={m.content} />
-          {m.role === "assistant" && m.meta?.cards && <Cards cards={m.meta.cards} compact={compact} />}
+          {m.role === "assistant" && m.meta?.cards && <Cards cards={m.meta.cards} ops={m.meta.ops} compact={compact} />}
           {m.role === "assistant" && m.meta?.steps && <Steps steps={m.meta.steps} />}
         </div>
       ))}

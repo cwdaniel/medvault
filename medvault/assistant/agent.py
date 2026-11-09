@@ -8,7 +8,8 @@ import re
 import time
 
 from .. import analysis, config, db, ollama_client
-from . import tools
+from ..measure import store as measure_store
+from . import catalog, tools
 
 log = logging.getLogger("medvault.assistant")
 
@@ -162,6 +163,7 @@ def run_turn(conv_id, message, ctx, on_step=None, model=None):
             reply = "I took as many steps as I'm allowed for one message. " + (steps[-1]["text"] if steps else "")
     if not reply:
         reply = steps[-1]["text"] if steps else "I have nothing to report."
+    cards = with_scan_card(ops, cards)
     meta = json.dumps({"steps": steps, "ops": ops, "cards": cards}, ensure_ascii=False)
     now = time.time()
     db.execute("INSERT INTO chat_messages(conv_id, role, content, created_at) VALUES (?,?,?,?)",
@@ -169,3 +171,54 @@ def run_turn(conv_id, message, ctx, on_step=None, model=None):
     db.execute("INSERT INTO chat_messages(conv_id, role, content, created_at, meta) VALUES (?,?,?,?,?)",
                (conv_id, "assistant", reply, now + 0.001, meta))
     return {"conv_id": conv_id, "reply": reply, "steps": steps, "ops": ops, "cards": cards, "model": model}
+
+
+# ---------------------------------------------------------------------------
+# cards: what a reply leaves behind in the conversation so the result can be reopened later
+
+def scan_card(ops):
+    """A card for the scan a reply opened (its first open_series op): the image it landed on,
+    the scan's name and date. A click replays the reply's ops. None if nothing was opened."""
+    for o in ops or []:
+        if o.get("op") == "open_series" and o.get("series_uid"):
+            s = catalog.scan_summary(o["series_uid"])
+            if not s:
+                return None
+            return {"kind": "scan", "series_uid": o["series_uid"], "study_uid": s["study_uid"],
+                    "image_index": o.get("image_index"), "label": s["description"], "text": s["date"]}
+    return None
+
+
+def with_scan_card(ops, cards):
+    """The scan card first, then the measurement cards (never two scan cards)."""
+    cards = [c for c in (cards or []) if c.get("kind") != "scan"]
+    sc = scan_card(ops)
+    return ([sc] if sc else []) + cards
+
+
+def backfill_cards(rows):
+    """Older replies were saved without cards (meta has steps and ops only). Give them cards
+    from what they did: the scan they opened and the measurements created during that turn
+    (between the user's message and the reply), then store them so this runs once per row.
+    `rows` are chat_messages rows with id, role, created_at and meta already parsed."""
+    prev_t = 0.0
+    for r in rows:
+        m = r.get("meta")
+        if r.get("role") == "assistant" and isinstance(m, dict) and (
+                "cards" not in m or (not any(c.get("kind") == "scan" for c in m["cards"]) and scan_card(m.get("ops")))):
+            sc = scan_card(m.get("ops"))
+            if "cards" in m:  # saved with measurement cards only (before scan cards): add the scan
+                cards = m["cards"]
+            else:
+                cards = []
+                uids = {o["series_uid"] for o in m.get("ops") or [] if o.get("op") == "open_series" and o.get("series_uid")}
+                for mm in measure_store.list_for_study(sc["study_uid"]) if sc and uids else []:
+                    if mm["series_uid"] in uids and prev_t < (mm.get("created_at") or 0) <= (r.get("created_at") or 0) + 1:
+                        cards.append(tools.card(mm))
+            m["cards"] = with_scan_card(m.get("ops"), cards)
+            try:
+                db.execute("UPDATE chat_messages SET meta=? WHERE id=?", (json.dumps(m, ensure_ascii=False), r["id"]))
+            except Exception:
+                log.exception("couldn't save backfilled cards for chat row %s", r.get("id"))
+        prev_t = r.get("created_at") or prev_t
+    return rows

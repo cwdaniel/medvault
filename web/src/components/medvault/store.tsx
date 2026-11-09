@@ -114,6 +114,8 @@ type MV = {
   assistant: AssistantState
   assistantSend: (text: string) => Promise<void>
   assistantSelect: (conv: number | null) => void
+  /** replay a reply's view ops (open the scan, focus the finding, 3D, …) — what a scan card's click does */
+  runOps: (ops: ViewerOp[]) => Promise<void>
   lastPoint: LastPoint | null
   setLastPoint: (p: LastPoint | null) => void
   /** the viewer reports whether its 3D view is on (the Assistant's context) */
@@ -457,7 +459,7 @@ export function MVProvider({ children }: { children: React.ReactNode }) {
     openStudy, openSeries, openChat, openCompare, openReport, openQuestions, openAppointment, openFly, flyInit, apptReturn, setApptReturn, compareTick, reloadSeries, reloadStudies, closeStudy,
     tagFocus, setTagFocus, tagDraft, setTagDraft, want3d, setWant3d, tagTool, setTagTool, tagTick, bumpTags, openTag,
     measureTool, setMeasureTool, measureFocus, setMeasureFocus, measureTick, bumpMeasures, openMeasurement,
-    assistant, assistantSend, assistantSelect, lastPoint, setLastPoint, in3d, setIn3d, viewerCmds, sendViewerCmd,
+    assistant, assistantSend, assistantSelect, runOps, lastPoint, setLastPoint, in3d, setIn3d, viewerCmds, sendViewerCmd,
   }
   // for headless checks and debugging in the console (like canvas.flyEngine in Fly)
   if (typeof window !== "undefined") (window as unknown as { mvStore?: MV }).mvStore = value

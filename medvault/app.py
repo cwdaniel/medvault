@@ -8,7 +8,7 @@ from fastapi import Body, FastAPI, HTTPException
 from fastapi.responses import FileResponse, JSONResponse, Response
 
 from . import analysis, config, db, folders, imaging, jobs, ollama_client, synthseg, volume3d, volume3d_api
-from .assistant import api as assistant_api
+from .assistant import agent as assistant_agent, api as assistant_api
 from .compare import api as compare_api, store as compare_store
 from .measure import api as measure_api, store as measure_store
 from .tags import api as tags_api, store as tags_store
@@ -123,13 +123,13 @@ def chats():
 
 @app.get("/api/chats/{conv_id}")
 def chat_history(conv_id: int):
-    rows = db.rows("SELECT role, content, created_at, meta FROM chat_messages WHERE conv_id=? ORDER BY id", (conv_id,))
-    for r in rows:  # the Assistant's steps and ops on its replies; None on plain chat rows
+    rows = db.rows("SELECT id, role, content, created_at, meta FROM chat_messages WHERE conv_id=? ORDER BY id", (conv_id,))
+    for r in rows:  # the Assistant's steps, ops and cards on its replies; None on plain chat rows
         try:
             r["meta"] = json.loads(r["meta"]) if r.get("meta") else None
         except ValueError:
             r["meta"] = None
-    return rows
+    return assistant_agent.backfill_cards(rows)  # replies saved before cards existed get theirs now
 
 
 @app.delete("/api/chats/{conv_id}")

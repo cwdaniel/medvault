@@ -75,7 +75,7 @@ def test_loop_string_arguments_and_empty_reply(mv, fake):
     out = agent.run_turn(None, "open it", {})
     assert out["ops"] == [{"op": "open_series", "series_uid": "S1", "study_uid": "ST1", "image_index": None}]
     assert out["reply"].startswith("Opened SAG T1 3D")  # the last step's text stands in for an empty reply
-    assert out["cards"] == []
+    assert [c["kind"] for c in out["cards"]] == ["scan"]  # the scan it opened, so the result can be reopened later
 
 
 def test_loop_collects_cards_once(mv, fake, monkeypatch):
@@ -201,3 +201,49 @@ def test_chat_tools_request_shape(monkeypatch):
     assert sent["think"] is False
     ollama_client.chat_tools([{"role": "user", "content": "x"}], [], "m", think=True)
     assert sent["think"] is True
+
+
+def test_reply_that_opened_a_scan_gets_a_scan_card_first(mv, fake, monkeypatch):
+    from medvault.assistant import tools as T
+    _scan(mv)
+    mcard = {"kind": "measurement", "id": 7, "label": "Spot", "text": "1 mL", "series_uid": "S1", "study_uid": "ST1", "color": None}
+    monkeypatch.setitem(T._RUN, "list_measurements", lambda a, c: T.ok("x", cards=[mcard]))
+    fake({"role": "assistant", "content": "", "tool_calls": [_call("open_scan", series_uid="S1"), _call("list_measurements")]},
+         {"role": "assistant", "content": "Opened it."})
+    out = agent.run_turn(None, "open my brain scan", {})
+    assert out["cards"][0] == {"kind": "scan", "series_uid": "S1", "study_uid": "ST1", "image_index": None,
+                               "label": "SAG T1 3D", "text": "2026-01-30"}
+    assert out["cards"][1] == mcard
+
+
+def test_history_backfills_cards_for_old_replies(mv):
+    """Replies saved before cards existed: the scan they opened + measurements made in that turn."""
+    from medvault.measure import store as ms
+    _scan(mv)
+    conv = db.execute("INSERT INTO chat_messages(conv_id, role, content, created_at) VALUES (?,?,?,?)", (1, "user", "find", 100.0))
+    before = ms.create(study_uid="ST1", series_uid="S1", kind="volume_grow", label="Old", values_json={"volume_ml": 2.0}, created_at=50.0)
+    during = ms.create(study_uid="ST1", series_uid="S1", kind="volume_grow", label="Kidney cyst 1", values_json={"volume_ml": 2.3}, created_at=100.5)
+    ops = [{"op": "open_series", "series_uid": "S1", "study_uid": "ST1", "image_index": 8}, {"op": "measurement_focus", "id": during}]
+    db.execute("INSERT INTO chat_messages(conv_id, role, content, created_at, meta) VALUES (?,?,?,?,?)",
+               (1, "assistant", "Found one.", 101.0, json.dumps({"steps": [], "ops": ops})))
+    c = TestClient(medapp.app)
+    hist = c.get("/api/chats/1").json()
+    cards = hist[1]["meta"]["cards"]
+    assert cards[0]["kind"] == "scan" and cards[0]["image_index"] == 8 and cards[0]["label"] == "SAG T1 3D"
+    assert [x["id"] for x in cards[1:]] == [during]          # not the one from before the turn
+    assert cards[1]["label"] == "Kidney cyst 1" and "2.3" in cards[1]["text"]
+    # stored, so a second load doesn't recompute (and a measurement deleted later keeps its card)
+    saved = json.loads(db.one("SELECT meta FROM chat_messages WHERE role='assistant'")["meta"])
+    assert saved["cards"] == cards
+    assert before  # silence the unused warning: it exists and was rightly skipped
+
+
+def test_history_adds_scan_card_to_replies_saved_with_measurement_cards_only(mv):
+    _scan(mv)
+    mcard = {"kind": "measurement", "id": 3, "label": "Spot", "text": "1 mL", "series_uid": "S1", "study_uid": "ST1", "color": None}
+    ops = [{"op": "open_series", "series_uid": "S1", "study_uid": "ST1", "image_index": 5}]
+    db.execute("INSERT INTO chat_messages(conv_id, role, content, created_at, meta) VALUES (?,?,?,?,?)",
+               (2, "assistant", "Measured.", 10.0, json.dumps({"steps": [], "ops": ops, "cards": [mcard]})))
+    hist = TestClient(medapp.app).get("/api/chats/2").json()
+    assert [c["kind"] for c in hist[0]["meta"]["cards"]] == ["scan", "measurement"]
+    assert hist[0]["meta"]["cards"][1] == mcard

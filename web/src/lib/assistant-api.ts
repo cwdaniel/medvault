@@ -26,10 +26,12 @@ export type ViewerOp =
   | { op: "job_started"; id: number }
   | { op: "overlay"; on: boolean }
 
-/** a measurement a reply refers to: shown as its snapshot; a click opens it in the viewer */
-export type FindingCard = {
-  kind: "measurement"; id: number; label: string; text: string; series_uid: string; study_uid: string; color?: string | null
-}
+/** what a reply leaves in the conversation so its result can be reopened later:
+ *  "scan": the scan the reply opened (image it landed on, name, date) — a click replays the reply's ops;
+ *  "measurement": a measurement it found or measured — shown as its snapshot, a click opens it */
+export type FindingCard =
+  | { kind: "scan"; series_uid: string; study_uid: string; image_index: number | null; label: string; text: string }
+  | { kind: "measurement"; id: number; label: string; text: string; series_uid: string; study_uid: string; color?: string | null }
 
 export type AssistantReply = { conv_id: number; reply: string; steps: AssistantStep[]; ops: ViewerOp[]; cards?: FindingCard[]; model?: string }
 

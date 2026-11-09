@@ -68,7 +68,10 @@ imported from.
   abnormalities", "how has my liver volume changed?", or click a spot and ask "how big is this?".
   Every number comes from a measuring tool (never from the model's memory) and the steps it took
   show under each answer. Things it finds are saved as coloured, measured regions, so they show
-  up in 3D and Fly and are tracked over time like any measurement. **Ask the AI** (left menu) is
+  up in 3D and Fly and are tracked over time like any measurement. Each answer keeps cards of
+  what it did: the scan it opened (click to go back to exactly that view) and a picture of every
+  region it found or measured (click to open it). They stay in the conversation, so a result from
+  last week is one click away. **Ask the AI** (left menu) is
   the same assistant at full size. Abnormality finding uses TotalSegmentator's free lesion models:
   lung nodules, kidney cysts, liver lesions, brain bleeds and fluid around the lungs / heart on CT,
   liver lesions on abdominal MRI. There is no tumor finder for brain MRI, spine MRI or X-rays, and
