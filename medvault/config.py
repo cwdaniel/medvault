@@ -36,11 +36,7 @@ OLLAMA_TIMEOUT = int(_env("MEDVAULT_OLLAMA_TIMEOUT", "600"))
 # How many images per series get sent to the vision model automatically.
 AUTO_SLICES_PER_SERIES = int(_env("MEDVAULT_AUTO_SLICES", "6"))
 
-# CD / USB watcher
-WATCH_DRIVES = _env("MEDVAULT_WATCH_DRIVES", "1") == "1"
-WATCH_INTERVAL_SEC = int(_env("MEDVAULT_WATCH_INTERVAL", "5"))
-WATCH_REMOVABLE_USB = _env("MEDVAULT_WATCH_USB", "1") == "1"
-# Run AI automatically as soon as a disc finishes importing.
+# Run AI automatically as soon as an import finishes.
 AUTO_ANALYZE = _env("MEDVAULT_AUTO_ANALYZE", "1") == "1"
 
 # TotalSegmentator

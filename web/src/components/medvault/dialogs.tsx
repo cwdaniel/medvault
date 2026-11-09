@@ -115,33 +115,92 @@ function DetailsForm({ study }: { study: NonNullable<ReturnType<typeof useMV>["s
   )
 }
 
+type FolderListing = {
+  path: string; parent: string | null
+  folders: { name: string; path: string; dicom: boolean }[]
+  dicom_files: number; dicomdir: boolean; error: string | null
+}
+
+const LAST_FOLDER_KEY = "mv-import-folder"
+
+/** Point MedVault at a folder on this PC (a copied CD, a USB stick, a download): browse drives
+ *  and sub-folders, or type a path; folders that look like they hold DICOM files are marked. */
 export function ImportDialog() {
-  const { dialog, setDialog, status } = useMV()
+  const { dialog, setDialog } = useMV()
   const open = dialog === "import"
-  const [path, setPath] = React.useState("")
   const [auto, setAuto] = React.useState(true)
-  const media = status?.media || []
-  const go = async (p: string, label: string) => {
-    try { await post("/api/import", { path: p, label, auto_analyze: auto }); setDialog(null); toast.success("Import started — see Activity") }
-    catch (e) { toast.error((e as Error).message) }
+  const [cur, setCur] = React.useState("")          // folder being shown ("" = drives)
+  const [typed, setTyped] = React.useState("")      // the path box (follows cur, user can edit)
+  const [listing, setListing] = React.useState<FolderListing | null>(null)
+  const [busy, setBusy] = React.useState(false)
+  const [importing, setImporting] = React.useState(false)
+
+  const show = React.useCallback(async (p: string) => {
+    setBusy(true)
+    try {
+      const l = await api<FolderListing>(`/api/folders?path=${enc(p)}`)
+      setListing(l)
+      if (!l.error) { setCur(l.path); setTyped(l.path) }
+    } catch (e) { toast.error((e as Error).message) }
+    finally { setBusy(false) }
+  }, [])
+
+  // on open: start where the last import came from (per browser), else the drives
+  React.useEffect(() => {
+    if (!open) return
+    let start = ""
+    try { start = localStorage.getItem(LAST_FOLDER_KEY) || "" } catch { /* private window etc. */ }
+    const t = setTimeout(() => { void show(start) }, 0)   // after this render, not during the effect
+    return () => clearTimeout(t)
+  }, [open, show])
+
+  const go = async () => {
+    const p = cur.trim()
+    if (!p) return
+    setImporting(true)
+    try {
+      await post("/api/import", { path: p, label: p, auto_analyze: auto })
+      try { localStorage.setItem(LAST_FOLDER_KEY, p) } catch { /* ignore */ }
+      setDialog(null); toast.success("Import started — see Activity")
+    } catch (e) { toast.error((e as Error).message) }
+    finally { setImporting(false) }
   }
+
+  const here = listing && !listing.error && cur
+    ? listing.dicomdir || listing.dicom_files
+      ? `${listing.dicomdir ? "DICOMDIR found" : ""}${listing.dicomdir && listing.dicom_files > 1 ? " · " : ""}${listing.dicom_files > 1 || !listing.dicomdir ? `${listing.dicom_files >= 500 ? "500+" : listing.dicom_files} image files here` : ""}`
+      : listing.folders.some((f) => f.dicom) ? "No images in this folder itself; sub-folders hold them (importing here includes them)"
+        : "No image files here yet — open a sub-folder, or import anyway to search inside"
+    : null
+
   return (
     <Dialog open={open} onOpenChange={(o) => !o && setDialog(null)}>
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
-          <DialogTitle>Import images</DialogTitle>
-          <DialogDescription>Inserting a disc imports it automatically. You can also import a drive or a folder you&apos;ve copied.</DialogDescription>
+          <DialogTitle>Import a folder of scans</DialogTitle>
+          <DialogDescription>Pick the folder that holds the images (a copied CD, a USB stick, a download). Everything inside it is imported, sub-folders included.</DialogDescription>
         </DialogHeader>
-        <div className="grid gap-3">
-          {media.length ? media.map((d) => (
-            <div key={d.root} className="flex items-center gap-2 text-sm">
-              <div className="flex-1">{d.type} <b>{d.root}</b> {d.label}</div>
-              <Button size="sm" onClick={() => go(d.root, `${d.type} ${d.root} — ${d.label}`)}>Import</Button>
-            </div>
-          )) : <p className="text-sm text-muted-foreground">No CD or USB drive detected right now.</p>}
-          <Label className="mt-1 text-[13px] font-normal text-muted-foreground">Or a folder on your PC (e.g. a copied CD):</Label>
-          <Input value={path} onChange={(e) => setPath(e.target.value)} placeholder="C:\Scans\MR_Brain"
-            onKeyDown={(e) => { if (e.key === "Enter" && path.trim()) go(path.trim(), path.trim()) }} />
+        <div className="grid gap-2">
+          <div className="flex items-center gap-2">
+            <Button variant="outline" size="sm" disabled={busy || !cur} title="Up one folder"
+              onClick={() => show(listing?.parent ?? "")}>Up</Button>
+            <Input value={typed} onChange={(e) => setTyped(e.target.value)} placeholder="C:\Scans\MR_Brain  (or browse below)"
+              className="font-mono text-[12.5px]"
+              onKeyDown={(e) => { if (e.key === "Enter") show(typed.trim()) }} onBlur={() => { if (typed.trim() !== cur) show(typed.trim()) }} />
+          </div>
+          <div className="max-h-64 min-h-24 overflow-y-auto rounded-md border bg-background text-sm">
+            {listing?.error && <p className="p-3 text-destructive">{listing.error}</p>}
+            {listing && !listing.error && listing.folders.length === 0 && <p className="p-3 text-muted-foreground">No sub-folders.</p>}
+            {listing && !listing.error && listing.folders.map((f) => (
+              <button key={f.path} type="button" onDoubleClick={() => show(f.path)} onClick={() => show(f.path)}
+                className="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-accent">
+                <span className="truncate">{f.name}</span>
+                {f.dicom && <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">images</span>}
+              </button>
+            ))}
+            {!listing && <p className="p-3 text-muted-foreground">Loading…</p>}
+          </div>
+          {here && <p className="text-[12.5px] text-muted-foreground">{here}</p>}
           <div className="flex items-center gap-2">
             <Checkbox id="auto" checked={auto} onCheckedChange={(v) => setAuto(!!v)} />
             <Label htmlFor="auto" className="text-[13px] font-normal">Run AI automatically after import</Label>
@@ -149,7 +208,9 @@ export function ImportDialog() {
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={() => setDialog(null)}>Cancel</Button>
-          <Button disabled={!path.trim()} onClick={() => go(path.trim(), path.trim())}>Import folder</Button>
+          <Button disabled={!cur || importing || !!listing?.error} onClick={go}>
+            {importing ? "Starting…" : "Import this folder"}
+          </Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

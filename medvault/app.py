@@ -7,7 +7,7 @@ from pathlib import Path
 from fastapi import Body, FastAPI, HTTPException
 from fastapi.responses import FileResponse, JSONResponse, Response
 
-from . import analysis, config, db, imaging, jobs, ollama_client, synthseg, volume3d, volume3d_api
+from . import analysis, config, db, folders, imaging, jobs, ollama_client, synthseg, volume3d, volume3d_api
 from .assistant import api as assistant_api
 from .compare import api as compare_api, store as compare_store
 from .measure import api as measure_api, store as measure_store
@@ -18,7 +18,6 @@ log = logging.getLogger("medvault.app")
 STATIC = Path(__file__).parent / "static"
 
 app = FastAPI(title="MedVault", docs_url=None, redoc_url=None)
-watcher = None  # set by run.py
 
 
 def _series_or_404(uid):
@@ -51,8 +50,6 @@ def status():
         "ollama": ollama_client.status(),
         "totalseg": analysis.totalseg_available(),
         "synthseg": synthseg.available(fresh=False),
-        "watcher": getattr(watcher, "status", "off"),
-        "media": watcher.current_media() if watcher else [],
         "data_dir": str(config.DATA_DIR),
         "auto_analyze": config.AUTO_ANALYZE,
     }
@@ -254,6 +251,12 @@ def highlights(uid: str, i: int):
 @app.get("/api/series/{uid}/label")
 def label(uid: str, i: int, x: int, y: int):
     return {"name": analysis.overlay_label_at(uid, i, x, y)}
+
+
+@app.get("/api/folders")
+def list_folders(path: str = ""):
+    """Browse this PC's folders for the Import dialog (empty path = drives)."""
+    return folders.list_folder(path)
 
 
 @app.post("/api/import")

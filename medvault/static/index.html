@@ -171,9 +171,9 @@ tr.click{cursor:pointer}tr.click:hover td{background:var(--panel2)}
 
   <main id="main">
     <div class="empty" id="empty">
-      <h2>Insert an imaging CD</h2>
-      <p>MedVault copies the images automatically, then MedGemma and TotalSegmentator start reading them.
-      You can also import a folder you've already copied with <b>+ Import</b>.</p>
+      <h2>Import a folder of scans</h2>
+      <p>Use <b>+ Import</b> and point MedVault at the folder that holds the images (a copied CD, a USB stick,
+      a download). MedVault copies them in, then MedGemma and TotalSegmentator start reading them.</p>
     </div>
   </main>
 </div>
@@ -181,8 +181,7 @@ tr.click{cursor:pointer}tr.click:hover td{background:var(--panel2)}
 <div class="modal" id="importModal">
   <div class="box">
     <h3>Import images</h3>
-    <div id="mediaList"></div>
-    <div class="muted" style="font-size:13px;margin-top:12px">Or a folder on your PC (e.g. a copied CD):</div>
+    <div class="muted" style="font-size:13px;margin-top:12px">Folder on this PC that holds the images (sub-folders included):</div>
     <div class="row"><input id="importPath" placeholder="C:\Scans\MR_Brain"></div>
     <div class="row"><label style="display:flex;gap:6px;align-items:center;font-size:13px">
       <input type="checkbox" id="importAuto" checked style="width:auto"> Run AI automatically after import</label></div>
@@ -278,7 +277,6 @@ async function loadStatus(){
                              : `<span class="chip warn" title="${esc(o.message)}">Vision model: check</span>`)
               : `<span class="chip bad" title="${esc(o.message)}">Ollama offline</span>`);
   c.push(st.totalseg ? `<span class="chip ok">TotalSegmentator</span>` : `<span class="chip warn" title="Not installed — see README">TotalSegmentator: not installed</span>`);
-  c.push(st.watcher==='watching' ? `<span class="chip ok">Watching CD drives</span>` : `<span class="chip">${esc('Drive watcher: '+st.watcher)}</span>`);
   $('#chips').innerHTML = c.join('');
 }
 
@@ -640,14 +638,7 @@ async function refreshFindingsQuiet(){
 }
 
 /* ---------------- import ---------------- */
-function openImport(){
-  const m = S.status?.media||[];
-  $('#mediaList').innerHTML = m.length ? '<div class="muted" style="font-size:13px">Discs and drives detected:</div>' + m.map(d=>
-    `<div class="row"><div style="flex:1">${esc(d.type)} <b>${esc(d.root)}</b> ${esc(d.label)}</div>
-     <button class="primary small" onclick="importPath('${d.root.replace(/\\/g,'\\\\')}','${esc(d.type+' '+d.root+' — '+d.label)}')">Import</button></div>`).join('')
-    : '<div class="muted" style="font-size:13px">No CD or USB drive detected right now. Inserting a disc imports it automatically.</div>';
-  $('#importModal').classList.add('open');
-}
+function openImport(){ $('#importModal').classList.add('open'); }
 function closeImport(){ $('#importModal').classList.remove('open'); }
 async function importPath(path,label){
   try{ await api('/api/import',{method:'POST',body:JSON.stringify({path,label,auto_analyze:$('#importAuto').checked})}); closeImport(); loadJobs(); }

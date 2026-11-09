@@ -444,7 +444,7 @@ export function MVProvider({ children }: { children: React.ReactNode }) {
     return () => window.removeEventListener("hashchange", fromHash)
   }, [openChat, openCompare, openReport, openQuestions, openAppointment, openFly, openStudy, openSeries])
   // otherwise start on Ask the AI (not straight into the newest scan); with no studies yet the
-  // empty view's "Insert an imaging CD" stays
+  // empty view's "Import a folder of scans" stays
   React.useEffect(() => {
     if (started.current || view.kind !== "empty" || !studies.length) return
     started.current = true

@@ -4,6 +4,7 @@
 
 import * as React from "react"
 import dynamic from "next/dynamic"
+import { Button } from "@/components/ui/button"
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar"
 import { AppSidebar } from "@/components/medvault/app-sidebar"
 import { SiteHeader } from "@/components/medvault/site-header"
@@ -23,7 +24,7 @@ const FlyView = dynamic(() => import("@/components/medvault/fly-view").then((m) 
 })
 
 function Main() {
-  const { view } = useMV()
+  const { view, setDialog } = useMV()
   if (view.kind === "study") return <StudyView />
   if (view.kind === "chat") return <ChatView />
   if (view.kind === "compare") return <CompareView />
@@ -33,9 +34,10 @@ function Main() {
   if (view.kind === "appointment") return <AppointmentView key={view.reportId} reportId={view.reportId} />
   return (
     <div className="m-auto max-w-md p-6 text-center leading-relaxed text-muted-foreground">
-      <h2 className="mb-2 text-xl font-semibold text-foreground">Insert an imaging CD</h2>
-      <p>MedVault copies the images automatically, then MedGemma and TotalSegmentator start reading them.
-        You can also import a folder you&apos;ve already copied.</p>
+      <h2 className="mb-2 text-xl font-semibold text-foreground">Import a folder of scans</h2>
+      <p>Point MedVault at the folder that holds the images (a copied CD, a USB stick, a download).
+        It copies them in, then MedGemma and TotalSegmentator start reading them.</p>
+      <Button className="mt-4" onClick={() => setDialog("import")}>Choose a folder…</Button>
     </div>
   )
 }

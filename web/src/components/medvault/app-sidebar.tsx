@@ -3,7 +3,7 @@
 // Left navigation, adapted from shadcn's dashboard-01 block (inset sidebar).
 
 import * as React from "react"
-import { Columns2Icon, FileTextIcon, DiscIcon, HeartPulseIcon, MessageCircleQuestionMarkIcon, MessageSquareTextIcon, ScanLineIcon, LoaderIcon, CircleAlertIcon, CheckIcon } from "lucide-react"
+import { Columns2Icon, FileTextIcon, FolderOpenIcon, HeartPulseIcon, MessageCircleQuestionMarkIcon, MessageSquareTextIcon, ScanLineIcon, LoaderIcon, CircleAlertIcon, CheckIcon } from "lucide-react"
 import {
   Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupContent, SidebarGroupLabel,
   SidebarHeader, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarRail, useSidebar,
@@ -66,7 +66,7 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
               </SidebarMenuItem>
               <SidebarMenuItem>
                 <SidebarMenuButton onClick={go(() => setDialog("import"))}>
-                  <DiscIcon /> <span>Import a disc or folder</span>
+                  <FolderOpenIcon /> <span>Import a folder of scans</span>
                 </SidebarMenuButton>
               </SidebarMenuItem>
             </SidebarMenu>
@@ -102,7 +102,7 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
                   </SidebarMenuButton>
                 </SidebarMenuItem>
               ))}
-              {!studies.length && <div className="px-2 text-sm text-muted-foreground">No studies yet — insert a disc or use Import.</div>}
+              {!studies.length && <div className="px-2 text-sm text-muted-foreground">No studies yet — use Import to point at a folder of scans.</div>}
             </SidebarMenu>
           </SidebarGroupContent>
         </SidebarGroup>

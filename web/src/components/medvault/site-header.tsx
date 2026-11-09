@@ -63,8 +63,6 @@ export function SiteHeader() {
               {status.totalseg
                 ? <Chip tone="ok" label="TotalSegmentator" tip="Organ mapping for CT scans" />
                 : <Chip tone="warn" label="TotalSegmentator: not installed" tip="See README step 4" />}
-              <Chip tone={status.watcher === "watching" ? "ok" : "plain"}
-                label={status.watcher === "watching" ? "Watching CD drives" : `Drive watcher: ${status.watcher}`} />
             </>
           )}
         </div>

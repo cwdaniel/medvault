@@ -1,8 +1,8 @@
 # MedVault
 
-A local, private imaging workstation for your own scans. Insert an imaging CD and
-MedVault copies the images off it, opens them in one dashboard in your browser, and
-has AI look them over:
+A local, private imaging workstation for your own scans. Point MedVault at the folder
+holding an imaging CD's files (or any folder of DICOM images) and it copies them in,
+opens them in one dashboard in your browser, and has AI look them over:
 
 - **MedGemma** (through your Ollama) reads representative images from every series
   and flags anything worth a closer look, then writes one plain-language summary per study.
@@ -30,8 +30,7 @@ Nothing leaves your PC. The dashboard only listens on `127.0.0.1`.
    and the app. At the end it should print `CUDA available: True` and your GPU name.
 5. **Double-click `start.bat`.** Your browser opens at http://127.0.0.1:8765.
 
-Optional: `install_autostart.bat` starts MedVault every time you log in, so a CD is
-picked up whenever you insert it.
+Optional: `install_autostart.bat` starts MedVault every time you log in.
 
 ### Check the status chips (top of the dashboard)
 
@@ -43,15 +42,17 @@ picked up whenever you insert it.
 | **Assistant: no model** (amber) | Run `ollama pull qwen3.6:35b` (or set `MEDVAULT_TOOL_MODEL` in `config.env` to any installed model that has Ollama's "tools" capability) and restart. |
 | **Ollama offline** (red) | Start Ollama. |
 | **TotalSegmentator** | Installed and ready. The first CT run downloads its models (~1–2 GB). |
-| **Watching CD drives** | Auto-import is on. |
 
 ---
 
 ## Using it
 
-**Import:** insert a CD. Within a few seconds the Activity panel (bottom left) shows the
-import, then the AI job. Discs already in the drive when MedVault starts aren't
-auto-imported — use **+ Import** for those, or for folders you've already copied.
+**Import:** click **Import a folder of scans** (sidebar) and browse to the folder that
+holds the images: a CD in the drive (its drive letter), a copied CD, a USB stick or a
+download. Folders that look like they hold DICOM files are marked *images*; everything
+inside the chosen folder is imported, sub-folders included. The Activity panel (bottom
+left) then shows the import, then the AI job. The dialog reopens at the last folder you
+imported from.
 
 **Viewer:**
 - Mouse wheel or arrow keys: move through slices/frames
@@ -157,8 +158,8 @@ MedVault can line up the same kind of scan from different dates (for example a b
 
 - Everything is stored in `C:\MedVault` (change with `MEDVAULT_DATA` in `config.env`):
   `library\` (copied DICOMs), `results\` (organ maps), `medvault.db`.
-- **Remove** on a study deletes MedVault's copy only, never your CD.
-- `config.env` has all the settings (models, auto-import, auto-AI, slices per series).
+- **Remove** on a study deletes MedVault's copy only, never the folder you imported from.
+- `config.env` has all the settings (models, auto-AI, slices per series).
 - The dashboard lives in `web\` (Next.js + shadcn/ui). It's built into `web\out`, which
   MedVault serves; you only need Node.js to rebuild it. After changing anything in `web\`,
   run `build_ui.bat`, then restart MedVault. For live editing, start MedVault, then run

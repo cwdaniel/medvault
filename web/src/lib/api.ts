@@ -8,8 +8,6 @@ export type Status = {
     tool_model?: string | null; tools_ok?: boolean; tool_model_wanted?: string
   }
   totalseg: boolean
-  watcher: string
-  media: { root: string; label: string; type: string }[]
   data_dir: string
   auto_analyze: boolean
 }
