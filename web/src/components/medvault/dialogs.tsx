@@ -9,6 +9,7 @@ import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
 import { Checkbox } from "@/components/ui/checkbox"
 import { api, enc, post, type Profile } from "@/lib/api"
+import { filterFiles, uploadFolder, type UploadRules } from "@/lib/upload"
 import { useMV } from "./store"
 
 function Field({ label, hint, children }: { label: string; hint?: React.ReactNode; children: React.ReactNode }) {
@@ -134,6 +135,13 @@ export function ImportDialog() {
   const [listing, setListing] = React.useState<FolderListing | null>(null)
   const [busy, setBusy] = React.useState(false)
   const [importing, setImporting] = React.useState(false)
+  // "Choose folder…": the picked folder's scan files, uploaded then imported
+  const [rules, setRules] = React.useState<UploadRules | null>(null)
+  const [picked, setPicked] = React.useState<{ name: string; files: File[] } | null>(null)
+  const [sent, setSent] = React.useState<{ done: number; total: number } | null>(null)
+  const pickRef = React.useRef<HTMLInputElement>(null)
+  const abortRef = React.useRef<AbortController | null>(null)
+  const uploading = sent !== null
 
   const show = React.useCallback(async (p: string) => {
     setBusy(true)
@@ -153,6 +161,53 @@ export function ImportDialog() {
     const t = setTimeout(() => { void show(start) }, 0)   // after this render, not during the effect
     return () => clearTimeout(t)
   }, [open, show])
+
+  // a remembered folder that this server can't see (e.g. a Windows path, now running in Docker):
+  // fall back to the top level instead of showing an error
+  React.useEffect(() => {
+    if (!open || !listing?.error || cur) return
+    const t = setTimeout(() => { void show("") }, 0)
+    return () => clearTimeout(t)
+  }, [open, listing, cur, show])
+
+  // on open: which files to upload (the importer's rules); on close: forget the pick, stop uploads
+  React.useEffect(() => {
+    if (!open) {
+      abortRef.current?.abort()
+      const t = setTimeout(() => { setPicked(null); setSent(null) }, 0)
+      return () => clearTimeout(t)
+    }
+    api<UploadRules>("/api/uploads/rules").then(setRules).catch((e) => toast.error((e as Error).message))
+  }, [open])
+
+  // webkitdirectory isn't in React's input props: set it on the element
+  React.useEffect(() => { pickRef.current?.setAttribute("webkitdirectory", "") })
+
+  const onPick = (list: FileList | null) => {
+    const all = Array.from(list ?? [])
+    if (!all.length || !rules) return
+    const name = (all[0].webkitRelativePath || all[0].name).split("/")[0]
+    setPicked({ name, files: filterFiles(all, rules) })
+  }
+
+  const upload = async () => {
+    if (!picked?.files.length) return
+    const ctl = new AbortController()
+    abortRef.current = ctl
+    setSent({ done: 0, total: picked.files.length })
+    try {
+      await uploadFolder(picked.files, {
+        label: picked.name, autoAnalyze: auto, signal: ctl.signal,
+        onProgress: (done, total) => setSent({ done, total }),
+      })
+      setDialog(null); toast.success("Upload finished — importing now, see Activity")
+    } catch (e) {
+      if (!ctl.signal.aborted) toast.error((e as Error).message)
+      setSent(null)
+    } finally { abortRef.current = null }
+  }
+
+  const pickedMB = picked ? picked.files.reduce((n, f) => n + f.size, 0) / 1e6 : 0
 
   const go = async () => {
     const p = cur.trim()
@@ -181,10 +236,33 @@ export function ImportDialog() {
           <DialogDescription>Pick the folder that holds the images (a copied CD, a USB stick, a download). Everything inside it is imported, sub-folders included.</DialogDescription>
         </DialogHeader>
         <div className="grid gap-2">
+          <Label className="text-[13px]">Upload a folder from this computer</Label>
           <div className="flex items-center gap-2">
-            <Button variant="outline" size="sm" disabled={busy || !cur} title="Up one folder"
+            <input ref={pickRef} type="file" multiple hidden onChange={(e) => { onPick(e.target.files); e.target.value = "" }} />
+            <Button variant="outline" size="sm" disabled={!rules || uploading} onClick={() => pickRef.current?.click()}>Choose folder…</Button>
+            {picked && (
+              <span className="truncate text-[12.5px] text-muted-foreground">
+                {picked.files.length
+                  ? `${picked.name} · ${picked.files.length.toLocaleString()} scan files · ${pickedMB < 10 ? pickedMB.toFixed(1) : Math.round(pickedMB).toLocaleString()} MB`
+                  : `${picked.name} · No scan files found in that folder`}
+              </span>
+            )}
+          </div>
+          {sent && (
+            <div className="grid gap-1">
+              <div className="h-2 overflow-hidden rounded bg-muted">
+                <div className="h-full bg-primary transition-[width]" style={{ width: `${sent.total ? (100 * sent.done) / sent.total : 0}%` }} />
+              </div>
+              <p className="text-[12.5px] text-muted-foreground">{sent.done.toLocaleString()} / {sent.total.toLocaleString()} files</p>
+            </div>
+          )}
+          <div className="my-1 flex items-center gap-2 text-[12px] text-muted-foreground">
+            <div className="h-px flex-1 bg-border" />or browse folders MedVault can see<div className="h-px flex-1 bg-border" />
+          </div>
+          <div className="flex items-center gap-2">
+            <Button variant="outline" size="sm" disabled={busy || !cur || uploading} title="Up one folder"
               onClick={() => show(listing?.parent ?? "")}>Up</Button>
-            <Input value={typed} onChange={(e) => setTyped(e.target.value)} placeholder="C:\Scans\MR_Brain  (or browse below)"
+            <Input value={typed} disabled={uploading} onChange={(e) => setTyped(e.target.value)} placeholder="C:\Scans\MR_Brain  (or browse below)"
               className="font-mono text-[12.5px]"
               onKeyDown={(e) => { if (e.key === "Enter") show(typed.trim()) }} onBlur={() => { if (typed.trim() !== cur) show(typed.trim()) }} />
           </div>
@@ -192,7 +270,7 @@ export function ImportDialog() {
             {listing?.error && <p className="p-3 text-destructive">{listing.error}</p>}
             {listing && !listing.error && listing.folders.length === 0 && <p className="p-3 text-muted-foreground">No sub-folders.</p>}
             {listing && !listing.error && listing.folders.map((f) => (
-              <button key={f.path} type="button" onDoubleClick={() => show(f.path)} onClick={() => show(f.path)}
+              <button key={f.path} type="button" disabled={uploading} onDoubleClick={() => show(f.path)} onClick={() => { setPicked(null); void show(f.path) }}
                 className="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-accent">
                 <span className="truncate">{f.name}</span>
                 {f.dicom && <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">images</span>}
@@ -202,15 +280,19 @@ export function ImportDialog() {
           </div>
           {here && <p className="text-[12.5px] text-muted-foreground">{here}</p>}
           <div className="flex items-center gap-2">
-            <Checkbox id="auto" checked={auto} onCheckedChange={(v) => setAuto(!!v)} />
+            <Checkbox id="auto" checked={auto} disabled={uploading} onCheckedChange={(v) => setAuto(!!v)} />
             <Label htmlFor="auto" className="text-[13px] font-normal">Run AI automatically after import</Label>
           </div>
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={() => setDialog(null)}>Cancel</Button>
-          <Button disabled={!cur || importing || !!listing?.error} onClick={go}>
-            {importing ? "Starting…" : "Import this folder"}
-          </Button>
+          {picked
+            ? <Button disabled={!picked.files.length || uploading} onClick={upload}>
+                {uploading ? "Uploading…" : "Upload and import"}
+              </Button>
+            : <Button disabled={!cur || importing || !!listing?.error} onClick={go}>
+                {importing ? "Starting…" : "Import this folder"}
+              </Button>}
         </DialogFooter>
       </DialogContent>
     </Dialog>
