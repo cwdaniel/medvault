@@ -60,7 +60,7 @@ AUTO_ANALYZE = _env("MEDVAULT_AUTO_ANALYZE", "1") == "1"
 TOTALSEG_CMD = _env("MEDVAULT_TOTALSEG_CMD", "TotalSegmentator")
 TOTALSEG_FAST = _env("MEDVAULT_TOTALSEG_FAST", "0") == "1"
 
-# SynthSeg (FreeSurfer) brain-structure service started with `docker compose up -d`.
+# SynthSeg (FreeSurfer) brain-structure service started with `docker compose up -d synthseg` (or as part of the full Docker stack).
 # Local only: the compose file publishes it on 127.0.0.1.
 SYNTHSEG_URL = _env("MEDVAULT_SYNTHSEG_URL", "http://127.0.0.1:8771").rstrip("/")
 # Seconds to wait for one brain (CPU: a few minutes; the service itself stops at 3600 s)

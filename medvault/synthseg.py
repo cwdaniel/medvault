@@ -1,6 +1,6 @@
 """Detailed brain-structure map (FreeSurfer SynthSeg) for the 3D view.
 
-SynthSeg runs in a local Docker service (docker/synthseg, `docker compose up -d`, published on
+SynthSeg runs in a local Docker service (docker/synthseg, `docker compose up -d synthseg`, published on
 127.0.0.1:8771 only - the scan never leaves this PC). See docker/synthseg/server.py for the
 protocol: POST /segment with the .nii.gz body returns a zip with seg.nii.gz + vol.csv.
 
@@ -49,7 +49,7 @@ from .importer import _safe
 log = logging.getLogger("medvault.synthseg")
 
 SOURCE = "SynthSeg (FreeSurfer 8.2)"
-START_MSG = "Start the SynthSeg service: docker compose up -d"
+START_MSG = "Start the SynthSeg service: docker compose up -d synthseg"
 
 # ---------------------------------------------------------------------------
 # names, lobes, colours

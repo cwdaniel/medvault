@@ -282,9 +282,9 @@ def test_503_when_service_down(down, mv, client):
     # the 3D view still offers the button, so the patient learns how to start the service
     assert s["can_brain_detail"] is False and s["brain_detail_eligible"] is True
     r = client.post(f"/api/series/{uid}/brain-detail")
-    assert r.status_code == 503 and r.json()["detail"] == "Start the SynthSeg service: docker compose up -d"
+    assert r.status_code == 503 and r.json()["detail"] == "Start the SynthSeg service: docker compose up -d synthseg"
     assert jobs._ai_q.empty()
-    with pytest.raises(synthseg.SynthSegError, match="docker compose up -d"):
+    with pytest.raises(synthseg.SynthSegError, match="docker compose up -d synthseg"):
         synthseg.segment_series(uid)
     assert jobs.SYNTHSEG_STEP not in jobs.default_steps()
     assert jobs.default_steps() == jobs.DEFAULT_STEPS
