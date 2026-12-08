@@ -14,6 +14,7 @@ Routes:
   DELETE /api/uploads/{id}            cancel: remove the batch
 """
 import logging
+import os
 import re
 import shutil
 import time
@@ -60,16 +61,29 @@ def _target(d, rel):
     return t
 
 
+def _mark_active(d):
+    """Note activity on batch d (keeps clean_stale away from a slow upload). Never creates it:
+    a write that races a cancel must not leave a stray file behind."""
+    try:
+        os.utime(d)
+    except OSError:
+        pass
+
+
 def clean_stale(max_age_s=86400):
-    """Remove batches nobody has touched for max_age_s (an upload abandoned mid-way, or a queued
-    import lost to a restart). Returns how many were removed."""
+    """Remove batches nobody has touched for max_age_s (an upload abandoned mid-way, a cancel
+    that couldn't delete files still open, a queued import lost to a restart) and any stray
+    file. Runs at startup and whenever a new upload starts. Returns how many were removed."""
     root, n = incoming(), 0
     if not root.is_dir():
         return 0
     cutoff = time.time() - max_age_s
     for d in root.iterdir():
         try:
-            if d.is_dir() and d.stat().st_mtime < cutoff:
+            if not d.is_dir():
+                d.unlink()
+                n += 1
+            elif d.stat().st_mtime < cutoff:
                 shutil.rmtree(d, ignore_errors=True)
                 n += 1
         except OSError:
@@ -87,6 +101,7 @@ def rules():
 
 @router.post("/api/uploads")
 def create():
+    clean_stale()
     bid = uuid.uuid4().hex
     (incoming() / bid).mkdir(parents=True)
     return {"id": bid}
@@ -104,7 +119,7 @@ async def put_file(bid: str, request: Request, path: str = ""):
         async for chunk in request.stream():
             f.write(chunk)
             n += len(chunk)
-    d.touch()   # activity: keeps clean_stale away from a slow upload
+    _mark_active(d)
     return {"ok": True, "bytes": n}
 
 

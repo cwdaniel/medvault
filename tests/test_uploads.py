@@ -184,3 +184,24 @@ def test_import_worker_keeps_folder_without_cleanup(mv):
     jid = db.new_job("import", "x")
     jobs._run_import(jid, str(src), "CD", False, False)
     assert src.exists()
+
+
+def test_new_upload_also_clears_stale_batches(client, mv):
+    old = _batch(client)
+    two_days = time.time() - 2 * 86400
+    os.utime(mv / "incoming" / old, (two_days, two_days))
+    _batch(client)                                  # a long-running server still sweeps
+    assert not (mv / "incoming" / old).exists()
+
+
+def test_clean_stale_removes_stray_files(mv):
+    (mv / "incoming").mkdir(parents=True)
+    (mv / "incoming" / ("c" * 32)).write_bytes(b"")   # left by a write racing a delete
+    assert uploads.clean_stale() == 1
+    assert list((mv / "incoming").iterdir()) == []
+
+
+def test_mark_active_never_creates_a_deleted_batch(mv):
+    gone = mv / "incoming" / ("d" * 32)
+    uploads._mark_active(gone)
+    assert not gone.exists()
