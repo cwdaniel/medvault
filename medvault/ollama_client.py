@@ -1,6 +1,7 @@
 """Minimal Ollama client (chat with optional images)."""
 import base64
 import logging
+import re
 import time
 
 import requests
@@ -20,9 +21,41 @@ class OllamaError(RuntimeError):
 
 _caps = {}  # model name -> capabilities list (None when the Ollama build doesn't report them)
 
-_used = set()   # models MedVault itself has loaded in Ollama: the only ones it ever unloads
+_used = {}   # model -> time.monotonic() MedVault last used it: the only models it ever unloads
 _base = (None, 0.0)   # (url that answered, time.monotonic() until which it is trusted)
 _BASE_TTL = 30
+
+
+def _keep_alive_s(value):
+    """Seconds an Ollama keep_alive ("30s", "5m", "1m30s", "45", "-1") keeps a model loaded."""
+    v = str(value).strip()
+    try:
+        n = float(v)
+        return float("inf") if n < 0 else n
+    except ValueError:
+        pass
+    if v.startswith("-"):
+        return float("inf")
+    parts = re.findall(r"(\d+(?:\.\d+)?)(ms|s|m|h)", v)
+    unit = {"ms": 0.001, "s": 1, "m": 60, "h": 3600}
+    return sum(float(x) * unit[u] for x, u in parts)
+
+
+def _keep_alive_value():
+    """config.OLLAMA_KEEP_ALIVE as Ollama wants it: a plain number as a number of seconds."""
+    v = str(config.OLLAMA_KEEP_ALIVE).strip()
+    try:
+        return int(v)
+    except ValueError:
+        return v
+
+
+def _before_load(model):
+    """Every request: wait for a running TotalSegmentator to finish, and for room for `model`
+    on the shared GPU (gpu.GpuBusy if it never comes)."""
+    from . import gpu
+    with gpu._lock:
+        gpu.room_for_model(model)
 
 
 def _reset_cache():
@@ -92,15 +125,17 @@ def tool_model(names=None):
 def chat_tools(messages, tools, model, think=None, temperature=0.2, num_ctx=32768, max_tokens=2500):
     """One tool-calling turn: the model's reply message ({role, content, tool_calls?}). `think`
     defaults to config.TOOL_THINK (thinking models reason before choosing a tool)."""
-    _used.add(model)
+    _before_load(model)
     body = {"model": model, "messages": messages, "tools": tools, "stream": False,
-            "keep_alive": config.OLLAMA_KEEP_ALIVE,
+            "keep_alive": _keep_alive_value(),
             "think": config.TOOL_THINK if think is None else bool(think),
             "options": {"temperature": temperature, "num_ctx": num_ctx, "num_predict": max_tokens}}
     try:
         r = requests.post(f"{base_url()}/api/chat", json=body, timeout=config.OLLAMA_TIMEOUT)
     except requests.RequestException as e:
         raise OllamaError(f"Ollama request failed: {e}") from e
+    finally:
+        _used[model] = time.monotonic()
     if r.status_code != 200:
         raise OllamaError(f"Ollama error {r.status_code}: {r.text[:300]}")
     return r.json().get("message") or {}
@@ -162,11 +197,11 @@ def chat(prompt, images=None, model=None, system=None, temperature=0.2,
     if images:
         user["images"] = [base64.b64encode(b).decode() for b in images]
     msgs.append(user)
-    _used.add(model)
+    _before_load(model)
     try:
         r = requests.post(
             f"{base_url()}/api/chat",
-            json={"model": model, "messages": msgs, "stream": False, "keep_alive": config.OLLAMA_KEEP_ALIVE,
+            json={"model": model, "messages": msgs, "stream": False, "keep_alive": _keep_alive_value(),
                   "options": {"temperature": temperature, "num_ctx": num_ctx,
                               "num_predict": max_tokens, "repeat_penalty": 1.15,
                               "repeat_last_n": 256}},
@@ -174,6 +209,8 @@ def chat(prompt, images=None, model=None, system=None, temperature=0.2,
         )
     except requests.RequestException as e:
         raise OllamaError(f"Ollama request failed: {e}") from e
+    finally:
+        _used[model] = time.monotonic()   # its keep-alive counts from the end of the request
     if r.status_code != 200:
         txt = r.text
         if "image" in txt.lower() and ("missing" in txt.lower() or "not support" in txt.lower()):
@@ -185,14 +222,19 @@ def chat(prompt, images=None, model=None, system=None, temperature=0.2,
 
 
 def unload_ours():
-    """Free the GPU memory MedVault's own Ollama models hold (keep_alive 0). Models other
-    programs loaded in the same Ollama are left alone. Never raises."""
-    for model in list(_used):
+    """Free the GPU memory MedVault's own Ollama models hold (keep_alive 0): only models it
+    used within the keep-alive window, so a model another program loaded since is left alone.
+    Never raises."""
+    window = _keep_alive_s(config.OLLAMA_KEEP_ALIVE)
+    now = time.monotonic()
+    for model, used_at in list(_used.items()):
+        _used.pop(model, None)
+        if now - used_at > window:
+            continue   # Ollama already let it go; if it is loaded now, someone else loaded it
         try:
             requests.post(f"{base_url()}/api/generate", json={"model": model, "keep_alive": 0}, timeout=15)
         except Exception:
             log.info("couldn't unload %s", model)
-        _used.discard(model)
 
 
 def model_vram_mb(model):

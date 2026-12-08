@@ -6,7 +6,11 @@ import webbrowser
 
 import uvicorn
 
-from medvault import app as appmod, config, db, importer, jobs, uploads, volume3d
+from medvault import gpu
+
+gpu.limit_process_threads()   # before numpy/SimpleITK start their thread pools: share the CPU
+
+from medvault import app as appmod, config, db, importer, jobs, uploads, volume3d  # noqa: E402
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s: %(message)s")
 

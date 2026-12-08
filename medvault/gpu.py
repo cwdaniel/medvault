@@ -3,18 +3,20 @@
 The graphics card is not MedVault's alone: the desktop, browsers, games and other AI programs
 use it too, and on Windows running out of GPU memory doesn't fail cleanly - the driver swaps to
 system RAM and the whole PC stutters. So before TotalSegmentator starts, MedVault
-  1. unloads the Ollama models it loaded itself (never other programs' models),
+  1. unloads the Ollama models it loaded itself recently (never other programs' models),
   2. waits until enough GPU memory is free (another program may be using it), and
   3. runs it with a capped number of CPU threads (config.THREADS),
-one TotalSegmentator at a time across the whole app.
+one TotalSegmentator at a time across the whole app (reserve()). Every Ollama request waits for
+a running TotalSegmentator and for room for its model first (ollama_client._before_load).
 """
+import contextlib
 import logging
 import os
 import subprocess
 import threading
 import time
 
-from . import config, ollama_client
+from . import config
 
 log = logging.getLogger("medvault.gpu")
 
@@ -58,6 +60,7 @@ def wait_for_room(need_mb, progress=None, sleep=time.sleep, now=time.monotonic, 
 def room_for_model(model, progress=None):
     """Before an Ollama model is loaded: wait until it fits on the GPU next to other programs
     (no wait when it is already loaded or its size is unknown)."""
+    from . import ollama_client
     need = ollama_client.model_vram_mb(model)
     if need > 0:
         wait_for_room(need, progress)
@@ -73,13 +76,42 @@ def thread_env():
     return env
 
 
-def run_totalseg(args, progress=None, timeout=None):
-    """TotalSegmentator with `args`, politely: see the module docstring. Returns the
-    CompletedProcess (check returncode)."""
-    n = str(config.THREADS)
-    cmd = [config.TOTALSEG_CMD, *args, "-nr", n, "-ns", n]
+@contextlib.contextmanager
+def reserve(progress=None):
+    """Hold the GPU for one TotalSegmentator run: the app-wide lock, MedVault's own recent Ollama
+    models unloaded, and enough free memory (raises GpuBusy after the wait limit). Do anything
+    destructive (clearing an old map) only inside, so a busy GPU never costs existing results."""
+    from . import ollama_client
     with _lock:
         ollama_client.unload_ours()
         wait_for_room(config.GPU_NEED_MB, progress)
-        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=thread_env(),
-                              creationflags=_NO_WINDOW)
+        yield
+
+
+def run_reserved(args, timeout=None):
+    """TotalSegmentator with `args`, inside reserve(). Thread-capped; its own helper-process
+    counts (resampling 1, saving 6) are only ever lowered, never raised. Returns the
+    CompletedProcess (check returncode)."""
+    n = config.THREADS
+    cmd = [config.TOTALSEG_CMD, *args, "-nr", str(min(n, 1)), "-ns", str(min(n, 6))]
+    return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=thread_env(),
+                          creationflags=_NO_WINDOW)
+
+
+def run_totalseg(args, progress=None, timeout=None):
+    """reserve() + run_reserved(): TotalSegmentator, politely (see the module docstring)."""
+    with reserve(progress):
+        return run_reserved(args, timeout)
+
+
+def limit_process_threads():
+    """Keep MedVault's own image work (SimpleITK registration, numpy) to config.THREADS too.
+    Called once at startup, before heavy libraries start their thread pools."""
+    n = str(config.THREADS)
+    for k in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
+        os.environ.setdefault(k, n)
+    try:
+        import SimpleITK as sitk
+        sitk.ProcessObject.SetGlobalDefaultNumberOfThreads(config.THREADS)
+    except Exception:
+        log.info("couldn't limit SimpleITK threads")

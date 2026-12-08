@@ -287,18 +287,20 @@ def totalseg_series(series_uid, progress=None):
     # new ct.nii.gz atomically, and let TotalSegmentator write to seg.partial so the 3D view
     # never builds labels from a half-written mask set.
     seg_tmp = rd / "seg.partial"
-    with volume3d.lock(series_uid):
-        volume3d.clear_labels(series_uid)
-        order = volume3d.write_ct(series_uid)
-        for d in (seg_dir, seg_tmp):
-            if d.exists():
-                shutil.rmtree(d)
-    cmd = [config.TOTALSEG_CMD, "-i", str(nii), "-o", str(seg_tmp), "--statistics"]
-    if config.TOTALSEG_FAST:
-        cmd.append("--fast")
-    if progress:
-        progress(0.15, f"TotalSegmentator mapping organs in {series['description']} (first run downloads models)")
-    proc = gpu.run_totalseg(cmd[1:], progress)
+    # GPU first: the old map is only cleared once there is room to make the new one
+    with gpu.reserve(progress):
+        with volume3d.lock(series_uid):
+            volume3d.clear_labels(series_uid)
+            order = volume3d.write_ct(series_uid)
+            for d in (seg_dir, seg_tmp):
+                if d.exists():
+                    shutil.rmtree(d)
+        cmd = [config.TOTALSEG_CMD, "-i", str(nii), "-o", str(seg_tmp), "--statistics"]
+        if config.TOTALSEG_FAST:
+            cmd.append("--fast")
+        if progress:
+            progress(0.15, f"TotalSegmentator mapping organs in {series['description']} (first run downloads models)")
+        proc = gpu.run_reserved(cmd[1:])
     if proc.returncode != 0:
         raise RuntimeError("TotalSegmentator failed: " + (proc.stderr or proc.stdout)[-800:])
     with volume3d.lock(series_uid):
@@ -445,19 +447,21 @@ def totalseg_mr_series(series_uid, progress=None):
     seg_dir, seg_tmp = rd / "seg", rd / "seg.partial"
     if progress:
         progress(0.05, f"Preparing {series['description']} for structure mapping")
-    with volume3d.lock(series_uid):
-        volume3d.clear_labels(series_uid)
-        vol = volume3d.ensure_volume(series_uid)
-        for d in (seg_dir, seg_tmp):
-            if d.exists():
-                shutil.rmtree(d)
-    cmd = [config.TOTALSEG_CMD, "-i", str(vol), "-o", str(seg_tmp), "-ta", "total_mr", "--statistics"]
-    if config.TOTALSEG_FAST:
-        cmd.append("--fast")
-    if progress:
-        progress(0.15, f"TotalSegmentator mapping structures in {series['description']} "
-                       "(first run downloads the MR models)")
-    proc = gpu.run_totalseg(cmd[1:], progress)
+    # GPU first: the old map is only cleared once there is room to make the new one
+    with gpu.reserve(progress):
+        with volume3d.lock(series_uid):
+            volume3d.clear_labels(series_uid)
+            vol = volume3d.ensure_volume(series_uid)
+            for d in (seg_dir, seg_tmp):
+                if d.exists():
+                    shutil.rmtree(d)
+        cmd = [config.TOTALSEG_CMD, "-i", str(vol), "-o", str(seg_tmp), "-ta", "total_mr", "--statistics"]
+        if config.TOTALSEG_FAST:
+            cmd.append("--fast")
+        if progress:
+            progress(0.15, f"TotalSegmentator mapping structures in {series['description']} "
+                           "(first run downloads the MR models)")
+        proc = gpu.run_reserved(cmd[1:])
     if proc.returncode != 0:
         raise RuntimeError("TotalSegmentator (MR) failed: " + (proc.stderr or proc.stdout)[-800:])
     with volume3d.lock(series_uid):

@@ -112,6 +112,7 @@ def ollama_calls(monkeypatch):
     monkeypatch.setattr(config, "OLLAMA_URLS", ["http://o:1"])
     ollama_client._reset_cache()
     ollama_client._used.clear()
+    monkeypatch.setattr(gpu, "room_for_model", lambda model, progress=None: None)
 
     def post(url, json=None, timeout=None):
         calls.append((url, json))
@@ -141,7 +142,7 @@ def test_unload_releases_only_models_medvault_used(ollama_calls):
 
 def test_unload_survives_ollama_being_down(monkeypatch):
     ollama_client._used.clear()
-    ollama_client._used.add("m1")
+    ollama_client._used["m1"] = ollama_client.time.monotonic()
 
     def post(*a, **k):
         raise requests.ConnectionError("down")
@@ -169,7 +170,8 @@ def test_run_totalseg_limits_threads_unloads_and_waits(monkeypatch):
     gpu.run_totalseg(["-i", "a.nii.gz", "-o", "out"])
     assert order == ["unload", ("wait", 5000), "run"]
     assert seen["cmd"][0] == config.TOTALSEG_CMD
-    assert seen["cmd"][-4:] == ["-nr", "7", "-ns", "7"]
+    # TotalSegmentator's own helper-process defaults (1 and 6) are only ever lowered, never raised
+    assert seen["cmd"][-4:] == ["-nr", "1", "-ns", "6"]
     for k in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "nnUNet_def_n_proc"):
         assert seen["env"][k] == "7"
 
@@ -239,3 +241,151 @@ def test_model_vram_zero_when_ollama_is_down(monkeypatch):
 
     monkeypatch.setattr(requests, "get", get)
     assert ollama_client.model_vram_mb("medgemma:27b") == 0
+
+
+def test_run_totalseg_lowers_helper_processes_on_small_settings(monkeypatch):
+    monkeypatch.setattr(config, "THREADS", 2)
+    monkeypatch.setattr(ollama_client, "unload_ours", lambda: None)
+    monkeypatch.setattr(gpu, "wait_for_room", lambda need, progress=None: None)
+    seen = {}
+    monkeypatch.setattr(gpu.subprocess, "run",
+                        lambda cmd, **kw: seen.setdefault("cmd", cmd) and subprocess.CompletedProcess(cmd, 0, "", ""))
+    gpu.run_totalseg(["-i", "a"])
+    assert seen["cmd"][-4:] == ["-nr", "1", "-ns", "2"]
+
+
+# --- a busy GPU never costs the existing maps, and ends the job's GPU work quickly ------------
+
+def _busy(*a, **k):
+    raise gpu.GpuBusy("The GPU stayed busy")
+
+
+@pytest.mark.parametrize("modality", ["CT", "MR"])
+def test_busy_gpu_keeps_the_existing_map(mv, monkeypatch, modality):
+    from conftest import phantom, write_series
+    from medvault import volume3d
+    write_series(mv, study_uid="SB", series_uid="UB", study_date="20260101", study_desc="X",
+                 series_desc="AX", volume=phantom(shape=(24, 32, 32)), spacing=(2, 1, 1), modality=modality)
+    seg = analysis._results_dir("UB") / "seg"
+    seg.mkdir(parents=True, exist_ok=True)
+    (seg / "liver.nii.gz").write_bytes(b"old map")
+    cleared = []
+    monkeypatch.setattr(analysis, "totalseg_available", lambda: True)
+    monkeypatch.setattr(volume3d, "clear_labels", lambda uid: cleared.append(uid))
+    monkeypatch.setattr(ollama_client, "unload_ours", lambda: None)
+    monkeypatch.setattr(gpu, "wait_for_room", _busy)
+    run = analysis.totalseg_series if modality == "CT" else analysis.totalseg_mr_series
+    with pytest.raises(gpu.GpuBusy):
+        run("UB")
+    assert (seg / "liver.nii.gz").read_bytes() == b"old map"
+    assert cleared == []
+
+
+def _two_ct_series(mv):
+    for uid, num in (("S1", 1), ("S2", 2)):
+        db.upsert_study("ST", patient_name="P", study_date="20260101", modalities="CT")
+        db.upsert_series(uid, "ST", mv / uid, modality="CT", description=uid, series_number=num)
+        db.set_series_count(uid, 10)
+
+
+def test_busy_gpu_ends_the_jobs_gpu_work_at_once(mv, monkeypatch):
+    _two_ct_series(mv)
+    calls = []
+
+    def totalseg(uid, p=None):
+        calls.append(("map", uid))
+        raise gpu.GpuBusy("The GPU stayed busy for 30 min")
+
+    monkeypatch.setattr(analysis, "totalseg_series", totalseg)
+    monkeypatch.setattr(analysis, "vision_series", lambda u, p=None: calls.append(("read", u)))
+    monkeypatch.setattr(analysis, "summarize_study", lambda *a, **k: calls.append("summary"))
+    monkeypatch.setattr(gpu, "room_for_model", lambda m, progress=None: calls.append(("room", m)))
+    jid = db.new_job("analyze", "ST")
+    jobs.run_analysis(jid, "ST", None, ("vision", "totalseg", "summary"))
+    assert calls == [("map", "S1")]               # one 30-minute wait, not one per series
+    job = db.one("SELECT status, message FROM jobs WHERE id=?", (jid,))
+    assert job["status"] == "error" and "GPU" in job["message"]
+
+
+def test_summary_waits_for_room_for_its_model(mv, monkeypatch):
+    _two_ct_series(mv)
+    order = []
+    monkeypatch.setattr(config, "TEXT_MODEL", "text-model")
+    monkeypatch.setattr(gpu, "room_for_model", lambda m, progress=None: order.append(("room", m)))
+    monkeypatch.setattr(analysis, "summarize_study", lambda *a, **k: order.append("summary"))
+    jobs.run_analysis(db.new_job("analyze", "ST"), "ST", None, ("summary",))
+    assert order == [("room", "text-model"), "summary"]
+
+
+def test_summary_skipped_when_its_model_wont_fit(mv, monkeypatch):
+    _two_ct_series(mv)
+    said = []
+    monkeypatch.setattr(gpu, "room_for_model", _busy)
+    monkeypatch.setattr(analysis, "summarize_study", lambda *a, **k: said.append("summary"))
+    jid = db.new_job("analyze", "ST")
+    jobs.run_analysis(jid, "ST", None, ("summary",))
+    assert said == []
+    assert db.one("SELECT status FROM jobs WHERE id=?", (jid,))["status"] == "error"
+
+
+# --- every Ollama call waits for a running mapping step and for room -------------------------
+
+class _RecLock:
+    def __init__(self, order):
+        self.order = order
+
+    def __enter__(self):
+        self.order.append("lock")
+
+    def __exit__(self, *a):
+        self.order.append("unlock")
+
+
+def test_chat_waits_for_mapping_and_room_before_loading(ollama_calls, monkeypatch):
+    order = []
+    monkeypatch.setattr(gpu, "_lock", _RecLock(order))
+    monkeypatch.setattr(gpu, "room_for_model", lambda m, progress=None: order.append(("room", m)))
+    real_post = requests.post
+    monkeypatch.setattr(requests, "post", lambda url, json=None, timeout=None: (order.append("post"),
+                                                                                real_post(url, json, timeout))[1])
+    ollama_client.chat("hi", model="m1")
+    ollama_client.chat_tools([{"role": "user", "content": "x"}], [], "m2")
+    assert order == ["lock", ("room", "m1"), "unlock", "post", "lock", ("room", "m2"), "unlock", "post"]
+
+
+# --- only unload what MedVault loaded recently ------------------------------------------------
+
+@pytest.mark.parametrize("value,secs", [("30s", 30), ("5m", 300), ("1h", 3600), ("0", 0), ("45", 45),
+                                        ("-1", float("inf")), ("1m30s", 90)])
+def test_keep_alive_seconds(value, secs):
+    assert ollama_client._keep_alive_s(value) == secs
+
+
+def test_unload_skips_models_whose_keep_alive_ran_out(ollama_calls, monkeypatch):
+    monkeypatch.setattr(config, "OLLAMA_KEEP_ALIVE", "30s")
+    clock = {"t": 1000.0}
+    monkeypatch.setattr(ollama_client.time, "monotonic", lambda: clock["t"])
+    ollama_client.chat("hi", model="old")
+    clock["t"] += 120                              # long gone from Ollama by itself
+    ollama_client.chat("hi", model="recent")
+    clock["t"] += 10
+    ollama_calls.clear()
+    ollama_client.unload_ours()
+    assert ollama_calls == [("http://o:1/api/generate", {"model": "recent", "keep_alive": 0})]
+
+
+# --- the app process itself keeps to the thread limit -----------------------------------------
+
+def test_process_thread_limits(monkeypatch):
+    import SimpleITK as sitk
+    before = sitk.ProcessObject.GetGlobalDefaultNumberOfThreads()
+    monkeypatch.setattr(config, "THREADS", 3)
+    for k in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"):
+        monkeypatch.delenv(k, raising=False)
+    try:
+        gpu.limit_process_threads()
+        assert sitk.ProcessObject.GetGlobalDefaultNumberOfThreads() == 3
+        import os
+        assert os.environ["OMP_NUM_THREADS"] == "3"
+    finally:
+        sitk.ProcessObject.SetGlobalDefaultNumberOfThreads(before)

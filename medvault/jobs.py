@@ -217,6 +217,7 @@ def run_analysis(jid, study_uid, series_uids, steps):
                 _ss_mark(ss_targets, jid)
         errors = []
         vision_dead = False
+        gpu_dead = False   # the GPU stayed busy (another program): skip the rest of the GPU work
         # Two passes, so each kind of GPU work happens once instead of swapping back and forth
         # per series: first every mapping step (TotalSegmentator, SynthSeg), then MedGemma
         # reads images (one model load, after the mapping models have left the GPU).
@@ -225,15 +226,21 @@ def run_analysis(jid, study_uid, series_uids, steps):
             def prog(frac, msg, k=k):
                 db.update_job(jid, progress=(k + frac) / n * (0.5 if reading else 0.95), message=msg)
 
-            if "totalseg" in steps:
+            if "totalseg" in steps and not gpu_dead:
                 try:
                     analysis.totalseg_series(s["series_uid"], prog)
+                except gpu.GpuBusy as e:
+                    errors.append(str(e))
+                    gpu_dead = True
                 except Exception as e:
                     log.exception("totalseg failed")
                     errors.append(f"TotalSegmentator ({s['description']}): {e}")
-            if s["series_uid"] in mr_targets:
+            if s["series_uid"] in mr_targets and not gpu_dead:
                 try:
                     analysis.totalseg_mr_series(s["series_uid"], prog)
+                except gpu.GpuBusy as e:
+                    errors.append(str(e))
+                    gpu_dead = True
                 except Exception as e:
                     log.exception("totalseg_mr failed")
                     errors.append(f"TotalSegmentator MR ({s['description']}): {e}")
@@ -244,6 +251,8 @@ def run_analysis(jid, study_uid, series_uids, steps):
                 except Exception as e:
                     log.exception("synthseg failed")
                     errors.append(f"SynthSeg ({s['description']}): {e}")
+        if gpu_dead:
+            reading = False
         if reading and series:
             try:   # the GPU is shared: wait until the reading model fits next to other programs
                 gpu.room_for_model(config.VISION_MODEL, lambda f, m: db.update_job(jid, progress=0.5, message=m))
@@ -257,15 +266,20 @@ def run_analysis(jid, study_uid, series_uids, steps):
             if not vision_dead:
                 try:
                     analysis.vision_series(s["series_uid"], prog)
-                except ollama_client.VisionUnsupported as e:
+                except (ollama_client.VisionUnsupported, gpu.GpuBusy) as e:
                     errors.append(str(e))
                     vision_dead = True
                 except Exception as e:
                     log.exception("vision failed")
                     errors.append(f"MedGemma ({s['description']}): {e}")
-        if "summary" in steps:
+        if "summary" in steps and not gpu_dead:
+            def sprog(f, m):
+                db.update_job(jid, progress=0.96, message=m)
             try:
-                analysis.summarize_study(study_uid, lambda f, m: db.update_job(jid, progress=0.96, message=m))
+                gpu.room_for_model(config.TEXT_MODEL, sprog)   # same rule as the reading model
+                analysis.summarize_study(study_uid, sprog)
+            except gpu.GpuBusy as e:
+                errors.append(f"Summary: {e}")
             except Exception as e:
                 errors.append(f"Summary: {e}")
         if errors:
