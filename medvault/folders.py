@@ -7,6 +7,8 @@ import string
 import sys
 from pathlib import Path
 
+from . import config
+
 # how many directory entries to look at when deciding whether a folder "looks like DICOM"
 _PEEK = 60
 # how many files to count in the current folder before saying "500+"
@@ -30,7 +32,10 @@ def _hidden(name):
 
 
 def roots():
-    """Top-level places to start browsing: drive letters on Windows, / and home elsewhere."""
+    """Top-level places to start browsing: MEDVAULT_BROWSE_ROOTS when set (Docker: /import),
+    else drive letters on Windows, / and home elsewhere."""
+    if config.BROWSE_ROOTS:
+        return [{"name": r, "path": r, "dicom": False} for r in config.BROWSE_ROOTS if os.path.isdir(r)]
     out = []
     if sys.platform == "win32":
         for letter in string.ascii_uppercase:

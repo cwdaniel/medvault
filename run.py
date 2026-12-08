@@ -34,7 +34,8 @@ def main():
     url = f"http://{config.HOST}:{config.PORT}"
     print(f"\n  MedVault is running at {url}\n  Data folder: {config.DATA_DIR}\n"
           f"  Close this window to stop.\n")
-    threading.Thread(target=lambda: (time.sleep(1.5), webbrowser.open(url)), daemon=True).start()
+    if config.OPEN_BROWSER:
+        threading.Thread(target=lambda: (time.sleep(1.5), webbrowser.open(url)), daemon=True).start()
     uvicorn.run(appmod.app, host=config.HOST, port=config.PORT, log_level="warning")
 
 

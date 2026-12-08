@@ -1,6 +1,7 @@
 """Minimal Ollama client (chat with optional images)."""
 import base64
 import logging
+import time
 
 import requests
 
@@ -19,11 +20,39 @@ class OllamaError(RuntimeError):
 
 _caps = {}  # model name -> capabilities list (None when the Ollama build doesn't report them)
 
+_base = (None, 0.0)   # (url that answered, time.monotonic() until which it is trusted)
+_BASE_TTL = 30
+
+
+def _reset_cache():
+    global _base
+    _base = (None, 0.0)
+
+
+def base_url():
+    """The Ollama to talk to. One configured URL: that one, no probing. Several (Docker): the
+    first that answers, remembered for 30 s; none answering: the first."""
+    global _base
+    urls = config.OLLAMA_URLS
+    if len(urls) == 1:
+        return urls[0]
+    url, until = _base
+    if url and time.monotonic() < until:
+        return url
+    for u in urls:
+        try:
+            requests.get(f"{u}/api/tags", timeout=2)
+        except Exception:
+            continue
+        _base = (u, time.monotonic() + _BASE_TTL)
+        return u
+    return urls[0]
+
 
 def installed():
     """Names of the installed models ([] when Ollama is down)."""
     try:
-        tags = requests.get(f"{config.OLLAMA_URL}/api/tags", timeout=5).json()
+        tags = requests.get(f"{base_url()}/api/tags", timeout=5).json()
     except Exception:
         return []
     return [m.get("name") for m in tags.get("models", []) if m.get("name")]
@@ -32,7 +61,7 @@ def installed():
 def capabilities(model):
     if model not in _caps:
         try:
-            info = requests.post(f"{config.OLLAMA_URL}/api/show", json={"model": model}, timeout=10).json()
+            info = requests.post(f"{base_url()}/api/show", json={"model": model}, timeout=10).json()
             _caps[model] = info.get("capabilities")
         except Exception:
             return None  # not cached: Ollama may just be busy
@@ -66,7 +95,7 @@ def chat_tools(messages, tools, model, think=None, temperature=0.2, num_ctx=3276
             "think": config.TOOL_THINK if think is None else bool(think),
             "options": {"temperature": temperature, "num_ctx": num_ctx, "num_predict": max_tokens}}
     try:
-        r = requests.post(f"{config.OLLAMA_URL}/api/chat", json=body, timeout=config.OLLAMA_TIMEOUT)
+        r = requests.post(f"{base_url()}/api/chat", json=body, timeout=config.OLLAMA_TIMEOUT)
     except requests.RequestException as e:
         raise OllamaError(f"Ollama request failed: {e}") from e
     if r.status_code != 200:
@@ -79,9 +108,10 @@ def status():
     out = {"ok": False, "vision_model": config.VISION_MODEL, "text_model": config.TEXT_MODEL,
            "vision_ok": False, "text_ok": False, "installed": [], "message": ""}
     try:
-        tags = requests.get(f"{config.OLLAMA_URL}/api/tags", timeout=5).json()
+        tags = requests.get(f"{base_url()}/api/tags", timeout=5).json()
     except Exception as e:
-        out["message"] = f"Ollama isn't reachable at {config.OLLAMA_URL} ({e.__class__.__name__}). Is it running?"
+        out["message"] = (f"Ollama isn't reachable at {' or '.join(config.OLLAMA_URLS)} "
+                          f"({e.__class__.__name__}). Is it running?")
         return out
     out["ok"] = True
     names = [m.get("name") for m in tags.get("models", [])]
@@ -96,7 +126,7 @@ def status():
     out["tool_model_wanted"] = config.TOOL_MODEL
     if has(config.VISION_MODEL):
         try:
-            info = requests.post(f"{config.OLLAMA_URL}/api/show",
+            info = requests.post(f"{base_url()}/api/show",
                                  json={"model": config.VISION_MODEL}, timeout=10).json()
             caps = info.get("capabilities")
             # Older Ollama builds don't report capabilities; assume yes and find out on first call.
@@ -131,7 +161,7 @@ def chat(prompt, images=None, model=None, system=None, temperature=0.2,
     msgs.append(user)
     try:
         r = requests.post(
-            f"{config.OLLAMA_URL}/api/chat",
+            f"{base_url()}/api/chat",
             json={"model": model, "messages": msgs, "stream": False,
                   "options": {"temperature": temperature, "num_ctx": num_ctx,
                               "num_predict": max_tokens, "repeat_penalty": 1.15,

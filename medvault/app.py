@@ -44,6 +44,12 @@ def classic():
     return FileResponse(STATIC / "index.html")
 
 
+@app.get("/api/health")
+def health():
+    """Liveness for Docker's healthcheck: answers without touching the database or Ollama."""
+    return {"ok": True}
+
+
 @app.get("/api/status")
 def status():
     return {

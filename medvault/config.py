@@ -8,6 +8,15 @@ def _env(name, default):
     return os.environ.get(name, default)
 
 
+def _list_env(value):
+    """"a, b,,c" -> ["a", "b", "c"]: comma lists work the same on Windows and Linux."""
+    return [v.strip() for v in (value or "").split(",") if v.strip()]
+
+
+def _ollama_urls():
+    return [u.rstrip("/") for u in _list_env(_env("OLLAMA_URL", "http://127.0.0.1:11434"))]         or ["http://127.0.0.1:11434"]
+
+
 # Where everything is stored: imported DICOMs, the database, AI outputs.
 DATA_DIR = Path(_env("MEDVAULT_DATA", r"C:\MedVault")).expanduser()
 LIBRARY_DIR = DATA_DIR / "library"      # organised copies: <study>/<series>/<instance>.dcm
@@ -17,9 +26,17 @@ DB_PATH = DATA_DIR / "medvault.db"
 # Dashboard address. 127.0.0.1 = only this PC can open it (keep it that way).
 HOST = _env("MEDVAULT_HOST", "127.0.0.1")
 PORT = int(_env("MEDVAULT_PORT", "8765"))
+# Open the dashboard in a browser on start (off in Docker: there is no browser in a container).
+OPEN_BROWSER = _env("MEDVAULT_OPEN_BROWSER", "1") == "1"
+# Folders the Import dialog's Browse list starts from (comma list). Empty = this PC's drives.
+# Docker sets /import (the drop folder); everything else comes in by browser upload.
+BROWSE_ROOTS = _list_env(_env("MEDVAULT_BROWSE_ROOTS", ""))
 
 # Ollama
-OLLAMA_URL = _env("OLLAMA_URL", "http://127.0.0.1:11434")
+# One URL, or a comma list tried in order (Docker: the in-compose Ollama, then the one on the
+# host); the first that answers is used (ollama_client.base_url).
+OLLAMA_URLS = _ollama_urls()
+OLLAMA_URL = OLLAMA_URLS[0]
 # Model that reads images. Must support vision. If your medgemma:27b tag is
 # text-only, the dashboard tells you and you can switch this to medgemma:4b.
 VISION_MODEL = _env("MEDVAULT_VISION_MODEL", "medgemma:27b")

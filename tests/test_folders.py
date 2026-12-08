@@ -53,3 +53,16 @@ def test_api_folders_and_status_without_watcher(mv, tmp_path):
     assert c.get("/api/folders").json()["folders"]
     st = c.get("/api/status").json()
     assert "watcher" not in st and "media" not in st
+
+
+def test_roots_override(monkeypatch, tmp_path):
+    from medvault import config
+    monkeypatch.setattr(config, "BROWSE_ROOTS", [str(tmp_path), str(tmp_path / "missing")])
+    r = folders.list_folder("")
+    assert r["folders"] == [{"name": str(tmp_path), "path": str(tmp_path), "dicom": False}]
+
+
+def test_roots_default_when_override_empty(monkeypatch):
+    from medvault import config
+    monkeypatch.setattr(config, "BROWSE_ROOTS", [])
+    assert folders.list_folder("")["folders"]
