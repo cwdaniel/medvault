@@ -24,3 +24,7 @@ docker/synthseg/license/license.txt
 
 # Personal design notes and plans (kept locally, never published)
 docs/superpowers/
+
+# Docker settings (copy of .env.example) and the optional import drop folder
+.env
+import/

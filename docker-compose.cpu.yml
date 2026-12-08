@@ -1,0 +1,10 @@
+# For PCs without an NVIDIA GPU. Use it on top of the main file:
+#   docker compose -f docker-compose.yml -f docker-compose.cpu.yml up -d --build
+# TotalSegmentator then runs on the CPU in its faster, lower-resolution mode (minutes per scan).
+services:
+  app:
+    deploy: !reset {}
+    environment:
+      MEDVAULT_TOTALSEG_FAST: "1"
+  ollama:
+    deploy: !reset {}

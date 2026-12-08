@@ -1,0 +1,36 @@
+# Keep the build context small and keep anything personal out of the image.
+.git
+.gitignore
+.dockerignore
+.superpowers
+.claude
+.venv
+**/__pycache__
+**/*.pyc
+.pytest_cache
+
+# web: dependencies and build output are made inside the image
+web/node_modules
+web/.next
+web/out
+web/tsconfig.tsbuildinfo
+
+# patient data and local settings: never in an image
+data/
+dev/
+import/
+config.env
+.env
+*.dcm
+*.db
+*.nii
+*.nii.gz
+*.npz
+*.npy
+
+# not needed to run the app
+docs/
+tests/
+docker/
+*.bat
+README.md

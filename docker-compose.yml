@@ -1,16 +1,56 @@
-# Local services for MedVault. Start once with:  docker compose up -d
-# (first time downloads the ~14 GB FreeSurfer image). Check: http://127.0.0.1:8771/health
-# Fixed project name: the same container whichever folder (checkout / worktree) it is run from
+# MedVault in Docker. Start everything with:   docker compose up -d --build
+# then open http://127.0.0.1:8765
+#
+#   app       the dashboard + AI pipeline (GPU TotalSegmentator)
+#   synthseg  FreeSurfer SynthSeg brain mapping (CPU; first build downloads ~14 GB)
+#   ollama    only with --profile ollama: an Ollama inside Docker, for PCs without one
+#
+# Settings: copy .env.example to .env and edit (optional). No NVIDIA GPU: see docker-compose.cpu.yml.
+# Fixed project name: the same containers and volumes whichever folder it is run from.
 name: medvault
 
 services:
+  app:
+    build: .
+    image: medvault-app
+    restart: unless-stopped
+    ports:
+      # this PC only by default: MedVault has no login
+      - "${MEDVAULT_BIND:-127.0.0.1}:${MEDVAULT_PORT:-8765}:8765"
+    environment:
+      # Ollama: the one inside Docker (--profile ollama) if running, else the one on this PC
+      OLLAMA_URL: "${OLLAMA_URL:-http://ollama:11434,http://host.docker.internal:11434}"
+      MEDVAULT_SYNTHSEG_URL: http://synthseg:8771
+      MEDVAULT_VISION_MODEL: "${MEDVAULT_VISION_MODEL:-medgemma:27b}"
+      MEDVAULT_TEXT_MODEL: "${MEDVAULT_TEXT_MODEL:-medgemma:27b}"
+      MEDVAULT_TOOL_MODEL: "${MEDVAULT_TOOL_MODEL:-qwen3.6:35b}"
+      MEDVAULT_AUTO_ANALYZE: "${MEDVAULT_AUTO_ANALYZE:-1}"
+      MEDVAULT_AUTO_SLICES: "${MEDVAULT_AUTO_SLICES:-6}"
+      MEDVAULT_TOTALSEG_FAST: "${MEDVAULT_TOTALSEG_FAST:-0}"
+    extra_hosts:
+      # lets the container reach programs on this PC (Ollama); built in on Docker Desktop, needed on Linux
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - data:/data                                   # scans, AI results, database
+      - totalseg:/models/totalseg                    # TotalSegmentator model weights (download once)
+      - "${MEDVAULT_IMPORT_DIR:-./import}:/import:ro"  # optional drop folder for very large imports
+    depends_on:
+      - synthseg
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+
   synthseg:
     build: ./docker/synthseg
     image: medvault-synthseg:fs8.2.0
     restart: unless-stopped
     ports:
-      # localhost only: no other machine can reach it, and scans never leave this PC
-      - "127.0.0.1:8771:8771"
+      # localhost only, for start.bat users; the app reaches it inside Docker as synthseg:8771
+      - "127.0.0.1:${MEDVAULT_SYNTHSEG_PORT:-8771}:8771"
     environment:
       # TensorFlow threads for mri_synthseg; empty = all CPU cores
       SYNTHSEG_THREADS: "${SYNTHSEG_THREADS:-}"
@@ -21,3 +61,43 @@ services:
     # CPU only, no GPU reservation: the TensorFlow bundled with FreeSurfer 8 has no kernels for
     # RTX 50-series cards (Blackwell, compute capability 12.0), so it would fail or fall back anyway.
     # On CPU a brain takes a few minutes.
+
+  ollama:
+    profiles: [ollama]
+    image: ollama/ollama
+    restart: unless-stopped
+    # no host port: avoids clashing with an Ollama already installed on this PC
+    volumes:
+      - ollama:/root/.ollama
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 10s
+      timeout: 10s
+      retries: 30
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+
+  # one-shot: downloads the models MedVault uses into the Docker Ollama (skips ones it has)
+  ollama-pull:
+    profiles: [ollama]
+    image: ollama/ollama
+    restart: "no"
+    depends_on:
+      ollama:
+        condition: service_healthy
+    environment:
+      OLLAMA_HOST: ollama:11434
+      MODELS: "${MEDVAULT_VISION_MODEL:-medgemma:27b} ${MEDVAULT_TEXT_MODEL:-medgemma:27b} ${MEDVAULT_TOOL_MODEL:-qwen3.6:35b}"
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - 'for m in $$(echo $$MODELS | tr " " "\n" | sort -u); do echo "pulling $$m"; ollama pull "$$m" || exit 1; done'
+
+volumes:
+  data:
+  totalseg:
+  ollama:
