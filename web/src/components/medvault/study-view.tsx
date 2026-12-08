@@ -102,13 +102,33 @@ function Summary() {
 
 function SeriesStrip({ row = false }: { row?: boolean }) {
   const { study, series, openSeries } = useMV()
+  // desktop: how many series sit below the visible part of the panel (it is easy to miss that
+  // the panel scrolls or that the divider under it can be dragged down)
+  const boxRef = React.useRef<HTMLDivElement>(null)
+  const [below, setBelow] = React.useState(0)
+  React.useEffect(() => {
+    const box = boxRef.current
+    if (row || !box) return
+    const count = () => {
+      const bottom = box.getBoundingClientRect().bottom
+      setBelow(Array.from(box.querySelectorAll("[data-series]"))
+        .filter((b) => b.getBoundingClientRect().top + 40 > bottom).length)
+    }
+    count()
+    const ro = new ResizeObserver(count)
+    ro.observe(box)
+    box.addEventListener("scroll", count)
+    return () => { ro.disconnect(); box.removeEventListener("scroll", count) }
+  }, [row, study])
   if (!study) return null
   return (
-    <div className={row ? "p-3" : "h-full overflow-auto p-3"}>
-      <div className="mb-2 px-1 text-xs font-medium tracking-wide text-muted-foreground uppercase">Series{row && " — tap one to view it"}</div>
+    <div ref={boxRef} className={row ? "p-3" : "relative h-full overflow-auto p-3"}>
+      <div className="mb-2 px-1 text-xs font-medium tracking-wide text-muted-foreground uppercase">
+        Series · {study.series.length}{row && " — tap one to view it"}
+      </div>
       <div className={row ? "flex snap-x gap-2.5 overflow-x-auto pb-1" : "grid grid-cols-[repeat(auto-fill,minmax(118px,1fr))] gap-2.5"}>
         {study.series.map((s) => (
-          <button key={s.series_uid} title={s.description || ""} onClick={() => openSeries(s.series_uid)}
+          <button key={s.series_uid} data-series title={s.description || ""} onClick={() => openSeries(s.series_uid)}
             className={cn("relative rounded-lg border-2 border-transparent bg-card p-1 text-left transition-colors hover:border-muted-foreground/40",
               row && "w-28 shrink-0 snap-start",
               series?.series_uid === s.series_uid && "border-info hover:border-info", s.hidden && "opacity-40")}>
@@ -120,6 +140,12 @@ function SeriesStrip({ row = false }: { row?: boolean }) {
           </button>
         ))}
       </div>
+      {below > 0 && (
+        <button type="button" onClick={() => boxRef.current?.scrollBy({ top: boxRef.current.clientHeight * 0.8, behavior: "smooth" })}
+          className="sticky bottom-0 mt-2 w-full rounded-md border bg-background/95 px-2 py-1 text-[12px] text-muted-foreground shadow-sm hover:text-foreground">
+          ↓ {below} more series — scroll, or drag the divider below down
+        </button>
+      )}
     </div>
   )
 }

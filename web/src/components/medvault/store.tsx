@@ -14,6 +14,9 @@ import { locateMeasurement, type MeasureTool } from "@/lib/measure-api"
 import type { FlyInit } from "./fly/state"
 import { sendAssistant, type AssistantContext, type ViewerOp } from "@/lib/assistant-api"
 
+/** Series that hold paperwork, screenshots or reports rather than scan images. */
+const NOT_SCANS = new Set(["OT", "DOC", "SR", "PR", "KO", "SC"])
+
 export type View =
   | { kind: "empty" } | { kind: "study" } | { kind: "chat" }
   | { kind: "compare"; setId?: number } | { kind: "report"; reportId?: number } | { kind: "questions" }
@@ -239,7 +242,9 @@ export function MVProvider({ children }: { children: React.ReactNode }) {
       setView({ kind: "study" })
       const visible = st.series.filter((s) => !s.hidden && s.num_files > 0)
       const has = (u?: string | null) => !!u && st.series.some((s) => s.series_uid === u)
-      const first = has(want) ? want : has(prevSeries) ? prevSeries : (visible[0] || st.series[0])?.series_uid
+      // open on the first real scan, not scanned paperwork / screenshots / reports
+      const scan = visible.find((s) => !NOT_SCANS.has((s.modality || "").toUpperCase()))
+      const first = has(want) ? want : has(prevSeries) ? prevSeries : (scan || visible[0] || st.series[0])?.series_uid
       if (first) await openSeries(first, keepSeries)
       else setSeries(null)
     } catch (e) { toast.error(`Couldn't open study: ${(e as Error).message}`) }
