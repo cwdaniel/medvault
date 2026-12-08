@@ -68,6 +68,17 @@ In PowerShell write `-v "${PWD}:/backup"` instead of `-v "%cd%":/backup`; on Lin
 **MedVault has no login.** It listens on this PC only (`127.0.0.1`). Don't make it reachable
 from other machines unless you put your own access control in front of it.
 
+### Sharing the PC
+
+MedVault shares the CPU and the graphics card with everything else you run:
+- Organ and brain mapping use **half your CPU threads** by default (`MEDVAULT_THREADS` in
+  `.env`; `MEDVAULT_CPUS` adds a hard ceiling per container).
+- Before organ mapping, MedVault unloads the AI models **it** loaded in Ollama (never other
+  programs' models) and waits until enough GPU memory is free. While another program holds
+  the GPU, Activity says "Waiting for the GPU"; after 30 minutes it skips that step.
+- AI models are released 30 seconds after use (`MEDVAULT_OLLAMA_KEEP_ALIVE`).
+- A study is mapped first, then MedGemma reads it, so the two never share the GPU.
+
 ### Ollama on this PC isn't found
 
 MedVault in Docker reaches the Ollama on this PC at `host.docker.internal:11434`. If the

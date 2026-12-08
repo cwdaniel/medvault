@@ -27,6 +27,13 @@ services:
       MEDVAULT_AUTO_ANALYZE: "${MEDVAULT_AUTO_ANALYZE:-1}"
       MEDVAULT_AUTO_SLICES: "${MEDVAULT_AUTO_SLICES:-6}"
       MEDVAULT_TOTALSEG_FAST: "${MEDVAULT_TOTALSEG_FAST:-0}"
+      # sharing the PC: CPU threads (empty = half the CPUs), Ollama keep-alive, GPU room
+      MEDVAULT_THREADS: "${MEDVAULT_THREADS:-}"
+      MEDVAULT_OLLAMA_KEEP_ALIVE: "${MEDVAULT_OLLAMA_KEEP_ALIVE:-30s}"
+      MEDVAULT_GPU_NEED_MB: "${MEDVAULT_GPU_NEED_MB:-6000}"
+      MEDVAULT_GPU_WAIT_MIN: "${MEDVAULT_GPU_WAIT_MIN:-30}"
+    # hard CPU ceiling for the container (0 = none; the thread settings above already hold it back)
+    cpus: ${MEDVAULT_CPUS:-0}
     extra_hosts:
       # lets the container reach programs on this PC (Ollama); built in on Docker Desktop, needed on Linux
       - "host.docker.internal:host-gateway"
@@ -52,9 +59,10 @@ services:
       # localhost only, for start.bat users; the app reaches it inside Docker as synthseg:8771
       - "127.0.0.1:${MEDVAULT_SYNTHSEG_PORT:-8771}:8771"
     environment:
-      # TensorFlow threads for mri_synthseg; empty = all CPU cores
-      SYNTHSEG_THREADS: "${SYNTHSEG_THREADS:-}"
+      # TensorFlow threads for mri_synthseg; empty = MEDVAULT_THREADS, else half the CPU cores
+      SYNTHSEG_THREADS: "${SYNTHSEG_THREADS:-${MEDVAULT_THREADS:-}}"
       SYNTHSEG_TIMEOUT: "${SYNTHSEG_TIMEOUT:-3600}"
+    cpus: ${MEDVAULT_CPUS:-0}
     volumes:
       # optional FreeSurfer license.txt (see docker/synthseg/license/README.txt)
       - ./docker/synthseg/license:/license:ro

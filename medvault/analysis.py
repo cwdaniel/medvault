@@ -14,13 +14,12 @@ import json
 import logging
 import re
 import shutil
-import subprocess
 import time
 from pathlib import Path
 
 import numpy as np
 
-from . import config, db, imaging, ollama_client, volume3d
+from . import config, db, gpu, imaging, ollama_client, volume3d
 from .importer import _safe
 
 log = logging.getLogger("medvault.analysis")
@@ -299,8 +298,7 @@ def totalseg_series(series_uid, progress=None):
         cmd.append("--fast")
     if progress:
         progress(0.15, f"TotalSegmentator mapping organs in {series['description']} (first run downloads models)")
-    proc = subprocess.run(cmd, capture_output=True, text=True,
-                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    proc = gpu.run_totalseg(cmd[1:], progress)
     if proc.returncode != 0:
         raise RuntimeError("TotalSegmentator failed: " + (proc.stderr or proc.stdout)[-800:])
     with volume3d.lock(series_uid):
@@ -459,8 +457,7 @@ def totalseg_mr_series(series_uid, progress=None):
     if progress:
         progress(0.15, f"TotalSegmentator mapping structures in {series['description']} "
                        "(first run downloads the MR models)")
-    proc = subprocess.run(cmd, capture_output=True, text=True,
-                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    proc = gpu.run_totalseg(cmd[1:], progress)
     if proc.returncode != 0:
         raise RuntimeError("TotalSegmentator (MR) failed: " + (proc.stderr or proc.stdout)[-800:])
     with volume3d.lock(series_uid):

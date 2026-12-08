@@ -20,6 +20,7 @@ class OllamaError(RuntimeError):
 
 _caps = {}  # model name -> capabilities list (None when the Ollama build doesn't report them)
 
+_used = set()   # models MedVault itself has loaded in Ollama: the only ones it ever unloads
 _base = (None, 0.0)   # (url that answered, time.monotonic() until which it is trusted)
 _BASE_TTL = 30
 
@@ -91,7 +92,9 @@ def tool_model(names=None):
 def chat_tools(messages, tools, model, think=None, temperature=0.2, num_ctx=32768, max_tokens=2500):
     """One tool-calling turn: the model's reply message ({role, content, tool_calls?}). `think`
     defaults to config.TOOL_THINK (thinking models reason before choosing a tool)."""
+    _used.add(model)
     body = {"model": model, "messages": messages, "tools": tools, "stream": False,
+            "keep_alive": config.OLLAMA_KEEP_ALIVE,
             "think": config.TOOL_THINK if think is None else bool(think),
             "options": {"temperature": temperature, "num_ctx": num_ctx, "num_predict": max_tokens}}
     try:
@@ -159,10 +162,11 @@ def chat(prompt, images=None, model=None, system=None, temperature=0.2,
     if images:
         user["images"] = [base64.b64encode(b).decode() for b in images]
     msgs.append(user)
+    _used.add(model)
     try:
         r = requests.post(
             f"{base_url()}/api/chat",
-            json={"model": model, "messages": msgs, "stream": False,
+            json={"model": model, "messages": msgs, "stream": False, "keep_alive": config.OLLAMA_KEEP_ALIVE,
                   "options": {"temperature": temperature, "num_ctx": num_ctx,
                               "num_predict": max_tokens, "repeat_penalty": 1.15,
                               "repeat_last_n": 256}},
@@ -178,3 +182,30 @@ def chat(prompt, images=None, model=None, system=None, temperature=0.2,
                 f"and set MEDVAULT_VISION_MODEL in config.env.")
         raise OllamaError(f"Ollama error {r.status_code}: {txt[:300]}")
     return r.json().get("message", {}).get("content", "").strip()
+
+
+def unload_ours():
+    """Free the GPU memory MedVault's own Ollama models hold (keep_alive 0). Models other
+    programs loaded in the same Ollama are left alone. Never raises."""
+    for model in list(_used):
+        try:
+            requests.post(f"{base_url()}/api/generate", json={"model": model, "keep_alive": 0}, timeout=15)
+        except Exception:
+            log.info("couldn't unload %s", model)
+        _used.discard(model)
+
+
+def model_vram_mb(model):
+    """GPU memory (MB) loading `model` would take now: 0 when it is already loaded (or Ollama
+    can't say), else its size on disk, which is about what it needs on the GPU."""
+    try:
+        loaded = requests.get(f"{base_url()}/api/ps", timeout=5).json().get("models", [])
+        if any(m.get("name") in (model, f"{model}:latest") for m in loaded):
+            return 0
+        tags = requests.get(f"{base_url()}/api/tags", timeout=5).json().get("models", [])
+    except Exception:
+        return 0
+    for m in tags:
+        if m.get("name") in (model, f"{model}:latest"):
+            return int((m.get("size") or 0) / 1e6)
+    return 0

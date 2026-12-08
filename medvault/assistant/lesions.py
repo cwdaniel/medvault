@@ -10,7 +10,6 @@ Brain MRI, spine MRI and X-rays have no finder: tasks_for() returns [] and the t
 import logging
 import re
 import shutil
-import subprocess
 import tempfile
 import threading
 from pathlib import Path
@@ -19,7 +18,7 @@ import nibabel as nib
 import numpy as np
 from scipy import ndimage
 
-from .. import config, db, volume3d
+from .. import config, db, gpu, volume3d
 from ..measure import store
 from ..measure.api import PALETTE, _save_mask
 from ..measure.volume import widths_mm
@@ -82,8 +81,7 @@ def run_task(nii_path, task, out_dir):
         raise RuntimeError("TotalSegmentator is not installed (see README step 4).")
     cmd = [config.TOTALSEG_CMD, "-i", str(nii_path), "-o", str(out_dir), "-ta", task]
     with _lock:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=TIMEOUT_S,
-                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        proc = gpu.run_totalseg(cmd[1:], timeout=TIMEOUT_S)
     if proc.returncode != 0:
         raise RuntimeError("TotalSegmentator failed: " + (proc.stderr or proc.stdout)[-600:])
 

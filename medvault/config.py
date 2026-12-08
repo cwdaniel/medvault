@@ -13,6 +13,18 @@ def _list_env(value):
     return [v.strip() for v in (value or "").split(",") if v.strip()]
 
 
+def _threads(value, cpus):
+    """CPU threads MedVault's heavy steps may use: MEDVAULT_THREADS, else half the CPUs (min 1),
+    so the rest of the PC stays responsive while a scan is mapped."""
+    try:
+        n = int((value or "").strip())
+        if n > 0:
+            return n
+    except ValueError:
+        pass
+    return max(1, (cpus or 1) // 2)
+
+
 def _ollama_urls():
     return [u.rstrip("/") for u in _list_env(_env("OLLAMA_URL", "http://127.0.0.1:11434"))]         or ["http://127.0.0.1:11434"]
 
@@ -49,6 +61,17 @@ TOOL_MODEL = _env("MEDVAULT_TOOL_MODEL", "qwen3.6:35b")
 # on a fast GPU). Set MEDVAULT_TOOL_THINK=0 for a quicker, less careful assistant.
 TOOL_THINK = _env("MEDVAULT_TOOL_THINK", "1") == "1"
 OLLAMA_TIMEOUT = int(_env("MEDVAULT_OLLAMA_TIMEOUT", "600"))
+# How long Ollama keeps a model in GPU memory after MedVault last used it ("30s", "5m", "0").
+# Short: the GPU is shared with the rest of the PC. MedVault also unloads its own models before
+# TotalSegmentator runs (ollama_client.unload_ours).
+OLLAMA_KEEP_ALIVE = _env("MEDVAULT_OLLAMA_KEEP_ALIVE", "30s")
+
+# Sharing the PC. CPU threads for TotalSegmentator (and the default for SynthSeg's service).
+THREADS = _threads(_env("MEDVAULT_THREADS", ""), os.cpu_count())
+# GPU memory (MB) TotalSegmentator needs free before it starts; while other programs hold more,
+# MedVault waits (shown in Activity) for up to GPU_WAIT_S, then gives up on that step.
+GPU_NEED_MB = int(_env("MEDVAULT_GPU_NEED_MB", "6000"))
+GPU_WAIT_S = int(_env("MEDVAULT_GPU_WAIT_MIN", "30")) * 60
 
 # How many images per series get sent to the vision model automatically.
 AUTO_SLICES_PER_SERIES = int(_env("MEDVAULT_AUTO_SLICES", "6"))
@@ -65,7 +88,7 @@ TOTALSEG_FAST = _env("MEDVAULT_TOTALSEG_FAST", "0") == "1"
 SYNTHSEG_URL = _env("MEDVAULT_SYNTHSEG_URL", "http://127.0.0.1:8771").rstrip("/")
 # Seconds to wait for one brain (CPU: a few minutes; the service itself stops at 3600 s)
 SYNTHSEG_TIMEOUT = int(_env("MEDVAULT_SYNTHSEG_TIMEOUT", "3900"))
-# CPU threads per brain; 0 = the service decides (SYNTHSEG_THREADS, default all cores)
+# CPU threads per brain; 0 = the service decides (SYNTHSEG_THREADS, default half the cores)
 SYNTHSEG_THREADS = int(_env("MEDVAULT_SYNTHSEG_THREADS", "0"))
 
 

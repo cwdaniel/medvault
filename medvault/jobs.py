@@ -6,7 +6,7 @@ import shutil
 import threading
 import traceback
 
-from . import analysis, config, db, importer, meshes, ollama_client, synthseg
+from . import analysis, config, db, gpu, importer, meshes, ollama_client, synthseg
 
 log = logging.getLogger("medvault.jobs")
 
@@ -217,9 +217,13 @@ def run_analysis(jid, study_uid, series_uids, steps):
                 _ss_mark(ss_targets, jid)
         errors = []
         vision_dead = False
+        # Two passes, so each kind of GPU work happens once instead of swapping back and forth
+        # per series: first every mapping step (TotalSegmentator, SynthSeg), then MedGemma
+        # reads images (one model load, after the mapping models have left the GPU).
+        reading = "vision" in steps
         for k, s in enumerate(series):
             def prog(frac, msg, k=k):
-                db.update_job(jid, progress=(k + frac) / n * 0.95, message=msg)
+                db.update_job(jid, progress=(k + frac) / n * (0.5 if reading else 0.95), message=msg)
 
             if "totalseg" in steps:
                 try:
@@ -240,7 +244,17 @@ def run_analysis(jid, study_uid, series_uids, steps):
                 except Exception as e:
                     log.exception("synthseg failed")
                     errors.append(f"SynthSeg ({s['description']}): {e}")
-            if "vision" in steps and not vision_dead:
+        if reading and series:
+            try:   # the GPU is shared: wait until the reading model fits next to other programs
+                gpu.room_for_model(config.VISION_MODEL, lambda f, m: db.update_job(jid, progress=0.5, message=m))
+            except gpu.GpuBusy as e:
+                errors.append(f"MedGemma: {e}")
+                vision_dead = True
+        for k, s in enumerate(series if reading else []):
+            def prog(frac, msg, k=k):
+                db.update_job(jid, progress=0.5 + (k + frac) / n * 0.45, message=msg)
+
+            if not vision_dead:
                 try:
                     analysis.vision_series(s["series_uid"], prog)
                 except ollama_client.VisionUnsupported as e:

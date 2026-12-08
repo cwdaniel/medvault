@@ -353,7 +353,7 @@ class SynthSegError(RuntimeError):
 
 def _post(data):
     url = config.SYNTHSEG_URL + "/segment?parc=1&robust=1"
-    if config.SYNTHSEG_THREADS > 0:  # else the service's SYNTHSEG_THREADS (default: all CPUs)
+    if config.SYNTHSEG_THREADS > 0:  # else the service's SYNTHSEG_THREADS (default: half the CPUs)
         url += f"&threads={config.SYNTHSEG_THREADS}"
     req = urllib.request.Request(url, data=data, method="POST",
                                  headers={"Content-Type": "application/octet-stream"})

@@ -27,7 +27,7 @@ Protocol (all on 127.0.0.1:8771 - docker-compose.yml publishes the port on local
 mri_synthseg runs in its own process group; on timeout or when the server is stopped (SIGTERM,
 `docker compose down`) the whole group is killed. Every job works in its own temporary folder,
 deleted afterwards whatever happens; nothing is kept in the
-container. Settings (environment): SYNTHSEG_THREADS (default: all CPUs),
+container. Settings (environment): SYNTHSEG_THREADS (default: half the CPUs),
 SYNTHSEG_TIMEOUT (default 3600 s), SYNTHSEG_PORT (8771), SYNTHSEG_HOST (0.0.0.0 inside the
 container; the compose file is what keeps it on localhost), SYNTHSEG_CMD (mri_synthseg),
 SYNTHSEG_MAX_MB (upload limit, default 1024), FS_LICENSE (optional, see README).
@@ -69,7 +69,8 @@ def _default_threads():
             return n
     except ValueError:
         pass
-    return os.cpu_count() or 1
+    # half the CPUs: a brain map must not take the whole PC (the rest stays responsive)
+    return max(1, (os.cpu_count() or 1) // 2)
 
 
 THREADS = _default_threads()

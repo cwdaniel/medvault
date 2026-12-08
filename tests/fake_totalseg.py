@@ -56,6 +56,8 @@ def main():
     ap.add_argument("--statistics", action="store_true")
     ap.add_argument("--fast", action="store_true")
     ap.add_argument("-ta", "--task", default="total")
+    ap.add_argument("-nr", "--nr_thr_resamp", type=int, default=1)
+    ap.add_argument("-ns", "--nr_thr_saving", type=int, default=6)
     a = ap.parse_args()
     if a.task in LESION_TASKS:
         return lesions(a)

@@ -22,3 +22,13 @@ def mv(tmp_path, monkeypatch):
     yield tmp_path
     imaging._index_cache.clear()
     imaging._load_file.cache_clear()
+
+
+@pytest.fixture(autouse=True)
+def _gpu_always_has_room(request, monkeypatch):
+    """Tests never wait on this PC's real GPU or ask its real Ollama for model sizes
+    (test_resources exercises the waiting itself)."""
+    from medvault import config, gpu
+    monkeypatch.setattr(config, "GPU_NEED_MB", 0)
+    if request.module.__name__ != "test_resources":
+        monkeypatch.setattr(gpu, "room_for_model", lambda model, progress=None: None)
