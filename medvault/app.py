@@ -7,7 +7,7 @@ from pathlib import Path
 from fastapi import Body, FastAPI, HTTPException
 from fastapi.responses import FileResponse, JSONResponse, Response
 
-from . import analysis, config, db, folders, imaging, jobs, ollama_client, synthseg, volume3d, volume3d_api
+from . import analysis, config, db, folders, imaging, jobs, ollama_client, synthseg, uploads, volume3d, volume3d_api
 from .assistant import agent as assistant_agent, api as assistant_api
 from .compare import api as compare_api, store as compare_store
 from .measure import api as measure_api, store as measure_store
@@ -336,6 +336,7 @@ app.include_router(volume3d_api.router)
 app.include_router(tags_api.router)
 app.include_router(measure_api.router)
 app.include_router(views_api.router)
+app.include_router(uploads.router)
 
 # Static files of the built dashboard (JS/CSS under /_next, favicon...). Mounted last so the
 # API routes above always win.

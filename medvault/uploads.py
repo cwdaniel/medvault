@@ -1,0 +1,130 @@
+"""Folder upload from the browser: the Import dialog's "Choose folder…" sends a picked folder
+(a CD drive, a USB stick, any folder) one file at a time, then asks for it to be imported.
+
+Files are staged under DATA_DIR/incoming/<batch id>/ keeping their relative paths, then handed
+to the normal import job, which copies them into the library and deletes the staging folder.
+This is how scans get in when MedVault runs in Docker (it can't see the PC's drives), and it
+works the same with start.bat.
+
+Routes:
+  GET    /api/uploads/rules           which files the browser should skip (the importer's rules)
+  POST   /api/uploads                 -> {id}: a new, empty batch
+  PUT    /api/uploads/{id}/files?path=<relative path>   body = the file's bytes
+  POST   /api/uploads/{id}/import     {label, auto_analyze} -> {job}
+  DELETE /api/uploads/{id}            cancel: remove the batch
+"""
+import logging
+import re
+import shutil
+import time
+import uuid
+from pathlib import Path
+
+from fastapi import APIRouter, Body, HTTPException, Request
+
+from . import config, importer, jobs
+
+log = logging.getLogger("medvault.uploads")
+router = APIRouter()
+
+_ID = re.compile(r"^[0-9a-f]{32}$")
+QUEUED = ".queued"   # marker: the batch now belongs to an import job
+
+
+def incoming():
+    return config.DATA_DIR / "incoming"
+
+
+def _batch(bid):
+    if not _ID.match(bid or ""):
+        raise HTTPException(404, "No such upload")
+    d = incoming() / bid
+    if not d.is_dir():
+        raise HTTPException(404, "No such upload")
+    return d
+
+
+def _queued(d):
+    return (d / QUEUED).exists()
+
+
+def _target(d, rel):
+    """The file path for `rel` inside batch folder d, or 400 when it isn't a plain relative path."""
+    parts = (rel or "").split("/")
+    if (not rel or "\\" in rel or ":" in rel or rel.startswith("/")
+            or any(p in ("", ".", "..") for p in parts) or rel == QUEUED):
+        raise HTTPException(400, "Bad file path")
+    t = (d / Path(*parts)).resolve()
+    if d.resolve() not in t.parents:
+        raise HTTPException(400, "Bad file path")
+    return t
+
+
+def clean_stale(max_age_s=86400):
+    """Remove batches nobody has touched for max_age_s (an upload abandoned mid-way, or a queued
+    import lost to a restart). Returns how many were removed."""
+    root, n = incoming(), 0
+    if not root.is_dir():
+        return 0
+    cutoff = time.time() - max_age_s
+    for d in root.iterdir():
+        try:
+            if d.is_dir() and d.stat().st_mtime < cutoff:
+                shutil.rmtree(d, ignore_errors=True)
+                n += 1
+        except OSError:
+            continue
+    if n:
+        log.info("removed %d stale upload batches", n)
+    return n
+
+
+@router.get("/api/uploads/rules")
+def rules():
+    return {"skip_ext": sorted(importer.SKIP_EXT), "skip_names": sorted(importer.SKIP_NAMES),
+            "skip_dirs": sorted(importer.SKIP_DIRS), "min_bytes": importer.MIN_BYTES}
+
+
+@router.post("/api/uploads")
+def create():
+    bid = uuid.uuid4().hex
+    (incoming() / bid).mkdir(parents=True)
+    return {"id": bid}
+
+
+@router.put("/api/uploads/{bid}/files")
+async def put_file(bid: str, request: Request, path: str = ""):
+    d = _batch(bid)
+    if _queued(d):
+        raise HTTPException(409, "This upload is already being imported")
+    t = _target(d, path)
+    t.parent.mkdir(parents=True, exist_ok=True)
+    n = 0
+    with open(t, "wb") as f:
+        async for chunk in request.stream():
+            f.write(chunk)
+            n += len(chunk)
+    d.touch()   # activity: keeps clean_stale away from a slow upload
+    return {"ok": True, "bytes": n}
+
+
+@router.post("/api/uploads/{bid}/import")
+def start_import(bid: str, body: dict = Body(default={})):
+    d = _batch(bid)
+    if _queued(d):
+        raise HTTPException(409, "This upload is already being imported")
+    if not any(p.is_file() for p in d.rglob("*")):
+        raise HTTPException(400, "Nothing was uploaded")
+    (d / QUEUED).touch()
+    job = jobs.enqueue_import(d, body.get("label") or "Uploaded folder", body.get("auto_analyze"),
+                              cleanup=True)
+    return {"job": job}
+
+
+@router.delete("/api/uploads/{bid}")
+def cancel(bid: str):
+    d = _batch(bid)
+    if _queued(d):
+        raise HTTPException(409, "This upload is already being imported")
+    shutil.rmtree(d, ignore_errors=True)
+    return {"ok": True}

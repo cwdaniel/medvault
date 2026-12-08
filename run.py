@@ -6,7 +6,7 @@ import webbrowser
 
 import uvicorn
 
-from medvault import app as appmod, config, db, importer, jobs, volume3d
+from medvault import app as appmod, config, db, importer, jobs, uploads, volume3d
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s: %(message)s")
 
@@ -24,6 +24,7 @@ def _backfill_3d():
 
 def main():
     db.init()
+    uploads.clean_stale()
     try:
         importer.backfill_demographics()
     except Exception:

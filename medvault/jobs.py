@@ -2,6 +2,7 @@
 thing at a time and a new CD can be copied while the AI is busy)."""
 import logging
 import queue
+import shutil
 import threading
 import traceback
 
@@ -49,9 +50,11 @@ def _mr_done(jid):
             del _mr_pending[u]
 
 
-def enqueue_import(path, label=None, auto_analyze=None):
+def enqueue_import(path, label=None, auto_analyze=None, cleanup=False):
+    """cleanup: delete `path` once the import has finished (an uploaded batch's staging folder)."""
     jid = db.new_job("import", label or str(path), "Waiting to import")
-    _import_q.put((jid, str(path), label, config.AUTO_ANALYZE if auto_analyze is None else auto_analyze))
+    _import_q.put((jid, str(path), label, config.AUTO_ANALYZE if auto_analyze is None else auto_analyze,
+                   cleanup))
     return jid
 
 
@@ -138,27 +141,33 @@ def enqueue_segment(study_uid, series_uid):
         raise
 
 
+def _run_import(jid, path, label, auto, cleanup=False):
+    try:
+        db.update_job(jid, "running", f"Reading {label or path}")
+
+        def prog(done, total, msg):
+            db.update_job(jid, progress=(done / total) if total else 0, message=msg)
+
+        studies = importer.import_folder(path, label, progress=prog)
+        if not studies:
+            db.update_job(jid, "error", "No DICOM images found on this disc/folder", 1)
+            return
+        n = sum(studies.values())
+        db.update_job(jid, "done", f"Imported {n} images in {len(studies)} studies", 1)
+        if auto:
+            for s in studies:
+                enqueue_analysis(s)
+    except Exception as e:
+        log.exception("import failed")
+        db.update_job(jid, "error", f"Import failed: {e}")
+    finally:
+        if cleanup:
+            shutil.rmtree(path, ignore_errors=True)
+
+
 def _import_worker():
     while True:
-        jid, path, label, auto = _import_q.get()
-        try:
-            db.update_job(jid, "running", f"Reading {label or path}")
-
-            def prog(done, total, msg):
-                db.update_job(jid, progress=(done / total) if total else 0, message=msg)
-
-            studies = importer.import_folder(path, label, progress=prog)
-            if not studies:
-                db.update_job(jid, "error", "No DICOM images found on this disc/folder", 1)
-                continue
-            n = sum(studies.values())
-            db.update_job(jid, "done", f"Imported {n} images in {len(studies)} studies", 1)
-            if auto:
-                for s in studies:
-                    enqueue_analysis(s)
-        except Exception as e:
-            log.exception("import failed")
-            db.update_job(jid, "error", f"Import failed: {e}")
+        _run_import(*_import_q.get())
 
 
 def _ai_worker():

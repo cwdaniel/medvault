@@ -28,6 +28,8 @@ SKIP_EXT = {
 SKIP_NAMES = {"dicomdir", "autorun.inf", "thumbs.db", "desktop.ini"}
 SKIP_DIRS = {"viewer", "program files", "system volume information", "$recycle.bin",
              "bin", "lib", "jre", "java", "plugins", "help", "doc", "docs", "redist"}
+# Smaller files are never images (the browser upload skips them too: uploads.rules)
+MIN_BYTES = 256
 
 
 def _safe(s, n=40):
@@ -55,7 +57,7 @@ def candidate_files(root):
                 continue
             p = Path(dirpath) / name
             try:
-                if p.stat().st_size < 256:
+                if p.stat().st_size < MIN_BYTES:
                     continue
             except OSError:
                 continue
