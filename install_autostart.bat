@@ -1,5 +1,6 @@
 @echo off
-rem Starts MedVault (minimised) every time you log in to Windows.
+rem Starts MedVault (minimised) every time you log in to Windows. For start.bat only:
+rem with Docker, Docker Desktop restarts MedVault by itself.
 cd /d "%~dp0"
 set "TARGET=%~dp0start.bat"
 set "LNK=%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\MedVault.lnk"

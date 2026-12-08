@@ -4,7 +4,7 @@ A local, private imaging workstation for your own scans. Point MedVault at the f
 holding an imaging CD's files (or any folder of DICOM images) and it copies them in,
 opens them in one dashboard in your browser, and has AI look them over:
 
-- **MedGemma** (through your Ollama) reads representative images from every series
+- **MedGemma** (through Ollama) reads representative images from every series
   and flags anything worth a closer look, then writes one plain-language summary per study.
 - **TotalSegmentator** maps ~117 organs, bones and vessels on CT, measures their
   volumes, checks left/right asymmetry, and draws a coloured organ overlay you can
@@ -20,39 +20,110 @@ Nothing leaves your PC. The dashboard only listens on `127.0.0.1`.
 
 ---
 
-## Setup (once, about 15 minutes)
+## Run with Docker (recommended)
+
+You need:
+- **Windows** with [Docker Desktop](https://www.docker.com/products/docker-desktop/) (WSL2
+  backend), or **Linux** with Docker Engine and the
+  [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/).
+  An x86-64 PC; Macs are not supported (the FreeSurfer image is x86-64 only).
+- An **NVIDIA GPU** with a current driver, for TotalSegmentator. No NVIDIA GPU? See
+  [Without an NVIDIA GPU](#without-an-nvidia-gpu).
+- [**Ollama**](https://ollama.com) on this PC with the models pulled
+  (`ollama pull medgemma:27b` and `ollama pull qwen3.6:35b`), **or** let Docker run one for you
+  (below).
+
+Then, in this folder:
+
+    docker compose up -d --build
+
+and open **http://127.0.0.1:8765**. The first build takes a while: the app image is about
+10 GB (PyTorch, TotalSegmentator) and the brain-mapping image about 14 GB. After that,
+MedVault restarts by itself with Docker; turn on Docker Desktop's *Start when you sign in*
+to have it running whenever the PC is on.
+
+**No Ollama on this PC?** Start one inside Docker too:
+
+    docker compose --profile ollama up -d --build
+
+It downloads the models MedVault uses the first time (about 40 GB).
+
+**Settings:** copy `.env.example` to `.env` and edit it (models, port, auto-AI, ...), then run
+`docker compose up -d` again.
+
+**Updating:** `git pull`, then `docker compose up -d --build`.
+
+**Your data** (copied scans, AI results, the database) lives in a Docker volume called
+`medvault_data`, not in this folder, so rebuilding or updating never touches it. Back it up
+with (Windows Command Prompt, from any folder; the backup file lands there):
+
+    docker run --rm -v medvault_data:/data -v "%cd%":/backup alpine tar czf /backup/medvault-backup.tgz -C /data .
+
+and restore it into an empty volume with:
+
+    docker run --rm -v medvault_data:/data -v "%cd%":/backup alpine tar xzf /backup/medvault-backup.tgz -C /data
+
+In PowerShell write `-v "${PWD}:/backup"` instead of `-v "%cd%":/backup`; on Linux, `-v "$(pwd)":/backup`.
+
+**MedVault has no login.** It listens on this PC only (`127.0.0.1`). Don't make it reachable
+from other machines unless you put your own access control in front of it.
+
+### Ollama on this PC isn't found
+
+MedVault in Docker reaches the Ollama on this PC at `host.docker.internal:11434`. If the
+status chip says Ollama is offline while Ollama is running, Ollama is only listening to
+programs on the PC itself: set the environment variable `OLLAMA_HOST=0.0.0.0` for Ollama
+(Windows: *Edit the system environment variables*, then restart Ollama; Linux:
+`systemctl edit ollama`). On Linux this is always needed.
+
+### Without an NVIDIA GPU
+
+    docker compose -f docker-compose.yml -f docker-compose.cpu.yml up -d --build
+
+TotalSegmentator then runs on the CPU in its faster, lower-resolution mode: minutes per scan
+instead of seconds. The AI models need a capable GPU or a lot of patience either way.
+
+---
+
+## Run without Docker (Windows)
 
 1. **Python 3.12** — install from python.org and tick **"Add python.exe to PATH"**.
-2. **Ollama** — install it, pull `medgemma:27b`, and make sure Ollama is running.
-3. **Unzip** this folder somewhere permanent, e.g. `C:\MedVault-app`.
-4. **Double-click `setup.bat`.** It creates a private Python environment, installs
-   PyTorch for NVIDIA RTX 50-series cards (CUDA 12.8), TotalSegmentator, DICOM decoders
-   and the app. At the end it should print `CUDA available: True` and your GPU name.
+2. **Ollama** — install it, pull `medgemma:27b` (and `qwen3.6:35b` for the Assistant), and
+   make sure it is running.
+3. **Node.js 20+** — from nodejs.org (to build the dashboard).
+4. **Double-click `setup.bat`.** It creates a private Python environment, installs PyTorch
+   for NVIDIA RTX 50-series cards (CUDA 12.8), TotalSegmentator, DICOM decoders and the app,
+   and builds the dashboard. At the end it should print `CUDA available: True` and your GPU.
 5. **Double-click `start.bat`.** Your browser opens at http://127.0.0.1:8765.
 
-Optional: `install_autostart.bat` starts MedVault every time you log in.
+Optional: `install_autostart.bat` starts MedVault every time you log in (start.bat only;
+with Docker, Docker restarts it). For brain detail without running MedVault itself in Docker,
+start just the SynthSeg service: `docker compose up -d synthseg` (see [Brain detail](#brain-detail-synthseg)).
 
 ### Check the status chips (top of the dashboard)
 
 | Chip | Meaning |
 |---|---|
 | **Vision: medgemma:27b** (green) | MedGemma can read images. |
-| **Vision model: check** (amber) | Hover it. Most likely your `medgemma:27b` tag is the text-only build. Fix: `ollama pull medgemma:4b`, then in `config.env` set `MEDVAULT_VISION_MODEL=medgemma:4b` (keep 27b as `MEDVAULT_TEXT_MODEL` for summaries) and restart. |
+| **Vision model: check** (amber) | Hover it. Most likely your `medgemma:27b` tag is the text-only build. Fix: `ollama pull medgemma:4b`, then set `MEDVAULT_VISION_MODEL=medgemma:4b` (`.env` with Docker, `config.env` without; keep 27b as `MEDVAULT_TEXT_MODEL` for summaries) and restart. |
 | **Assistant: qwen3.6:35b** (green) | The tool-calling model behind the **Assistant** tab is installed. |
-| **Assistant: no model** (amber) | Run `ollama pull qwen3.6:35b` (or set `MEDVAULT_TOOL_MODEL` in `config.env` to any installed model that has Ollama's "tools" capability) and restart. |
-| **Ollama offline** (red) | Start Ollama. |
+| **Assistant: no model** (amber) | Run `ollama pull qwen3.6:35b` (or set `MEDVAULT_TOOL_MODEL` to any installed model that has Ollama's "tools" capability) and restart. |
+| **Ollama offline** (red) | Start Ollama. With Docker, see [Ollama on this PC isn't found](#ollama-on-this-pc-isnt-found). |
 | **TotalSegmentator** | Installed and ready. The first CT run downloads its models (~1–2 GB). |
 
 ---
 
 ## Using it
 
-**Import:** click **Import a folder of scans** (sidebar) and browse to the folder that
-holds the images: a CD in the drive (its drive letter), a copied CD, a USB stick or a
-download. Folders that look like they hold DICOM files are marked *images*; everything
-inside the chosen folder is imported, sub-folders included. The Activity panel (bottom
-left) then shows the import, then the AI job. The dialog reopens at the last folder you
-imported from.
+**Import:** click **Import a folder of scans** (sidebar), then **Choose folder…** and pick
+the folder that holds the images: a CD in the drive, a copied CD, a USB stick or a download.
+Your browser sends the scan files to MedVault (the CD's own viewer program and other
+non-image files are left out) and MedVault copies them in, sub-folders included. The
+Activity panel (bottom left) then shows the import, then the AI job.
+
+Below that, **browse folders MedVault can see** imports straight from a folder without
+uploading: without Docker that is any folder on this PC; with Docker it is the `import`
+folder next to this README (copy very large collections there first).
 
 **Viewer:**
 - Mouse wheel or arrow keys: move through slices/frames
@@ -89,7 +160,7 @@ imported from.
 | Study | What runs | How useful |
 |---|---|---|
 | CT (abdomen, pelvis, chest) | TotalSegmentator + MedGemma | Best coverage. Organ map, volumes and asymmetry are solid; lesion detection from MedGemma is hit-and-miss. |
-| MR Brain | MedGemma on sampled slices of each sequence | Decent for obvious things; subtle findings will be missed. |
+| MR brain | MedGemma on sampled slices of each sequence, SynthSeg brain map | Decent for obvious things; subtle findings will be missed. |
 | X-rays | MedGemma on every view | Rough first pass. |
 | Fluoroscopy (e.g. swallow studies) | MedGemma on sampled frames | Weakest — the study is about motion over time. Use the viewer's play button; trust the report. |
 
@@ -109,12 +180,12 @@ The ventricles and CSF are marked "fluid space (CSF)": that is where the fluid i
 the brain is. For now MedVault stores the map and the volumes; showing them in the 3D view
 (names on hover, "Show only...") comes with the next 3D update.
 
-SynthSeg runs in Docker, **only on this PC**: the service listens on 127.0.0.1 and no scan
-leaves the computer.
+SynthSeg runs in Docker, **only on this PC**: no scan leaves the computer.
 
-1. Install Docker Desktop (if you haven't), then in this folder run once:
+1. With Docker it is already part of `docker compose up -d --build`. Without Docker, install
+   Docker Desktop and run once in this folder:
 
-       docker compose up -d
+       docker compose up -d synthseg
 
    The first time this downloads the FreeSurfer 8.2 image (about **14 GB**, so allow time and
    disk space) and builds the small MedVault service on top of it. It restarts by itself with
@@ -132,8 +203,8 @@ leaves the computer.
 
 Notes:
 - It runs on the CPU on purpose: the TensorFlow version inside FreeSurfer 8 does not support
-  RTX 50-series cards. Set `SYNTHSEG_THREADS=8` (for example) before `docker compose up -d` to use
-  fewer cores; the default is all of them.
+  RTX 50-series cards. Set `SYNTHSEG_THREADS=8` (for example, in `.env`) to use fewer
+  cores; the default is all of them.
 - No FreeSurfer license should be needed for SynthSeg. If the service ever reports a license
   error, get the free license at https://surfer.nmr.mgh.harvard.edu/registration.html, save it
   as `docker\synthseg\license\license.txt` and run `docker compose restart synthseg`.
@@ -159,26 +230,28 @@ MedVault can line up the same kind of scan from different dates (for example a b
 
 ## Files and settings
 
-- Everything is stored in `C:\MedVault` (change with `MEDVAULT_DATA` in `config.env`):
-  `library\` (copied DICOMs), `results\` (organ maps), `medvault.db`.
+- **With Docker:** everything is in the `medvault_data` volume (see backup above); settings in `.env`.
+- **Without Docker:** everything is stored in `C:\MedVault` (change with `MEDVAULT_DATA` in
+  `config.env`): `library\` (copied DICOMs), `results\` (organ maps), `medvault.db`.
+  `config.env` has all the settings (models, auto-AI, slices per series).
 - **Remove** on a study deletes MedVault's copy only, never the folder you imported from.
-- `config.env` has all the settings (models, auto-AI, slices per series).
 - The dashboard lives in `web\` (Next.js + shadcn/ui). It's built into `web\out`, which
   MedVault serves; you only need Node.js to rebuild it. After changing anything in `web\`,
-  run `build_ui.bat`, then restart MedVault. For live editing, start MedVault, then run
-  `npm run dev` in `web\` and open http://localhost:3000. The old single-page dashboard is
-  still at http://127.0.0.1:8765/classic.
+  run `build_ui.bat` (or rebuild the Docker image), then restart MedVault. For live editing,
+  start MedVault, then run `npm run dev` in `web\` and open http://localhost:3000. The old
+  single-page dashboard is still at http://127.0.0.1:8765/classic.
 - Drag the bars between panels to resize them; MedVault remembers the sizes in your browser.
 
 ## Troubleshooting
 
 - **"CUDA available: False"** after setup: run `setup.bat` again; it force-reinstalls the CUDA build of PyTorch. Make sure your NVIDIA driver is current.
-- **Images show an error / grey:** a rare compression format. Tell me the error from the Info tab or the console window.
+- **Docker: "could not select device driver nvidia"**: Docker can't see the GPU. On Windows update Docker Desktop and the NVIDIA driver; on Linux install the NVIDIA Container Toolkit. Or use the CPU file above.
+- **Images show an error / grey:** a rare compression format. The error is in the Info tab, and in `docker compose logs app` (Docker) or the console window (start.bat).
 - **TotalSegmentator failed:** the error appears in the Activity panel and the Organs tab. A series with gaps or mixed slice sizes can't be mapped; others in the study still will be.
-- **Port in use:** set `MEDVAULT_PORT=8766` in `config.env`.
+- **Port in use:** set `MEDVAULT_PORT=8766` in `.env` (Docker) or `config.env` (start.bat).
 
 ## Adding more later
 
 The pipeline is in `medvault/analysis.py`. Good next additions:
 - **White-matter lesions** (LST-AI) — could run in Docker like SynthSeg.
-- **3D/multiplanar views** — open `C:\MedVault\library\<study>` in 3D Slicer.
+- **3D/multiplanar views** — open a study's folder from the library in 3D Slicer.
