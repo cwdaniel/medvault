@@ -139,6 +139,9 @@ export function ImportDialog() {
   const [rules, setRules] = React.useState<UploadRules | null>(null)
   const [picked, setPicked] = React.useState<{ name: string; files: File[] } | null>(null)
   const [sent, setSent] = React.useState<{ done: number; total: number } | null>(null)
+  // the browser lists every file of the picked folder before handing them over: a CD takes a
+  // minute or two, and meanwhile the browser opens no other folder window
+  const [reading, setReading] = React.useState(false)
   const pickRef = React.useRef<HTMLInputElement>(null)
   const abortRef = React.useRef<AbortController | null>(null)
   const uploading = sent !== null
@@ -180,10 +183,24 @@ export function ImportDialog() {
     api<UploadRules>("/api/uploads/rules").then(setRules).catch((e) => toast.error((e as Error).message))
   }, [open])
 
-  // webkitdirectory isn't in React's input props: set it on the element
-  React.useEffect(() => { pickRef.current?.setAttribute("webkitdirectory", "") })
+  // webkitdirectory isn't in React's input props: set it on the element. "cancel" (folder window
+  // closed without a pick) isn't a React input event either.
+  React.useEffect(() => {
+    const el = pickRef.current
+    if (!el) return
+    el.setAttribute("webkitdirectory", "")
+    const done = () => setReading(false)
+    el.addEventListener("cancel", done)
+    return () => el.removeEventListener("cancel", done)
+  })
+  React.useEffect(() => {
+    if (open) return
+    const t = setTimeout(() => setReading(false), 0)
+    return () => clearTimeout(t)
+  }, [open])
 
   const onPick = (list: FileList | null) => {
+    setReading(false)
     const all = Array.from(list ?? [])
     if (!all.length || !rules) return
     const name = (all[0].webkitRelativePath || all[0].name).split("/")[0]
@@ -221,11 +238,13 @@ export function ImportDialog() {
     finally { setImporting(false) }
   }
 
+  const isEmpty = !!listing && !listing.error && !listing.dicomdir && !listing.dicom_files && listing.folders.length === 0
   const here = listing && !listing.error && cur
     ? listing.dicomdir || listing.dicom_files
       ? `${listing.dicomdir ? "DICOMDIR found" : ""}${listing.dicomdir && listing.dicom_files > 1 ? " · " : ""}${listing.dicom_files > 1 || !listing.dicomdir ? `${listing.dicom_files >= 500 ? "500+" : listing.dicom_files} image files here` : ""}`
       : listing.folders.some((f) => f.dicom) ? "No images in this folder itself; sub-folders hold them (importing here includes them)"
-        : "No image files here yet — open a sub-folder, or import anyway to search inside"
+        : listing.folders.length === 0 ? "This folder is empty: nothing to import"
+          : "No image files here yet — open a sub-folder, or import anyway to search inside"
     : null
 
   return (
@@ -239,8 +258,14 @@ export function ImportDialog() {
           <Label className="text-[13px]">Upload a folder from this computer</Label>
           <div className="flex items-center gap-2">
             <input ref={pickRef} type="file" multiple hidden onChange={(e) => { onPick(e.target.files); e.target.value = "" }} />
-            <Button variant="outline" size="sm" disabled={!rules || uploading} onClick={() => pickRef.current?.click()}>Choose folder…</Button>
-            {picked && (
+            <Button variant="outline" size="sm" disabled={!rules || uploading || reading}
+              onClick={() => { setReading(true); setPicked(null); pickRef.current?.click() }}>Choose folder…</Button>
+            {reading && (
+              <span className="text-[12.5px] text-muted-foreground">
+                Reading the folder… a CD can take a minute or two
+              </span>
+            )}
+            {picked && !reading && (
               <span className="truncate text-[12.5px] text-muted-foreground">
                 {picked.files.length
                   ? `${picked.name} · ${picked.files.length.toLocaleString()} scan files · ${pickedMB < 10 ? pickedMB.toFixed(1) : Math.round(pickedMB).toLocaleString()} MB`
@@ -290,7 +315,7 @@ export function ImportDialog() {
             ? <Button disabled={!picked.files.length || uploading} onClick={upload}>
                 {uploading ? "Uploading…" : "Upload and import"}
               </Button>
-            : <Button disabled={!cur || importing || !!listing?.error} onClick={go}>
+            : <Button disabled={!cur || importing || reading || !!listing?.error || isEmpty} onClick={go}>
                 {importing ? "Starting…" : "Import this folder"}
               </Button>}
         </DialogFooter>
