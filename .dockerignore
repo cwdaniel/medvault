@@ -15,18 +15,20 @@ web/.next
 web/out
 web/tsconfig.tsbuildinfo
 
-# patient data and local settings: never in an image
+# patient data and local settings: never in an image, at any depth
 data/
 dev/
 import/
-config.env
-.env
-*.dcm
-*.db
-*.nii
-*.nii.gz
-*.npz
-*.npy
+**/config.env
+**/.env*
+**/*.dcm
+**/*.db
+**/*.db-*
+**/*.nii
+**/*.nii.gz
+**/*.npz
+**/*.npy
+**/license.txt
 
 # not needed to run the app
 docs/
