@@ -1,5 +1,7 @@
 # MedVault
 
+![MedVault showing a brain MRI: labeled brain structures on the slices, their volumes, and the AI summary](docs/screenshots/medvault.png)
+
 A local, private imaging workstation for your own scans. Point MedVault at the folder
 holding an imaging CD's files (or any folder of DICOM images) and it copies them in,
 opens them in one dashboard in your browser, and has AI look them over:
