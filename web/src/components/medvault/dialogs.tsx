@@ -54,11 +54,11 @@ export function ProfileDialog() {
         <div className="grid gap-3">
           <Field label="Date of birth" hint={fromDisc("dob")}><Input type="date" value={v.dob} onChange={set("dob")} /></Field>
           <Field label="Sex" hint={fromDisc("sex")}><Input value={v.sex} onChange={set("sex")} placeholder="e.g. male" /></Field>
-          <Field label="Conditions / history"><Textarea rows={3} value={v.conditions} onChange={set("conditions")} placeholder="e.g. acid reflux since 2022, asthma" /></Field>
-          <Field label="Medications"><Textarea rows={2} value={v.medications} onChange={set("medications")} placeholder="e.g. omeprazole 20 mg daily" /></Field>
+          <Field label="Conditions / history"><Textarea rows={3} value={v.conditions} onChange={set("conditions")} placeholder="e.g. high blood pressure, asthma" /></Field>
+          <Field label="Medications"><Textarea rows={2} value={v.medications} onChange={set("medications")} placeholder="e.g. lisinopril 10 mg daily" /></Field>
           <Field label="Allergies"><Input value={v.allergies} onChange={set("allergies")} placeholder="e.g. penicillin, iodine contrast" /></Field>
-          <Field label="Surgeries / procedures"><Textarea rows={2} value={v.surgeries} onChange={set("surgeries")} placeholder="e.g. appendix removed 2015" /></Field>
-          <Field label="Family history"><Textarea rows={2} value={v.family} onChange={set("family")} placeholder="e.g. father: esophageal cancer at 60" /></Field>
+          <Field label="Surgeries / procedures"><Textarea rows={2} value={v.surgeries} onChange={set("surgeries")} placeholder="e.g. knee arthroscopy 2018" /></Field>
+          <Field label="Family history"><Textarea rows={2} value={v.family} onChange={set("family")} placeholder="e.g. mother: type 2 diabetes" /></Field>
           <Field label="Anything else"><Textarea rows={2} value={v.other} onChange={set("other")} placeholder="Smoking, alcohol, job, sports injuries…" /></Field>
         </div>
         <DialogFooter>
@@ -101,7 +101,7 @@ function DetailsForm({ study }: { study: NonNullable<ReturnType<typeof useMV>["s
         </DialogHeader>
         <div className="grid gap-3">
           <Field label="Reason for the exam / symptoms">
-            <Textarea rows={3} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="e.g. Trouble swallowing solids for 3 months, food feels stuck mid-chest" />
+            <Textarea rows={3} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="e.g. Headaches for 2 months, worse in the morning" />
           </Field>
           <Field label="Doctor's / radiologist's notes">
             <Textarea rows={8} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Paste the radiology report or anything the doctor told you about this exam" />

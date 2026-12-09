@@ -268,3 +268,14 @@ MedVault can line up the same kind of scan from different dates (for example a b
 The pipeline is in `medvault/analysis.py`. Good next additions:
 - **White-matter lesions** (LST-AI) — could run in Docker like SynthSeg.
 - **3D/multiplanar views** — open a study's folder from the library in 3D Slicer.
+
+## License
+
+Copyright (C) 2026 Chris Daniel
+
+MedVault is free software under the [GNU Affero General Public License v3.0](LICENSE): you may
+use, change and share it, but anyone who shares a changed version, or runs one as a service for
+other people, must make their source code available under the same license.
+
+The AI models and tools MedVault works with (MedGemma, Qwen, TotalSegmentator, FreeSurfer's
+SynthSeg) come under their own licenses and terms, which apply when you download and use them.
