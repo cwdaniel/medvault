@@ -50,9 +50,11 @@ def _series_item(row, open_uid=None):
             "has_3d": _has_3d(row), "maps": maps_of(uid), "open": uid == open_uid}
 
 
-def list_scans(open_uid=None):
-    """Every study, newest first, with its visible series. `open_uid` marks the scan on screen."""
-    studies = db.rows("SELECT * FROM studies ORDER BY study_date DESC, imported_at DESC")
+def list_scans(pid, open_uid=None):
+    """Person pid's studies, newest first, with their visible series. `open_uid` marks the scan on
+    screen."""
+    studies = db.rows("SELECT * FROM studies WHERE profile_id=? ORDER BY study_date DESC, imported_at DESC",
+                      (pid,))
     out = []
     for st in studies:
         rows = _series_rows(st["study_uid"])
@@ -64,9 +66,12 @@ def list_scans(open_uid=None):
     return out
 
 
-def scan_summary(uid):
+def scan_summary(pid, uid):
+    """One of person pid's series, or None (no such series, or somebody else's)."""
+    if not isinstance(uid, str):
+        return None
     row = db.one("SELECT s.*, st.study_date, st.description AS study_description FROM series s "
-                 "JOIN studies st USING(study_uid) WHERE s.series_uid=?", (uid,))
+                 "JOIN studies st USING(study_uid) WHERE s.series_uid=? AND st.profile_id=?", (uid, pid))
     if not row:
         return None
     item = _series_item(row)

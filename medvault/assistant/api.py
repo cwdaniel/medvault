@@ -6,9 +6,9 @@ import queue
 import threading
 
 from fastapi import APIRouter, Body, Depends, HTTPException
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 
-from .. import config, ollama_client
+from .. import analysis, config, ollama_client
 from ..profiles.guard import current_profile
 from . import agent, tools
 
@@ -24,6 +24,12 @@ def status():
     return {"model": model, "ok": model is not None, "wanted": config.TOOL_MODEL, "tools": tools.TOOL_NAMES}
 
 
+def chat_refused(e):
+    """The answer when a conversation can't be continued (both chat endpoints)."""
+    status = 409 if isinstance(e, analysis.ChatLocked) else 404
+    return JSONResponse({"detail": str(e), "error": str(e)}, status)
+
+
 def _line(obj):
     return json.dumps(obj, ensure_ascii=False) + "\n"
 
@@ -35,10 +41,14 @@ def chat(body: dict = Body(...), pid: int = Depends(current_profile)):
     message = (body.get("message") or "").strip()
     if not message:
         raise HTTPException(400, "Type a message first")
+    conv_id = body.get("conv_id")
+    try:  # before the stream starts: once it has, the answer is already 200
+        analysis.check_chat(pid, conv_id)
+    except (analysis.ChatNotFound, analysis.ChatLocked) as e:
+        return chat_refused(e)
     model = ollama_client.tool_model()
     if not model:
         raise HTTPException(503, NO_MODEL.format(model=config.TOOL_MODEL))
-    conv_id = body.get("conv_id")
     ctx = body.get("context") if isinstance(body.get("context"), dict) else {}
     q = queue.Queue()
 

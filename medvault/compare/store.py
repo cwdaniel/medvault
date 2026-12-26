@@ -92,9 +92,10 @@ def list_sets(pid):
 
 
 def delete_set(set_id):
-    db.execute("DELETE FROM compare_members WHERE set_id=?", (set_id,))
-    db.execute("DELETE FROM compare_findings WHERE set_id=?", (set_id,))
-    db.execute("DELETE FROM compare_sets WHERE id=?", (set_id,))
+    with db.conn() as c:   # all at once: a note arriving from the AI can't land in between
+        c.execute("DELETE FROM compare_members WHERE set_id=?", (set_id,))
+        c.execute("DELETE FROM compare_findings WHERE set_id=?", (set_id,))
+        c.execute("DELETE FROM compare_sets WHERE id=?", (set_id,))
     shutil.rmtree(config.RESULTS_DIR / "compare" / str(set_id), ignore_errors=True)
 
 
@@ -128,9 +129,13 @@ def sets_for_study(study_uid):
 
 
 def add_compare_finding(set_id, earlier_uid, plane, index, text):
-    return db.execute(
-        "INSERT INTO compare_findings (set_id, earlier_series_uid, plane, image_index, content, "
-        "created_at) VALUES (?,?,?,?,?,?)", (set_id, earlier_uid, plane, index, text, time.time()))
+    """Returns its id, or None (nothing stored) if the comparison has been deleted."""
+    with db.conn() as c:
+        cur = c.execute(
+            "INSERT INTO compare_findings (set_id, earlier_series_uid, plane, image_index, content, "
+            "created_at) SELECT ?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM compare_sets WHERE id=?)",
+            (set_id, earlier_uid, plane, index, text, time.time(), set_id))
+        return cur.lastrowid if cur.rowcount else None
 
 
 # ---- reports ----------------------------------------------------------------

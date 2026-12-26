@@ -348,6 +348,10 @@ def upsert_study(study_uid, *, profile_id, dicom_uid=None, **f):
     )
 
 
+def study_exists(study_uid):
+    return bool(one("SELECT 1 x FROM studies WHERE study_uid=?", (study_uid,)))
+
+
 def profile_of_study(study_uid):
     return (one("SELECT profile_id FROM studies WHERE study_uid=?", (study_uid,)) or {}).get("profile_id")
 
@@ -360,26 +364,6 @@ def profile_of_series(series_uid):
 # ---- patient profile ----------------------------------------------------------
 
 PROFILE_KEYS = ("dob", "sex", "conditions", "medications", "allergies", "surgeries", "family", "other")
-
-
-def _first_profile_id():
-    return one("SELECT MIN(id) AS id FROM profiles")["id"]
-
-
-def get_profile():
-    """The first profile's health info, until requests say which profile they are for."""
-    from .profiles import store
-    pid = _first_profile_id()
-    return store.get_info(pid) if pid else {k: "" for k in PROFILE_KEYS}
-
-
-def set_profile(values):
-    from .profiles import store
-    pid = _first_profile_id()
-    if pid:
-        store.set_info(pid, values)
-    else:   # nothing typed is lost
-        store.create_profile("Me", None, values)
 
 
 def upsert_series(series_uid, study_uid, path, **f):
@@ -400,13 +384,16 @@ def set_series_count(series_uid, n):
 # ---- findings ---------------------------------------------------------------
 
 def add_finding(study_uid, series_uid, kind, content, title=None, image_index=None):
+    """Store it and return its id, or None (nothing stored) if the study has been deleted."""
     if not isinstance(content, str):
         content = json.dumps(content)
-    return execute(
-        "INSERT INTO findings (study_uid, series_uid, kind, image_index, title, content, created_at) "
-        "VALUES (?,?,?,?,?,?,?)",
-        (study_uid, series_uid, kind, image_index, title, content, time.time()),
-    )
+    with conn() as c:   # one statement, so a delete can't slip in between check and insert
+        cur = c.execute(
+            "INSERT INTO findings (study_uid, series_uid, kind, image_index, title, content, "
+            "created_at) SELECT ?,?,?,?,?,?,? WHERE EXISTS "
+            "(SELECT 1 FROM studies WHERE study_uid=?)",
+            (study_uid, series_uid, kind, image_index, title, content, time.time(), study_uid))
+        return cur.lastrowid if cur.rowcount else None
 
 
 def clear_findings(series_uid, kinds):

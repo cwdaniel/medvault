@@ -110,7 +110,6 @@ def test_everything_lands_in_one_profile(old_db):
     assert [r["created_at"] for r in db.rows("SELECT created_at FROM chats ORDER BY id")] == [10, 20]
     assert all(r["dicom_uid"] == r["study_uid"] for r in db.rows("SELECT * FROM studies"))
     assert all(r["dicom_uid"] == r["series_uid"] for r in db.rows("SELECT * FROM series"))
-    assert db.get_profile()["medications"] == "lisinopril 10 mg daily"
 
 
 def test_old_rows_are_unchanged(old_db):
@@ -292,18 +291,6 @@ def test_second_process_finds_the_upgrade_done(old_db, monkeypatch):
     assert dump(backup()) == before
 
 
-def test_health_info_before_there_is_a_profile(data_dir):
-    db.init()
-    assert db.get_profile() == {k: "" for k in db.PROFILE_KEYS}
-    assert names() == []
-    db.set_profile({"sex": " female ", "bogus": "x"})
-    assert names() == ["Me"]
-    assert db.get_profile()["sex"] == "female"
-    db.set_profile({"dob": "1980-02-03"})
-    assert names() == ["Me"]
-    assert (db.get_profile()["sex"], db.get_profile()["dob"]) == ("female", "1980-02-03")
-
-
 def test_store(data_dir):
     db.init()
     a = store.create_profile("Ann", None, {"dob": "1990-01-01"})
@@ -313,8 +300,6 @@ def test_store(data_dir):
     store.set_info(b, {"sex": "male"})
     assert store.get_info(a) == {**{k: "" for k in db.PROFILE_KEYS}, "dob": "1990-01-01"}
     assert store.get_info(b)["sex"] == "male" and store.get_info(b)["dob"] == ""
-    # until the app picks a profile, health info is the first one's
-    assert db.get_profile()["dob"] == "1990-01-01"
 
 
 def test_start_stops_with_the_message(data_dir, monkeypatch, capsys):

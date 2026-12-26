@@ -42,7 +42,8 @@ def build_prompt(kind, info, context):
 
 def compare_slice(set_id, earlier_uid, plane, index):
     """Returns (text, finding_id). Raises ValueError (render errors), OllamaError, VisionUnsupported.
-    Nothing is stored unless the model call succeeds."""
+    Nothing is stored unless the model call succeeds (finding_id is None if the comparison was
+    deleted meanwhile)."""
     s = store.get_set(set_id)
     if not s:
         raise ValueError("comparison set not found")
@@ -55,7 +56,7 @@ def compare_slice(set_id, earlier_uid, plane, index):
                             markers=False)
     newer = render.side_png(set_id, s["reference_series_uid"], plane, index, True, True, wc, ww,
                             _MAX_SIZE, earlier_uid=earlier_uid, markers=False)
-    prompt = build_prompt(s["kind"], member.get("info") or {}, analysis.patient_context(None))
+    prompt = build_prompt(s["kind"], member.get("info") or {}, analysis.patient_context(s["profile_id"]))
     text = analysis.clean_repeats(ollama_client.chat(
         prompt, images=[older, newer], system=analysis.SYSTEM, max_tokens=600))
     return text, store.add_compare_finding(set_id, earlier_uid, plane, index, text)

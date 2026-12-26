@@ -1,0 +1,435 @@
+"""The AI sees one person: nothing of anybody else's reaches a model, a tool result or a stored row.
+
+Two people, each with a made-up word in everything that could reach a prompt. A fake model records
+whatever it is given."""
+import json
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from conftest import phantom, write_series
+from medvault import analysis, config, db, jobs, meshes, ollama_client, volume3d
+from medvault.assistant import agent, catalog, lesions, tools
+from medvault.compare import ai as compare_ai, prepare, store as compare_store
+from medvault.measure import api as measure_api, store as measure_store
+from medvault.profiles import store as profile_store
+from medvault.tags import store as tag_store
+from people import api_client
+from test_assistant_catalog import _brain_map
+
+MINE, THEIRS = "zorblax", "quimby"
+LOCKED = "This conversation is from before a scan was moved. Start a new one."
+NOT_FOUND = {"detail": "Not found", "error": "Not found"}
+
+
+def seed_words(pid, word):
+    """A full set of records for one person, with `word` in every piece of text."""
+    study, series, old = f"ST{pid}", f"S{pid}", f"S{pid}-old"
+    for st, se, date in ((f"ST{pid}-old", old, "20240101"), (study, series, "20250101")):
+        write_series(config.DATA_DIR, study_uid=st, series_uid=se, study_date=date,
+                     study_desc=f"MRI BRAIN {word}", series_desc=f"T1 {word} {'KNEE' if pid == 2 else 'HEAD'}",
+                     volume=phantom(shape=(3, 16, 16)), spacing=(1, 1, 1))
+        db.execute("UPDATE studies SET profile_id=?, reason=?, clinical_notes=?, summary=? WHERE study_uid=?",
+                   (pid, f"{word} reason", f"{word} notes", f"{word} summary", st))
+    profile_store.set_info(pid, {k: f"{word} {k}" for k in db.PROFILE_KEYS})
+    db.add_finding(study, series, "vision", f"{word} finding", title="flag", image_index=0)
+    db.add_finding(study, series, "totalseg", {"flags": [{"note": f"{word} asymmetry"}]})
+    tag_store.create_tag(study_uid=study, series_uid=series, title=word, note=word, question=word)
+    measurement = measure_store.create(
+        study_uid=study, series_uid=series, kind="volume_grow",
+        label=f"{word} {'cyst' if pid == 2 else 'spot'}", values_json={"volume_ml": 2.0},
+        points_lps=[[0, 0, 0]])
+    chat = db.save_turn(pid, None, [("user", f"{word} question", 1.0, None),
+                                    ("assistant", f"{word} answer", 2.0, None)])
+    cset = compare_store.create_set("brain", series, [old], "t1_3d", word)
+    compare_store.update_member(cset, old, info={"mov_label": f"{word} older", "seq_label": f"{word} newer"})
+    _brain_map(series)
+    return SimpleNamespace(pid=pid, word=word, study=study, series=series, old=old,
+                           measurement=measurement, chat=chat, set=cset)
+
+
+@pytest.fixture
+def two_people(mv):
+    assert profile_store.create_profile("Second", None) == 2
+    return seed_words(1, MINE), seed_words(2, THEIRS)
+
+
+class Recorder:
+    """Stands in for both Ollama calls. `calls` scripts the Assistant's tool calls; `during`
+    runs while the model is "thinking"."""
+
+    def __init__(self):
+        self.seen, self.calls, self.during = [], [], lambda: None
+
+    @property
+    def text(self):
+        return "\n".join(self.seen)
+
+    def chat(self, prompt, images=None, **kw):
+        self.seen.append(json.dumps({"prompt": prompt, **kw}, default=str))
+        self.during()
+        return "Fine.\nFLAG: no"
+
+    def chat_tools(self, messages, tool_list, model, **kw):
+        self.seen.append(json.dumps(messages, default=str))
+        self.during()
+        if self.calls:
+            name, args = self.calls.pop(0)
+            return {"role": "assistant", "content": "",
+                    "tool_calls": [{"function": {"name": name, "arguments": args}}]}
+        return {"role": "assistant", "content": "Fine."}
+
+
+@pytest.fixture
+def recorder(monkeypatch):
+    r = Recorder()
+    monkeypatch.setattr(ollama_client, "chat", r.chat)
+    monkeypatch.setattr(ollama_client, "chat_tools", r.chat_tools)
+    monkeypatch.setattr(ollama_client, "tool_model", lambda names=None: "fake-tools:1b")
+    return r
+
+
+# ---- every AI path ---------------------------------------------------------------------------
+
+def chat_reply(one, rec, mp):
+    analysis.chat_reply(one.pid, None, "hello")
+
+
+def chat_reply_continued(one, rec, mp):
+    analysis.chat_reply(one.pid, one.chat, "and now?")
+
+
+def vision_series(one, rec, mp):
+    analysis.vision_series(one.series)
+
+
+def ask_image(one, rec, mp):
+    analysis.ask_image(one.series, 1, "what is this?")
+
+
+def summarize_study(one, rec, mp):
+    analysis.summarize_study(one.study)
+
+
+def compare_slice(one, rec, mp):
+    mp.setattr(compare_ai.render, "shared_window", lambda *a, **k: (0, 1))
+    mp.setattr(compare_ai.render, "side_png", lambda *a, **k: b"png")
+    compare_ai.compare_slice(one.set, one.old, "axial", 0)
+
+
+def assistant_plain(one, rec, mp):
+    agent.run_turn(one.pid, one.chat, "hello", {"series_uid": one.series})
+
+
+# tool -> what the model asks of the person's own records
+OWN_ARGS = {
+    "list_scans": lambda o: {},
+    "open_scan": lambda o: {"series_uid": o.series},
+    "list_structures": lambda o: {},
+    "map_structures": lambda o: {"which": "organs"},
+    "measure_structure": lambda o: {"name": "left hippocampus"},
+    "find_abnormalities": lambda o: {},
+    "grow_at": lambda o: {},
+    "list_measurements": lambda o: {"scope": "all"},
+    "compare_over_time": lambda o: {"what": o.word},
+    "show_structures": lambda o: {"names": ["left hippocampus"]},
+    "set_view": lambda o: {"mode": "2d"},
+    "focus_on": lambda o: {"what": o.word},
+    "close_up": lambda o: {"what": o.word},
+    "update_measurement": lambda o: {"id": o.measurement, "color": "#ff0000"},
+    "delete_measurement": lambda o: {"id": o.measurement},
+    "look_at_image": lambda o: {"question": "what is this?"},
+    "patient_records": lambda o: {},
+}
+
+
+def _tool_path(name):
+    def run(one, rec, mp):
+        mp.setattr(analysis, "totalseg_available", lambda: True)
+        mp.setattr(analysis, "can_segment_mr", lambda row: None)
+        mp.setattr(jobs, "enqueue_segment", lambda study, series: 99)
+        mp.setattr(lesions, "tasks_for", lambda row, structures=None: ["liver_lesions_mr"])
+        mp.setattr(lesions, "find", lambda uid, task, progress=None: [])
+        mp.setattr(measure_api, "_create_volume", lambda *a, **k: one.measurement)
+        rec.calls = [(name, OWN_ARGS[name](one))]
+        out = agent.run_turn(one.pid, None, "please", {"series_uid": one.series, "point_lps": [0, 0, 0]})
+        step = out["steps"][0]
+        assert step["tool"] == name and step["ok"], step  # a refused tool would prove nothing
+    run.name = name
+    run.__name__ = f"assistant_{name}"
+    return run
+
+
+assistant_each_tool = [_tool_path(n) for n in OWN_ARGS]
+AI_PATHS = [chat_reply, chat_reply_continued, vision_series, ask_image, summarize_study,
+            compare_slice, assistant_plain, *assistant_each_tool]
+
+
+@pytest.mark.parametrize("run", AI_PATHS, ids=lambda f: f.__name__)
+def test_prompts_never_mention_the_other_person(two_people, recorder, monkeypatch, run):
+    run(two_people[0], recorder, monkeypatch)
+    assert recorder.text and THEIRS not in recorder.text
+    assert MINE in recorder.text  # silence would pass the line above
+
+
+@pytest.mark.parametrize("run", [chat_reply, vision_series, ask_image, summarize_study, compare_slice,
+                                 assistant_plain], ids=lambda f: f.__name__)
+def test_the_second_persons_prompts_are_their_own(two_people, recorder, monkeypatch, run):
+    """Run as somebody who isn't the first profile, so "the first one's" can't pass for theirs."""
+    run(two_people[1], recorder, monkeypatch)
+    assert THEIRS in recorder.text and MINE not in recorder.text
+
+
+def test_the_study_page_describes_its_own_patient(two_people):
+    line = api_client(2).get(f"/api/studies/{two_people[1].study}").json()["patient_line"]
+    assert THEIRS in line and MINE not in line
+
+
+def test_every_tool_is_covered():
+    assert {t.name for t in assistant_each_tool} == set(tools.TOOL_NAMES)
+
+
+# ---- ids the model makes up ------------------------------------------------------------------
+
+# every tool that takes a series_uid, a measurement id or a label, aimed at the other person
+FOREIGN_ARGS = [
+    ("open_scan", lambda t: {"series_uid": t.series}),
+    ("open_scan", lambda t: {"series_uid": "knee"}),
+    ("list_structures", lambda t: {"series_uid": t.series}),
+    ("map_structures", lambda t: {"series_uid": t.series, "which": "organs"}),
+    ("measure_structure", lambda t: {"series_uid": t.series, "name": "left hippocampus"}),
+    ("find_abnormalities", lambda t: {"series_uid": t.series}),
+    ("grow_at", lambda t: {"series_uid": t.series}),
+    ("list_measurements", lambda t: {"series_uid": t.series, "scope": "scan"}),
+    ("show_structures", lambda t: {"series_uid": t.series, "names": ["left hippocampus"]}),
+    ("set_view", lambda t: {"series_uid": t.series, "mode": "2d"}),
+    ("look_at_image", lambda t: {"series_uid": t.series, "question": "?"}),
+    ("compare_over_time", lambda t: {"what": "cyst"}),
+    ("compare_over_time", lambda t: {"what": str(t.measurement)}),
+    ("focus_on", lambda t: {"what": "cyst"}),
+    ("focus_on", lambda t: {"what": f"measurement {t.measurement}"}),
+    ("close_up", lambda t: {"what": "cyst"}),
+    ("close_up", lambda t: {"what": str(t.measurement)}),
+    ("update_measurement", lambda t: {"id": t.measurement, "label": "mine now"}),
+    ("delete_measurement", lambda t: {"id": t.measurement}),
+]
+
+
+@pytest.mark.parametrize("tool,args", FOREIGN_ARGS)
+def test_tools_cannot_reach_the_other_person(two_people, recorder, monkeypatch, tool, args):
+    _, two = two_people
+    for name in ("enqueue_segment", "enqueue_analysis"):
+        monkeypatch.setattr(jobs, name, lambda *a, **k: pytest.fail("queued work on someone else's scan"))
+    monkeypatch.setattr(analysis, "totalseg_available", lambda: True)
+    before = measure_store.get(two.measurement)
+    out = tools.run(tool, args(two), {"profile_id": 1})
+    assert "error" in out and THEIRS not in json.dumps(out), out
+    assert not recorder.seen
+    assert measure_store.get(two.measurement) == before
+
+
+@pytest.mark.parametrize("tool,args", [
+    ("list_structures", lambda uid, mid: {"series_uid": uid}),
+    ("open_scan", lambda uid, mid: {"series_uid": uid}),
+    ("update_measurement", lambda uid, mid: {"id": mid, "label": "x"}),
+    ("delete_measurement", lambda uid, mid: {"id": mid}),
+])
+def test_someone_elses_id_reads_like_a_missing_one(two_people, tool, args):
+    _, two = two_people
+    theirs = tools.run(tool, args(two.series, two.measurement), {"profile_id": 1})["error"]
+    missing = tools.run(tool, args("S9", 999), {"profile_id": 1})["error"]
+    assert theirs.replace(two.series, "S9").replace(str(two.measurement), "999") == missing
+
+
+@pytest.mark.parametrize("tool,args", [
+    ("list_structures", {}), ("list_measurements", {}), ("look_at_image", {"question": "?"}),
+    ("focus_on", {"what": "left hippocampus"}), ("close_up", {"what": "left hippocampus"}),
+])
+def test_the_screen_cannot_point_at_the_other_persons_scan(two_people, recorder, tool, args):
+    _, two = two_people
+    out = tools.run(tool, args, {"profile_id": 1, "series_uid": two.series})
+    assert "error" in out and THEIRS not in json.dumps(out), out
+    assert not recorder.seen
+    prompt = agent.system_prompt(1, {"series_uid": two.series, "image_index": 0})
+    assert "No scan is open" in prompt and THEIRS not in prompt and MINE in prompt
+
+
+def test_a_chain_of_measurements_stops_at_the_person(two_people):
+    one, two = two_people
+    measure_store.update(two.measurement, source_measurement_id=one.measurement)
+    out = tools.run("compare_over_time", {"what": MINE}, {"profile_id": 1})
+    assert "error" not in out and THEIRS not in json.dumps(out)
+    assert [c["id"] for c in out["cards"]] == [one.measurement]
+
+
+def test_browser_cannot_choose_the_assistants_profile(two_people, recorder):
+    recorder.calls = [("patient_records", {}), ("list_scans", {})]
+    r = api_client(1).post("/api/assistant/chat",
+                           json={"message": "my records", "context": {"profile_id": 2}})
+    assert r.status_code == 200 and "done" in r.text
+    assert MINE in recorder.text and THEIRS not in recorder.text + r.text
+
+
+# ---- cards on stored replies -----------------------------------------------------------------
+
+def test_cards_show_only_the_persons_own_scans(two_people):
+    one, two = two_people
+    ops = lambda uid: [{"op": "open_series", "series_uid": uid}]
+    assert agent.scan_card(1, ops(two.series)) is None
+    assert agent.scan_card(1, ops(one.series))["series_uid"] == one.series
+    assert agent.with_scan_card(1, ops(two.series), []) == []
+    rows = [{"id": 0, "role": "assistant", "created_at": 1.0, "meta": {"ops": ops(two.series)}}]
+    assert "cards" not in agent.backfill_cards(1, rows)[0]["meta"]  # left for its owner
+    assert agent.backfill_cards(2, rows)[0]["meta"]["cards"][0]["series_uid"] == two.series
+
+
+# ---- chats -----------------------------------------------------------------------------------
+
+def _messages():
+    return db.one("SELECT COUNT(*) n FROM chat_messages")["n"]
+
+
+@pytest.mark.parametrize("path", ["/api/chat", "/api/assistant/chat"])
+def test_locked_chat_cannot_be_continued(two_people, recorder, path):
+    one, _ = two_people
+    db.execute("UPDATE chats SET locked_at=1 WHERE id=?", (one.chat,))
+    before = _messages()
+    with pytest.raises(analysis.ChatLocked, match="before a scan was moved"):
+        analysis.chat_reply(1, one.chat, "hi")
+    with pytest.raises(analysis.ChatLocked):
+        agent.run_turn(1, one.chat, "hi", {})
+    r = api_client(1).post(path, json={"conv_id": one.chat, "message": "hi"})
+    assert r.status_code == 409 and r.json() == {"detail": LOCKED, "error": LOCKED}
+    assert not recorder.seen and _messages() == before
+    r = api_client(1).post(path, json={"conv_id": None, "message": "hi"})
+    assert r.status_code == 200 and _messages() == before + 2
+
+
+@pytest.mark.parametrize("path", ["/api/chat", "/api/assistant/chat"])
+def test_someone_elses_chat_is_not_found(two_people, recorder, path):
+    _, two = two_people
+    before = _messages()
+    for conv in (two.chat, 999, "abc", 10 ** 30):
+        r = api_client(1).post(path, json={"conv_id": conv, "message": "hi"})
+        assert r.status_code == 404 and r.json() == NOT_FOUND, conv
+    with pytest.raises(ValueError, match="Not found"):
+        agent.history(1, two.chat)
+    with pytest.raises(ValueError, match="Not found"):
+        analysis.chat_reply(1, two.chat, "hi")
+    with pytest.raises(ValueError, match="Not found"):
+        agent.run_turn(1, two.chat, "hi", {})
+    assert not recorder.seen and _messages() == before
+
+
+# ---- work for something deleted meanwhile ----------------------------------------------------
+
+def _delete_study(o):
+    assert api_client(o.pid).delete(f"/api/studies/{o.study}").status_code == 200
+
+
+def _nothing_left(o):
+    assert db.rows("SELECT * FROM findings WHERE study_uid=?", (o.study,)) == []
+    assert not volume3d._dir(o.series).exists()
+
+
+def _job(jid):
+    return db.one("SELECT status, message FROM jobs WHERE id=?", (jid,))
+
+
+GONE = {"status": "error", "message": "The scan was deleted"}
+
+
+@pytest.fixture
+def queues(monkeypatch):
+    for name in ("_ai_q", "_mesh_q", "_compare_q"):
+        monkeypatch.setattr(jobs, name, jobs.queue.Queue())
+    monkeypatch.setattr(jobs, "_mesh_pending", {})
+
+
+def test_job_for_a_deleted_study_stores_nothing(two_people, recorder, queues):
+    one, _ = two_people
+    recorder.during = lambda: _delete_study(one) if len(recorder.seen) == 1 else None
+    jid = jobs.enqueue_analysis(one.study, None, ("vision", "summary"))
+    jobs.run_analysis(*jobs._ai_q.get())
+    _nothing_left(one)
+    assert _job(jid) == GONE
+    assert db.one("SELECT 1 x FROM studies WHERE study_uid=?", (one.study,)) is None
+
+
+@pytest.mark.parametrize("step", ["totalseg", "totalseg_mr", "synthseg"])
+def test_a_map_finished_after_the_delete_leaves_nothing(two_people, monkeypatch, queues, step):
+    one, _ = two_people
+
+    def mapped(uid, progress=None):
+        _delete_study(one)
+        analysis._results_dir(uid)  # a step that finishes late brings the folder back
+        db.add_finding(one.study, uid, "totalseg", {})
+
+    name = {"totalseg": "totalseg_series", "totalseg_mr": "totalseg_mr_series"}.get(step)
+    monkeypatch.setattr(*((analysis, name) if name else (jobs.synthseg, "segment_series")), mapped)
+    jid = jobs.enqueue_analysis(one.study, [one.series], (step,))
+    jobs.run_analysis(*jobs._ai_q.get())
+    _nothing_left(one)
+    assert _job(jid) == GONE
+
+
+def test_a_job_queued_for_a_deleted_study_ends_as_an_error(two_people, recorder, queues):
+    one, _ = two_people
+    jid = jobs.enqueue_analysis(one.study, None, ("vision", "summary"))
+    _delete_study(one)
+    jobs.run_analysis(*jobs._ai_q.get())
+    assert _job(jid) == GONE and not recorder.seen
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_surfaces_finished_after_the_delete_leave_nothing(two_people, monkeypatch, queues, fails):
+    one, _ = two_people
+
+    def build(uid, label_map, progress=None):
+        _delete_study(one)
+        analysis._results_dir(uid)
+        if fails:
+            raise RuntimeError("the structure map changed")
+
+    monkeypatch.setattr(meshes, "build", build)
+    jid = jobs.enqueue_meshes(one.series, "brain")
+    jobs.run_meshes(*jobs._mesh_q.get())
+    _nothing_left(one)
+    assert _job(jid) == GONE
+
+
+def test_a_comparison_deleted_while_aligning_leaves_nothing(two_people, monkeypatch, queues):
+    one, _ = two_people
+    folder = config.RESULTS_DIR / "compare" / str(one.set)
+
+    def aligned(set_id, progress=None):
+        _delete_study(one)
+        folder.mkdir(parents=True)
+
+    monkeypatch.setattr(prepare, "prepare_set", aligned)
+    jid = jobs.enqueue_compare(one.set)
+    jobs.run_compare(*jobs._compare_q.get())
+    assert not folder.exists()
+    assert _job(jid) == {"status": "done", "message": "Comparison was deleted"}
+
+
+def test_an_answer_after_the_delete_is_returned_but_not_stored(two_people, recorder):
+    one, _ = two_people
+    recorder.during = lambda: _delete_study(one)
+    assert analysis.ask_image(one.series, 1, "?")
+    assert db.rows("SELECT * FROM findings WHERE study_uid=?", (one.study,)) == []
+
+
+def test_a_comparison_note_after_the_delete_is_returned_but_not_stored(two_people, recorder, monkeypatch):
+    one, _ = two_people
+    recorder.during = lambda: _delete_study(one)
+    compare_slice(one, recorder, monkeypatch)
+    assert db.rows("SELECT * FROM compare_findings") == []
+
+
+def test_add_finding_needs_the_study(mv):
+    assert db.add_finding("nope", None, "summary", "x") is None
+    assert compare_store.add_compare_finding(99, "u", "axial", 0, "x") is None
+    db.upsert_study("S", profile_id=1)
+    assert db.add_finding("S", None, "summary", "x") == db.one("SELECT id FROM findings")["id"]

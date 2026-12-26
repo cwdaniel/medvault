@@ -9,6 +9,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 
 from . import analysis, config, db, folders, imaging, jobs, ollama_client, synthseg, uploads, volume3d, volume3d_api
 from .assistant import agent as assistant_agent, api as assistant_api
+from .assistant.api import chat_refused
 from .compare import api as compare_api, store as compare_store
 from .measure import api as measure_api, store as measure_store
 from .profiles import store as profile_store
@@ -91,7 +92,8 @@ def study(uid: str):
     s["series"] = series
     s["tag_count"] = db.one("SELECT COUNT(*) n FROM tags WHERE study_uid=?", (uid,))["n"]
     s["summary"] = analysis.clean_repeats(s.get("summary"))
-    s["patient_line"] = analysis.patient_context(s, full=False).split("\n")[0].replace("Patient: ", "")
+    background = analysis.patient_context(s["profile_id"], s, full=False)
+    s["patient_line"] = background.split("\n")[0].replace("Patient: ", "")
     return s
 
 
@@ -133,14 +135,14 @@ def chats(pid: int = Depends(current_profile)):
 
 
 @app.get("/api/chats/{conv_id}")
-def chat_history(conv_id: int):
+def chat_history(conv_id: int, pid: int = Depends(current_profile)):
     rows = db.rows("SELECT id, role, content, created_at, meta FROM chat_messages WHERE conv_id=? ORDER BY id", (conv_id,))
     for r in rows:  # the Assistant's steps, ops and cards on its replies; None on plain chat rows
         try:
             r["meta"] = json.loads(r["meta"]) if r.get("meta") else None
         except ValueError:
             r["meta"] = None
-    return assistant_agent.backfill_cards(rows)  # replies saved before cards existed get theirs now
+    return assistant_agent.backfill_cards(pid, rows)  # replies saved before cards existed get theirs now
 
 
 @app.delete("/api/chats/{conv_id}")
@@ -157,6 +159,8 @@ def chat(body: dict = Body(...), pid: int = Depends(current_profile)):
     try:
         conv_id, text = analysis.chat_reply(pid, body.get("conv_id"), msg,
                                             body.get("include_records", True))
+    except (analysis.ChatNotFound, analysis.ChatLocked) as e:
+        return chat_refused(e)
     except Exception as e:
         return JSONResponse({"error": f"{e}"}, 500)
     return {"conv_id": conv_id, "reply": text}
@@ -170,12 +174,16 @@ def delete_study(uid: str):
     measure_store.delete_for_study(uid)
     views_store.delete_views_for_study(uid)
     views_store.delete_captures_for_study(uid)
-    for se in db.rows("SELECT * FROM series WHERE study_uid=?", (uid,)):
+    series = db.rows("SELECT * FROM series WHERE study_uid=?", (uid,))
+    # the rows go first and together: a job still working on the study then sees it is gone and
+    # clears away any files it writes after the folders below have been removed
+    with db.conn() as c:
+        c.execute("DELETE FROM findings WHERE study_uid=?", (uid,))
+        c.execute("DELETE FROM series WHERE study_uid=?", (uid,))
+        c.execute("DELETE FROM studies WHERE study_uid=?", (uid,))
+    for se in series:
         shutil.rmtree(se["path"], ignore_errors=True)
         shutil.rmtree(config.RESULTS_DIR / Path(se["path"]).name, ignore_errors=True)
-    db.execute("DELETE FROM findings WHERE study_uid=?", (uid,))
-    db.execute("DELETE FROM series WHERE study_uid=?", (uid,))
-    db.execute("DELETE FROM studies WHERE study_uid=?", (uid,))
     return {"ok": True}
 
 

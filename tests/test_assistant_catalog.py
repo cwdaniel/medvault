@@ -69,13 +69,13 @@ def _organ_map(uid):
 def test_list_scans_marks_open(mv):
     _scan(mv)
     _scan(mv, uid="S2", study="ST2", date="20260203", desc="ABDOMEN 3.00", modality="CT")
-    got = catalog.list_scans(open_uid="S2")
+    got = catalog.list_scans(1, open_uid="S2")
     assert [g["date"] for g in got] == ["2026-02-03", "2026-01-30"]
     assert got[0]["series"][0]["open"] is True and got[1]["series"][0]["open"] is False
     assert got[0]["series"][0]["maps"] == []
-    s = catalog.scan_summary("S1")
+    s = catalog.scan_summary(1, "S1")
     assert s["description"] == "SAG T1 3D" and s["date"] == "2026-01-30" and s["maps"] == []
-    assert catalog.scan_summary("nope") is None
+    assert catalog.scan_summary(1, "nope") is None
 
 
 def test_structures_brain_and_organs(mv):

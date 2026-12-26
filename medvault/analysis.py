@@ -21,6 +21,7 @@ import numpy as np
 
 from . import config, db, gpu, imaging, ollama_client, volume3d
 from .importer import _safe
+from .profiles import store as profile_store
 
 log = logging.getLogger("medvault.analysis")
 
@@ -164,9 +165,12 @@ def _age_at(study, profile):
     return None
 
 
-def patient_context(study=None, full=True):
-    """Background text for prompts. `full=False` = just age/sex/reason (for per-image reads)."""
-    p = db.get_profile()
+def patient_context(pid, study=None, full=True):
+    """Background text about person `pid` for prompts. `full=False` = just age/sex/reason (for
+    per-image reads)."""
+    if not isinstance(pid, int):   # a caller that left the person out must not get blanks quietly
+        raise TypeError("patient_context needs the profile's id")
+    p = profile_store.get_info(pid)
     sex = p.get("sex") or {"M": "male", "F": "female"}.get(((study or {}).get("patient_sex") or "").upper(), "")
     age = _age_at(study, p)
     who = " ".join(x for x in (f"{age}-year-old" if age is not None else "", sex) if x)
@@ -202,7 +206,7 @@ def vision_series(series_uid, progress=None, n_images=None):
     db.clear_findings(series_uid, ["vision"])
     ctx = _study_context(study, series)
     hint = _kind_hint(study, series)
-    bg = patient_context(study, full=False)
+    bg = patient_context(study["profile_id"], study, full=False)
     bg = (f"{bg}\n(Background only — report what you can actually see on this image.)\n") if bg else ""
     for n, i in enumerate(picks):
         if progress:
@@ -228,7 +232,7 @@ def ask_image(series_uid, i, question, preset="auto", wc=None, ww=None):
     study = db.one("SELECT * FROM studies WHERE study_uid=?", (series["study_uid"],))
     total = len(imaging.get_index(series_uid))
     png = imaging.render(series_uid, i, preset=preset, max_size=896, wc=wc, ww=ww)
-    bg = patient_context(study)
+    bg = patient_context(study["profile_id"], study)
     prompt = (f"{_study_context(study, series)}. Image {i + 1} of {total}.\n"
               + (f"{bg}\n" if bg else "") +
               f"{_kind_hint(study, series)}\n\nQuestion from the patient: {question}\n\n"
@@ -690,7 +694,7 @@ def summarize_study(study_uid, progress=None):
         return
     if progress:
         progress(0.9, "Writing study summary")
-    bg = patient_context(study)
+    bg = patient_context(study["profile_id"], study)
     prompt = (
         f"Study: {study.get('description')} ({study.get('study_date')}).\n"
         + (f"{bg}\nUse this background to judge what matters, but only report what the notes support.\n\n"
@@ -727,17 +731,18 @@ CHAT_SYSTEM = (
 )
 
 
-def records_context(max_chars=16000):
-    """The patient's profile plus every study's details and AI summary, newest first."""
+def records_context(pid, max_chars=16000):
+    """That person's health info plus each of their studies' details and AI summary, newest first."""
     parts = []
-    bg = patient_context(None)
+    bg = patient_context(pid)
     if bg:
         parts.append(bg)
-    for s in db.rows("SELECT * FROM studies ORDER BY study_date DESC"):
+    info = profile_store.get_info(pid)
+    for s in db.rows("SELECT * FROM studies WHERE profile_id=? ORDER BY study_date DESC", (pid,)):
         d = s.get("study_date") or ""
         head = f"--- Exam: {s.get('description') or 'untitled'} on {d[:4]}-{d[4:6]}-{d[6:8]} ({s.get('modalities')})"
         body = [head]
-        age = _age_at(s, db.get_profile())
+        age = _age_at(s, info)
         if age is not None:
             body.append(f"Age at exam: {age}")
         if s.get("reason"):
@@ -750,13 +755,40 @@ def records_context(max_chars=16000):
     return "\n\n".join(parts)[:max_chars]
 
 
+class ChatNotFound(ValueError):
+    """No such conversation, or it is somebody else's: the same answer for both."""
+
+    def __init__(self):
+        super().__init__("Not found")
+
+
+class ChatLocked(Exception):
+    """A scan it talked about has moved to another person, so it can't go on."""
+
+    def __init__(self):
+        super().__init__("This conversation is from before a scan was moved. Start a new one.")
+
+
+def check_chat(pid, conv_id):
+    """Raise unless pid may add to conversation conv_id (None = a new one)."""
+    if conv_id is None:
+        return
+    # the number comes from the browser: anything else can't be one of ours
+    c = db.chat(conv_id) if isinstance(conv_id, int) and 0 < conv_id < 2 ** 63 else None
+    if not c or c["profile_id"] != pid:
+        raise ChatNotFound()
+    if c["locked_at"] is not None:
+        raise ChatLocked()
+
+
 def chat_reply(pid, conv_id, message, include_records=True):
     """Add the user's message to one of pid's conversations (new one if conv_id is None) and get
     a reply."""
+    check_chat(pid, conv_id)
     history = db.rows("SELECT role, content FROM chat_messages WHERE conv_id=? ORDER BY id", (conv_id,))[-20:]
     system = CHAT_SYSTEM
     if include_records:
-        rec = records_context()
+        rec = records_context(pid)
         if rec:
             system += "\n\nThe patient's records in MedVault:\n" + rec
     text = clean_repeats(ollama_client.chat(message, model=config.TEXT_MODEL, system=system,

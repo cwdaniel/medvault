@@ -55,15 +55,14 @@ RULES = (
 )
 
 
-def _screen(ctx):
+def _screen(pid, ctx):
     ctx = ctx or {}
     lines = []
     uid = ctx.get("series_uid")
-    if uid:
-        s = tools.catalog.scan_summary(uid)
-        if s:
-            lines.append(f"Open scan: {s['description']} ({s['date']}, {s['modality']}, {s['images']} images, "
-                         f"series_uid={uid}); structure maps: {', '.join(s['maps']) or 'none yet'}.")
+    s = catalog.scan_summary(pid, uid) if uid else None   # the browser names it: it may not be pid's
+    if s:
+        lines.append(f"Open scan: {s['description']} ({s['date']}, {s['modality']}, {s['images']} images, "
+                     f"series_uid={uid}); structure maps: {', '.join(s['maps']) or 'none yet'}.")
         i = ctx.get("image_index")
         if isinstance(i, (int, float)):
             lines.append(f"Image shown: {int(i) + 1}.")
@@ -78,17 +77,18 @@ def _screen(ctx):
     return "\n".join(lines)
 
 
-def system_prompt(ctx):
+def system_prompt(pid, ctx):
     parts = [RULES]
-    bg = analysis.patient_context(None, full=False)
+    bg = analysis.patient_context(pid, full=False)
     if bg:
         parts.append(bg)
-    parts.append("What's on screen now:\n" + _screen(ctx))
+    parts.append("What's on screen now:\n" + _screen(pid, ctx))
     parts.append("Today: " + time.strftime("%Y-%m-%d"))
     return "\n\n".join(parts)
 
 
-def history(conv_id):
+def history(pid, conv_id):
+    analysis.check_chat(pid, conv_id)
     if conv_id is None:
         return []
     rows = db.rows("SELECT role, content FROM chat_messages WHERE conv_id=? ORDER BY id", (conv_id,))
@@ -115,7 +115,7 @@ def run_turn(pid, conv_id, message, ctx, on_step=None, model=None):
         raise ollama_client.OllamaError(
             f"No tool-capable model is installed. Run: ollama pull {config.TOOL_MODEL}")
     emit = on_step or (lambda s: None)
-    msgs = [{"role": "system", "content": system_prompt(ctx)}] + history(conv_id)
+    msgs = [{"role": "system", "content": system_prompt(pid, ctx)}] + history(pid, conv_id)
     msgs.append({"role": "user", "content": message})
     steps, ops, cards = [], [], []
     reply = ""
@@ -163,7 +163,7 @@ def run_turn(pid, conv_id, message, ctx, on_step=None, model=None):
             reply = "I took as many steps as I'm allowed for one message. " + (steps[-1]["text"] if steps else "")
     if not reply:
         reply = steps[-1]["text"] if steps else "I have nothing to report."
-    cards = with_scan_card(ops, cards)
+    cards = with_scan_card(pid, ops, cards)
     meta = json.dumps({"steps": steps, "ops": ops, "cards": cards}, ensure_ascii=False)
     now = time.time()
     conv_id = db.save_turn(pid, conv_id, [("user", message, now, None),
@@ -174,12 +174,13 @@ def run_turn(pid, conv_id, message, ctx, on_step=None, model=None):
 # ---------------------------------------------------------------------------
 # cards: what a reply leaves behind in the conversation so the result can be reopened later
 
-def scan_card(ops):
+def scan_card(pid, ops):
     """A card for the scan a reply opened (its first open_series op): the image it landed on,
-    the scan's name and date. A click replays the reply's ops. None if nothing was opened."""
+    the scan's name and date. A click replays the reply's ops. None if nothing was opened, or the
+    scan isn't pid's."""
     for o in ops or []:
         if o.get("op") == "open_series" and o.get("series_uid"):
-            s = catalog.scan_summary(o["series_uid"])
+            s = catalog.scan_summary(pid, o["series_uid"])
             if not s:
                 return None
             return {"kind": "scan", "series_uid": o["series_uid"], "study_uid": s["study_uid"],
@@ -187,14 +188,14 @@ def scan_card(ops):
     return None
 
 
-def with_scan_card(ops, cards):
+def with_scan_card(pid, ops, cards):
     """The scan card first, then the measurement cards (never two scan cards)."""
     cards = [c for c in (cards or []) if c.get("kind") != "scan"]
-    sc = scan_card(ops)
+    sc = scan_card(pid, ops)
     return ([sc] if sc else []) + cards
 
 
-def backfill_cards(rows):
+def backfill_cards(pid, rows):
     """Older replies were saved without cards (meta has steps and ops only). Give them cards
     from what they did: the scan they opened and the measurements created during that turn
     (between the user's message and the reply), then store them so this runs once per row.
@@ -202,9 +203,14 @@ def backfill_cards(rows):
     prev_t = 0.0
     for r in rows:
         m = r.get("meta")
-        if r.get("role") == "assistant" and isinstance(m, dict) and (
-                "cards" not in m or (not any(c.get("kind") == "scan" for c in m["cards"]) and scan_card(m.get("ops")))):
-            sc = scan_card(m.get("ops"))
+        # cards are stored: a reply about another person's scan is left for them to fill in
+        theirs = isinstance(m, dict) and any(
+            db.profile_of_series(o.get("series_uid")) not in (None, pid)
+            for o in m.get("ops") or [] if o.get("op") == "open_series")
+        if r.get("role") == "assistant" and isinstance(m, dict) and not theirs and (
+                "cards" not in m or (not any(c.get("kind") == "scan" for c in m["cards"])
+                                     and scan_card(pid, m.get("ops")))):
+            sc = scan_card(pid, m.get("ops"))
             if "cards" in m:  # saved with measurement cards only (before scan cards): add the scan
                 cards = m["cards"]
             else:
@@ -213,7 +219,7 @@ def backfill_cards(rows):
                 for mm in measure_store.list_for_study(sc["study_uid"]) if sc and uids else []:
                     if mm["series_uid"] in uids and prev_t < (mm.get("created_at") or 0) <= (r.get("created_at") or 0) + 1:
                         cards.append(tools.card(mm))
-            m["cards"] = with_scan_card(m.get("ops"), cards)
+            m["cards"] = with_scan_card(pid, m.get("ops"), cards)
             try:
                 db.execute("UPDATE chat_messages SET meta=? WHERE id=?", (json.dumps(m, ensure_ascii=False), r["id"]))
             except Exception:

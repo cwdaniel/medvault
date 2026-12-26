@@ -121,10 +121,10 @@ def test_loop_round_limit(mv, fake):
 
 def test_screen_context_in_prompt(mv):
     uid = _scan(mv)
-    p = agent.system_prompt({"series_uid": uid, "image_index": 4, "in_3d": True, "point_lps": [0, 0, 0], "measurement_id": 7})
+    p = agent.system_prompt(1, {"series_uid": uid, "image_index": 4, "in_3d": True, "point_lps": [0, 0, 0], "measurement_id": 7})
     assert "Open scan: SAG T1 3D (2026-01-30" in p and "Image shown: 5" in p and "3D view is on" in p
     assert "clicked a spot" in p and "id 7" in p
-    assert "No scan is open" in agent.system_prompt({})
+    assert "No scan is open" in agent.system_prompt(1, {})
 
 
 def test_chat_no_tool_model(mv, monkeypatch):

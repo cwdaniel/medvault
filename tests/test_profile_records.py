@@ -289,7 +289,7 @@ def test_a_failed_answer_leaves_no_chat(mv, monkeypatch, kind):
 
 def test_the_browser_cannot_choose_the_assistants_profile(mv, monkeypatch):
     seen = []
-    monkeypatch.setattr(agent, "system_prompt", lambda ctx: seen.append(ctx) or "x")
+    monkeypatch.setattr(agent, "system_prompt", lambda pid, ctx: seen.append(ctx) or "x")
     _fake_tools_model(monkeypatch)
     ctx = {"profile_id": 2}
     agent.run_turn(1, None, "hi", ctx, model="m")

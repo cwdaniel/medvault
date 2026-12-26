@@ -6,7 +6,7 @@ import shutil
 import threading
 import traceback
 
-from . import analysis, config, db, gpu, importer, meshes, ollama_client, synthseg
+from . import analysis, config, db, gpu, importer, meshes, ollama_client, synthseg, volume3d
 
 log = logging.getLogger("medvault.jobs")
 
@@ -142,6 +142,15 @@ def enqueue_segment(study_uid, series_uid):
         raise
 
 
+SCAN_DELETED = "The scan was deleted"
+
+
+def _discard_results(series_uids):
+    """Remove what a job wrote for a study that was deleted while it ran."""
+    for uid in series_uids:
+        shutil.rmtree(volume3d._dir(uid), ignore_errors=True)
+
+
 def _run_import(jid, path, label, auto, cleanup=False):
     try:
         db.update_job(jid, "running", f"Reading {label or path}")
@@ -179,7 +188,11 @@ def _ai_worker():
 
 def run_analysis(jid, study_uid, series_uids, steps):
     """One analysis job (the AI worker loop body); never raises. One thing at a time on the
-    GPU: every step runs here, in this one worker thread."""
+    GPU: every step runs here, in this one worker thread.
+
+    If the study is deleted while this runs, no further series is started and the job ends as
+    an error with nothing left behind."""
+    series = []
     try:
         db.update_job(jid, "running", "Starting")
         if tuple(steps) == DEFAULT_STEPS:  # the full pipeline: brain detail too, if available
@@ -225,6 +238,8 @@ def run_analysis(jid, study_uid, series_uids, steps):
         # reads images (one model load, after the mapping models have left the GPU).
         reading = "vision" in steps
         for k, s in enumerate(series):
+            if not db.study_exists(study_uid):
+                break
             def prog(frac, msg, k=k):
                 db.update_job(jid, progress=(k + frac) / n * (0.5 if reading else 0.95), message=msg)
 
@@ -262,6 +277,8 @@ def run_analysis(jid, study_uid, series_uids, steps):
                 errors.append(f"MedGemma: {e}")
                 vision_dead = True
         for k, s in enumerate(series if reading else []):
+            if not db.study_exists(study_uid):
+                break
             def prog(frac, msg, k=k):
                 db.update_job(jid, progress=0.5 + (k + frac) / n * 0.45, message=msg)
 
@@ -274,7 +291,7 @@ def run_analysis(jid, study_uid, series_uids, steps):
                 except Exception as e:
                     log.exception("vision failed")
                     errors.append(f"MedGemma ({s['description']}): {e}")
-        if "summary" in steps and not gpu_dead:
+        if "summary" in steps and not gpu_dead and db.study_exists(study_uid):
             def sprog(f, m):
                 db.update_job(jid, progress=0.96, message=m)
             try:
@@ -292,6 +309,9 @@ def run_analysis(jid, study_uid, series_uids, steps):
         log.error(traceback.format_exc())
         db.update_job(jid, "error", f"Analysis failed: {e}")
     finally:
+        if not db.study_exists(study_uid):   # whatever happened above
+            _discard_results(s["series_uid"] for s in series)
+            db.update_job(jid, "error", SCAN_DELETED, 1)
         _mr_done(jid)
         _ss_done(jid)
 
@@ -318,6 +338,7 @@ def run_compare(jid, set_id):
         prepare.prepare_set(set_id, prog)
         s = store.get_set(set_id)
         if s is None:
+            shutil.rmtree(config.RESULTS_DIR / "compare" / str(set_id), ignore_errors=True)
             db.update_job(jid, "done", "Comparison was deleted", 1)
         elif s.get("status") == "ready":
             db.update_job(jid, "done", s.get("message") or "Comparison ready", 1)
@@ -382,6 +403,9 @@ def run_meshes(jid, series_uid, label_map):
         log.exception("mesh build failed")
         db.update_job(jid, "error", f"The 3D surfaces could not be built: {e}", 1)
     finally:
+        if not db.one("SELECT 1 x FROM series WHERE series_uid=?", (series_uid,)):
+            _discard_results([series_uid])
+            db.update_job(jid, "error", SCAN_DELETED, 1)
         with _mr_lock:
             if _mesh_pending.get((series_uid, label_map)) == jid:
                 del _mesh_pending[(series_uid, label_map)]
