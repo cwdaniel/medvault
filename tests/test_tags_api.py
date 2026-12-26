@@ -295,7 +295,8 @@ def test_remove_study_deletes_tags(mv, client):
     keep = _tag(client, study_uid="SB", series_uid="UB", image_index=1, point_px=[5, 5]).json()
     assert client.get("/api/studies/SA").json()["tag_count"] == 3
     assert client.delete("/api/studies/SA").json() == {"ok": True}
-    assert tag_store.list_tags(1, study_uid="SA") == []
+    # the table itself: lists join studies, so they are empty once the study is gone anyway
+    assert db.rows("SELECT id FROM tags WHERE study_uid='SA'") == []
     assert [t["id"] for t in client.get("/api/tags").json()] == [keep["id"]]
     assert client.get("/api/studies/SB").json()["tag_count"] == 1
 

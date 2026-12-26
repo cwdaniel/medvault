@@ -166,8 +166,9 @@ def test_study_delete_cascades_measure_views_captures(pair):
     assert all(f.exists() for f in files)
     assert c.delete("/api/studies/SR").json() == {"ok": True}
     assert measure_store.list_for_study("SR") == []
-    assert views_store.list_views(1, study_uid="SR") == []
-    assert views_store.list_captures(1, "SR") == []
+    # the tables themselves: lists join studies, so they are empty once the study is gone anyway
+    assert db.rows("SELECT id FROM saved_views WHERE study_uid='SR'") == []
+    assert db.rows("SELECT id FROM captures WHERE study_uid='SR'") == []
     assert not any(f.exists() for f in files)
     assert [x["id"] for x in measure_store.list_for_profile(1)] == [keep_m["id"]]
     assert [x["id"] for x in views_store.list_views(1)] == [keep_v["id"]]
