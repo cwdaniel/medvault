@@ -16,7 +16,9 @@ CREATE TABLE IF NOT EXISTS studies (
     modalities    TEXT,
     source        TEXT,
     imported_at   REAL,
-    summary       TEXT
+    summary       TEXT,
+    profile_id    INTEGER,
+    dicom_uid     TEXT
 );
 CREATE TABLE IF NOT EXISTS series (
     series_uid    TEXT PRIMARY KEY,
@@ -27,7 +29,8 @@ CREATE TABLE IF NOT EXISTS series (
     series_number INTEGER,
     num_files     INTEGER DEFAULT 0,
     path          TEXT,
-    hidden        INTEGER DEFAULT 0
+    hidden        INTEGER DEFAULT 0,
+    dicom_uid     TEXT
 );
 CREATE TABLE IF NOT EXISTS findings (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -47,11 +50,49 @@ CREATE TABLE IF NOT EXISTS jobs (
     message       TEXT,
     progress      REAL DEFAULT 0,
     created_at    REAL,
-    updated_at    REAL
+    updated_at    REAL,
+    profile_id    INTEGER,
+    study_uid     TEXT,
+    question      TEXT
 );
-CREATE TABLE IF NOT EXISTS profile (       -- the patient's own health info, entered in the app
-    key           TEXT PRIMARY KEY,
-    value         TEXT
+CREATE TABLE IF NOT EXISTS logins (          -- people who have signed in
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    sub           TEXT UNIQUE,
+    username      TEXT,
+    first_seen    REAL,
+    last_seen     REAL,
+    is_owner      INTEGER DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS profiles (        -- whose records these are
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    name          TEXT,
+    creator_login_id INTEGER,    -- NULL = nobody yet
+    created_at    REAL,
+    reassigned_at REAL
+);
+CREATE TABLE IF NOT EXISTS profile_shares (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    profile_id    INTEGER,
+    login_id      INTEGER,       -- NULL = waiting for that username to sign in
+    username      TEXT,
+    created_at    REAL
+);
+CREATE TABLE IF NOT EXISTS profile_info (    -- each person's own health info, entered in the app
+    profile_id    INTEGER,
+    key           TEXT,
+    value         TEXT,
+    PRIMARY KEY (profile_id, key)
+);
+CREATE TABLE IF NOT EXISTS chats (           -- one per conversation in chat_messages
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    profile_id    INTEGER,
+    created_at    REAL,
+    locked_at     REAL
+);
+CREATE TABLE IF NOT EXISTS upload_batches (
+    id            TEXT PRIMARY KEY,
+    profile_id    INTEGER,
+    created_at    REAL
 );
 CREATE TABLE IF NOT EXISTS chat_messages (  -- general "Ask the AI" conversations
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -68,7 +109,8 @@ CREATE TABLE IF NOT EXISTS compare_sets (
     reference_series_uid TEXT,
     status        TEXT DEFAULT 'queued',
     message       TEXT,
-    created_at    REAL
+    created_at    REAL,
+    profile_id    INTEGER
 );
 CREATE TABLE IF NOT EXISTS compare_members (
     set_id        INTEGER,
@@ -94,7 +136,8 @@ CREATE TABLE IF NOT EXISTS reports (
     title         TEXT,
     appointment   TEXT,
     created_at    REAL,
-    updated_at    REAL
+    updated_at    REAL,
+    profile_id    INTEGER
 );
 CREATE TABLE IF NOT EXISTS report_items (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -189,6 +232,13 @@ CREATE INDEX IF NOT EXISTS ix_chat_conv ON chat_messages(conv_id);
 CREATE INDEX IF NOT EXISTS ix_series_study ON series(study_uid);
 CREATE INDEX IF NOT EXISTS ix_findings_series ON findings(series_uid);
 CREATE INDEX IF NOT EXISTS ix_findings_study ON findings(study_uid);
+CREATE INDEX IF NOT EXISTS ix_studies_profile ON studies(profile_id);
+CREATE INDEX IF NOT EXISTS ix_reports_profile ON reports(profile_id);
+CREATE INDEX IF NOT EXISTS ix_compare_sets_profile ON compare_sets(profile_id);
+CREATE INDEX IF NOT EXISTS ix_jobs_profile ON jobs(profile_id);
+CREATE INDEX IF NOT EXISTS ix_shares_profile ON profile_shares(profile_id);
+CREATE INDEX IF NOT EXISTS ix_chats_profile ON chats(profile_id);
+CREATE INDEX IF NOT EXISTS ix_batches_profile ON upload_batches(profile_id);
 """
 
 
@@ -217,30 +267,36 @@ def conn():
         c.close()
 
 
+def add_columns(c):
+    """Columns added after the first release (CREATE TABLE IF NOT EXISTS won't add them)."""
+    have = {r[1] for r in c.execute("PRAGMA table_info(studies)")}
+    for col in STUDY_EXTRA_COLS:
+        if col not in have:
+            c.execute(f"ALTER TABLE studies ADD COLUMN {col} TEXT")
+    have = {r[1] for r in c.execute("PRAGMA table_info(report_items)")}
+    for col, decl in REPORT_ITEM_EXTRA_COLS:
+        if col not in have:
+            c.execute(f"ALTER TABLE report_items ADD COLUMN {col} {decl}")
+    for table, extra in (("measurements", MEASUREMENT_EXTRA_COLS),
+                         ("captures", CAPTURE_EXTRA_COLS),
+                         ("chat_messages", CHAT_EXTRA_COLS)):
+        have = {r[1] for r in c.execute(f"PRAGMA table_info({table})")}
+        for col, decl in extra:
+            if col not in have:
+                c.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
+                if table == "measurements" and col == "approximate":
+                    # rows mapped before the column existed
+                    c.execute("UPDATE measurements SET approximate=1 "
+                              "WHERE source_measurement_id IS NOT NULL")
+
+
 def init():
+    from .profiles import migrate   # here, not at the top: it imports this module
     config.ensure_dirs()
+    migrate.run()   # first: it copies the file before anything changes it
     with conn() as c:
         c.executescript(SCHEMA)
-        # Columns added after the first release (CREATE TABLE IF NOT EXISTS won't add them).
-        have = {r[1] for r in c.execute("PRAGMA table_info(studies)")}
-        for col in STUDY_EXTRA_COLS:
-            if col not in have:
-                c.execute(f"ALTER TABLE studies ADD COLUMN {col} TEXT")
-        have = {r[1] for r in c.execute("PRAGMA table_info(report_items)")}
-        for col, decl in REPORT_ITEM_EXTRA_COLS:
-            if col not in have:
-                c.execute(f"ALTER TABLE report_items ADD COLUMN {col} {decl}")
-        for table, extra in (("measurements", MEASUREMENT_EXTRA_COLS),
-                             ("captures", CAPTURE_EXTRA_COLS),
-                             ("chat_messages", CHAT_EXTRA_COLS)):
-            have = {r[1] for r in c.execute(f"PRAGMA table_info({table})")}
-            for col, decl in extra:
-                if col not in have:
-                    c.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
-                    if table == "measurements" and col == "approximate":
-                        # rows mapped before the column existed
-                        c.execute("UPDATE measurements SET approximate=1 "
-                                  "WHERE source_measurement_id IS NOT NULL")
+        add_columns(c)
         # A job left "running" when the app was closed will never finish.
         c.execute("UPDATE jobs SET status='error', message='Interrupted (app was closed)' "
                   "WHERE status IN ('running','queued')")
@@ -295,19 +351,24 @@ def upsert_study(study_uid, **f):
 PROFILE_KEYS = ("dob", "sex", "conditions", "medications", "allergies", "surgeries", "family", "other")
 
 
+def _first_profile_id():
+    return one("SELECT MIN(id) AS id FROM profiles")["id"]
+
+
 def get_profile():
-    p = {k: "" for k in PROFILE_KEYS}
-    p.update({r["key"]: r["value"] or "" for r in rows("SELECT key, value FROM profile")})
-    return p
+    """The first profile's health info, until requests say which profile they are for."""
+    from .profiles import store
+    pid = _first_profile_id()
+    return store.get_info(pid) if pid else {k: "" for k in PROFILE_KEYS}
 
 
 def set_profile(values):
-    with conn() as c:
-        for k in PROFILE_KEYS:
-            if k in values:
-                c.execute("INSERT INTO profile(key, value) VALUES (?, ?) "
-                          "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                          (k, str(values[k] or "").strip()))
+    from .profiles import store
+    pid = _first_profile_id()
+    if pid:
+        store.set_info(pid, values)
+    else:   # nothing typed is lost
+        store.create_profile("Me", None, values)
 
 
 def upsert_series(series_uid, study_uid, path, **f):

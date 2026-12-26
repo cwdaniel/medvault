@@ -12,6 +12,7 @@ from helpers import phantom, write_series  # noqa: E402,F401  (re-exported for t
 @pytest.fixture
 def mv(tmp_path, monkeypatch):
     from medvault import config, db, imaging
+    from medvault.profiles import store
     monkeypatch.setattr(config, "DATA_DIR", tmp_path)
     monkeypatch.setattr(config, "LIBRARY_DIR", tmp_path / "library")
     monkeypatch.setattr(config, "RESULTS_DIR", tmp_path / "results")
@@ -19,6 +20,7 @@ def mv(tmp_path, monkeypatch):
     imaging._index_cache.clear()
     imaging._load_file.cache_clear()
     db.init()
+    store.create_profile("Test", None)   # the first, so id 1
     yield tmp_path
     imaging._index_cache.clear()
     imaging._load_file.cache_clear()
