@@ -5,7 +5,7 @@ import shutil
 from pathlib import Path
 
 from fastapi import Body, FastAPI, HTTPException
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 
 from . import analysis, config, db, folders, imaging, jobs, ollama_client, synthseg, uploads, volume3d, volume3d_api
 from .assistant import agent as assistant_agent, api as assistant_api
@@ -15,7 +15,6 @@ from .tags import api as tags_api, store as tags_store
 from .views import api as views_api, store as views_store
 
 log = logging.getLogger("medvault.app")
-STATIC = Path(__file__).parent / "static"
 
 app = FastAPI(title="MedVault", docs_url=None, redoc_url=None)
 
@@ -28,20 +27,22 @@ def _series_or_404(uid):
 
 
 # The dashboard is the Next.js app in web/, built to web/out by `npm run build` (setup.bat
-# does this). Until it's built, and always at /classic, the original single-file page is used.
+# does this). Until it's built, "/" only says how to build it.
 WEB_OUT = Path(__file__).resolve().parent.parent / "web" / "out"
+NOT_BUILT_HTML = """<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>MedVault</title>
+<p>The dashboard isn't built yet. Install Node.js, then run build_ui.bat.</p>
+</html>
+"""
 
 
 @app.get("/")
 def index():
     if (WEB_OUT / "index.html").exists():
         return FileResponse(WEB_OUT / "index.html")
-    return FileResponse(STATIC / "index.html")
-
-
-@app.get("/classic")
-def classic():
-    return FileResponse(STATIC / "index.html")
+    return HTMLResponse(NOT_BUILT_HTML, status_code=503)
 
 
 @app.get("/api/health")

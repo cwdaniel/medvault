@@ -47,7 +47,7 @@ if not exist config.env copy config.example.env config.env >nul
 
 echo.
 echo Building the dashboard (needs Node.js from https://nodejs.org)...
-call build_ui.bat nopause || echo Dashboard build skipped - the classic dashboard will be used.
+call build_ui.bat nopause || echo Dashboard build skipped - install Node.js, then run build_ui.bat.
 
 echo.
 echo Setup finished. Start MedVault with start.bat

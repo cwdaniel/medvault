@@ -251,8 +251,7 @@ MedVault can line up the same kind of scan from different dates (for example a b
 - The dashboard lives in `web\` (Next.js + shadcn/ui). It's built into `web\out`, which
   MedVault serves; you only need Node.js to rebuild it. After changing anything in `web\`,
   run `build_ui.bat` (or rebuild the Docker image), then restart MedVault. For live editing,
-  start MedVault, then run `npm run dev` in `web\` and open http://localhost:3000. The old
-  single-page dashboard is still at http://127.0.0.1:8765/classic.
+  start MedVault, then run `npm run dev` in `web\` and open http://localhost:3000.
 - Drag the bars between panels to resize them; MedVault remembers the sizes in your browser.
 
 ## Troubleshooting
