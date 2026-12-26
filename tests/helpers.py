@@ -113,7 +113,7 @@ def write_series(mv, *, study_uid, series_uid, study_date, study_desc, series_de
                 setattr(ds, key, val)
         ds.save_as(str(path), enforce_file_format=True)
 
-    db.upsert_study(study_uid, patient_name="Test Phantom", patient_id="PH001",
+    db.upsert_study(study_uid, profile_id=1, patient_name="Test Phantom", patient_id="PH001",
                     study_date=study_date, description=study_desc, modalities=modality)
     db.upsert_series(series_uid, study_uid, sdir, modality=modality, description=series_desc,
                      series_number=1)

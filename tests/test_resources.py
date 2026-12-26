@@ -180,7 +180,7 @@ def test_run_totalseg_limits_threads_unloads_and_waits(monkeypatch):
 
 def test_analysis_maps_every_series_before_reading_images(mv, monkeypatch):
     for uid, num in (("S1", 1), ("S2", 2)):
-        db.upsert_study("ST", patient_name="P", study_date="20260101", modalities="CT")
+        db.upsert_study("ST", profile_id=1, patient_name="P", study_date="20260101", modalities="CT")
         db.upsert_series(uid, "ST", mv / uid, modality="CT", description=uid, series_number=num)
         db.set_series_count(uid, 10)
     order = []
@@ -188,21 +188,21 @@ def test_analysis_maps_every_series_before_reading_images(mv, monkeypatch):
     monkeypatch.setattr(analysis, "vision_series", lambda u, p=None: order.append(("read", u)))
     monkeypatch.setattr(ollama_client, "model_vram_mb", lambda m: 17000)
     monkeypatch.setattr(gpu, "wait_for_room", lambda need, progress=None: order.append(("wait", need)))
-    jid = db.new_job("analyze", "ST")
+    jid = db.new_job("analyze", "ST", profile_id=1)
     jobs.run_analysis(jid, "ST", None, ("vision", "totalseg"))
     assert order == [("map", "S1"), ("map", "S2"), ("wait", 17000), ("read", "S1"), ("read", "S2")]
     assert db.one("SELECT status FROM jobs WHERE id=?", (jid,))["status"] == "done"
 
 
 def test_no_gpu_wait_before_reading_when_the_model_is_already_loaded(mv, monkeypatch):
-    db.upsert_study("ST", patient_name="P", study_date="20260101", modalities="CT")
+    db.upsert_study("ST", profile_id=1, patient_name="P", study_date="20260101", modalities="CT")
     db.upsert_series("S1", "ST", mv / "S1", modality="CT", description="S1", series_number=1)
     db.set_series_count("S1", 10)
     waited = []
     monkeypatch.setattr(analysis, "vision_series", lambda u, p=None: None)
     monkeypatch.setattr(ollama_client, "model_vram_mb", lambda m: 0)     # 0 = already in memory
     monkeypatch.setattr(gpu, "wait_for_room", lambda need, progress=None: waited.append(need))
-    jobs.run_analysis(db.new_job("analyze", "ST"), "ST", None, ("vision",))
+    jobs.run_analysis(db.new_job("analyze", "ST", profile_id=1), "ST", None, ("vision",))
     assert waited == []
 
 
@@ -283,7 +283,7 @@ def test_busy_gpu_keeps_the_existing_map(mv, monkeypatch, modality):
 
 def _two_ct_series(mv):
     for uid, num in (("S1", 1), ("S2", 2)):
-        db.upsert_study("ST", patient_name="P", study_date="20260101", modalities="CT")
+        db.upsert_study("ST", profile_id=1, patient_name="P", study_date="20260101", modalities="CT")
         db.upsert_series(uid, "ST", mv / uid, modality="CT", description=uid, series_number=num)
         db.set_series_count(uid, 10)
 
@@ -300,7 +300,7 @@ def test_busy_gpu_ends_the_jobs_gpu_work_at_once(mv, monkeypatch):
     monkeypatch.setattr(analysis, "vision_series", lambda u, p=None: calls.append(("read", u)))
     monkeypatch.setattr(analysis, "summarize_study", lambda *a, **k: calls.append("summary"))
     monkeypatch.setattr(gpu, "room_for_model", lambda m, progress=None: calls.append(("room", m)))
-    jid = db.new_job("analyze", "ST")
+    jid = db.new_job("analyze", "ST", profile_id=1)
     jobs.run_analysis(jid, "ST", None, ("vision", "totalseg", "summary"))
     assert calls == [("map", "S1")]               # one 30-minute wait, not one per series
     job = db.one("SELECT status, message FROM jobs WHERE id=?", (jid,))
@@ -313,7 +313,7 @@ def test_summary_waits_for_room_for_its_model(mv, monkeypatch):
     monkeypatch.setattr(config, "TEXT_MODEL", "text-model")
     monkeypatch.setattr(gpu, "room_for_model", lambda m, progress=None: order.append(("room", m)))
     monkeypatch.setattr(analysis, "summarize_study", lambda *a, **k: order.append("summary"))
-    jobs.run_analysis(db.new_job("analyze", "ST"), "ST", None, ("summary",))
+    jobs.run_analysis(db.new_job("analyze", "ST", profile_id=1), "ST", None, ("summary",))
     assert order == [("room", "text-model"), "summary"]
 
 
@@ -322,7 +322,7 @@ def test_summary_skipped_when_its_model_wont_fit(mv, monkeypatch):
     said = []
     monkeypatch.setattr(gpu, "room_for_model", _busy)
     monkeypatch.setattr(analysis, "summarize_study", lambda *a, **k: said.append("summary"))
-    jid = db.new_job("analyze", "ST")
+    jid = db.new_job("analyze", "ST", profile_id=1)
     jobs.run_analysis(jid, "ST", None, ("summary",))
     assert said == []
     assert db.one("SELECT status FROM jobs WHERE id=?", (jid,))["status"] == "error"

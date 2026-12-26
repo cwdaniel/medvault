@@ -49,9 +49,15 @@ def _update(table, where_sql, where_args, fields):
 # ---- compare sets -----------------------------------------------------------
 
 def create_set(region, reference_uid, earlier_uids, kind, seq):
+    """The comparison belongs to the reference series' person; ValueError if another series
+    in it is somebody else's."""
+    pid = db.profile_of_series(reference_uid)
+    if {db.profile_of_series(u) for u in earlier_uids} - {None, pid}:
+        raise ValueError("These scans belong to different people, so they can't be compared")
     sid = db.execute(
-        "INSERT INTO compare_sets (region, seq, kind, reference_series_uid, status, created_at) "
-        "VALUES (?,?,?,?,?,?)", (region, seq, kind, reference_uid, "queued", time.time()))
+        "INSERT INTO compare_sets (region, seq, kind, reference_series_uid, status, created_at, "
+        "profile_id) VALUES (?,?,?,?,?,?,?)",
+        (region, seq, kind, reference_uid, "queued", time.time(), pid))
     for uid in earlier_uids:
         db.execute("INSERT INTO compare_members (set_id, series_uid, status) VALUES (?,?,?)",
                    (sid, uid, "queued"))
@@ -78,8 +84,8 @@ def get_set(set_id):
     return s
 
 
-def list_sets():
-    out = db.rows("SELECT * FROM compare_sets ORDER BY id DESC")
+def list_sets(pid):
+    out = db.rows("SELECT * FROM compare_sets WHERE profile_id=? ORDER BY id DESC", (pid,))
     for s in out:
         s["members"] = _members(s["id"])
     return out
@@ -129,10 +135,10 @@ def add_compare_finding(set_id, earlier_uid, plane, index, text):
 
 # ---- reports ----------------------------------------------------------------
 
-def create_report(title):
+def create_report(pid, title):
     now = time.time()
-    return db.execute("INSERT INTO reports (title, created_at, updated_at) VALUES (?,?,?)",
-                      (title, now, now))
+    return db.execute("INSERT INTO reports (title, created_at, updated_at, profile_id) "
+                      "VALUES (?,?,?,?)", (title, now, now, pid))
 
 
 def _items(report_id):
@@ -148,9 +154,10 @@ def get_report(report_id):
     return r
 
 
-def list_reports():
+def list_reports(pid):
     return db.rows("SELECT r.*, (SELECT COUNT(*) FROM report_items i WHERE i.report_id=r.id) "
-                   "AS n_items FROM reports r ORDER BY r.updated_at DESC, r.id DESC")
+                   "AS n_items FROM reports r WHERE r.profile_id=? "
+                   "ORDER BY r.updated_at DESC, r.id DESC", (pid,))
 
 
 def _touch(report_id):
@@ -168,8 +175,32 @@ def delete_report(report_id):
     db.execute("DELETE FROM reports WHERE id=?", (report_id,))
 
 
+# the report item fields that name a record which belongs to a person through its study
+_STUDY_LINKS = (("tag_id", "tags"), ("measurement_id", "measurements"),
+                ("view_id", "saved_views"), ("capture_id", "captures"))
+
+
+def _check_owner(report_id, fields):
+    """ValueError when a field would put somebody else's record into the report. Records that
+    don't exist are left alone: they show as deleted."""
+    report = db.one("SELECT profile_id FROM reports WHERE id=?", (report_id,))
+    if not report:
+        return
+    owners = {db.profile_of_series(u) for u in fields.get("earlier_series_uids") or []}
+    if fields.get("set_id") is not None:
+        s = db.one("SELECT profile_id FROM compare_sets WHERE id=?", (fields["set_id"],))
+        owners.add((s or {}).get("profile_id"))
+    for key, table in _STUDY_LINKS:
+        if fields.get(key) is not None:
+            row = db.one(f"SELECT study_uid FROM {table} WHERE id=?", (fields[key],))
+            owners.add(db.profile_of_study((row or {}).get("study_uid")))
+    if owners - {None, report["profile_id"]}:
+        raise ValueError("That belongs to someone else, so it can't go in this report")
+
+
 def add_item(report_id, **fields):
     _check(fields, ITEM_FIELDS)
+    _check_owner(report_id, fields)
     f = _enc(fields)
     if f.get("position") is None:
         f["position"] = (db.one("SELECT COALESCE(MAX(position), -1) + 1 AS p FROM report_items "
@@ -184,8 +215,10 @@ def add_item(report_id, **fields):
 
 def update_item(item_id, **fields):
     _check(fields, ITEM_FIELDS)
-    _update("report_items", "id=?", (item_id,), _enc(fields))
     it = db.one("SELECT report_id FROM report_items WHERE id=?", (item_id,))
+    if it:
+        _check_owner(it["report_id"], fields)
+    _update("report_items", "id=?", (item_id,), _enc(fields))
     if it:
         _touch(it["report_id"])
 

@@ -1,13 +1,13 @@
 """assistant.lesions: which finders fit a scan, and finds saved as grown-volume measurements."""
 import numpy as np
 import pytest
-from fastapi.testclient import TestClient
 
 from helpers import write_series
 from medvault import app as medapp
 from medvault.assistant import lesions
 from medvault.measure import store
 from test_volume3d import fake_totalseg  # noqa: F401  (fixture)
+from people import api_client
 
 N = 48  # 1 mm grid centred on the origin
 
@@ -65,7 +65,7 @@ def test_find_saves_measurements(mv, fake_totalseg):
     bb = big["values"]["mask_bbox"]
     assert bb["size"] == [10, 10, 10] and bb["order"] == "zyx"
     assert np.allclose(bb["origin_lps"], [-5, -5, -5], atol=0.6)
-    c = TestClient(medapp.app)
+    c = api_client()
     r = c.get(f"/api/measurements/{big['id']}/mask.bin")
     assert r.status_code == 200 and len(r.content) == 1000 and set(r.content) == {1}
     # the measurement reads like any grown volume
@@ -90,7 +90,7 @@ def test_lost_mask_of_a_find_is_404_not_regrown(mv, fake_totalseg):
     uid = _ct_with_blobs(mv)
     m = lesions.find(uid, "lung_nodules")[0]
     store.mask_path(m["id"]).unlink()
-    c = TestClient(medapp.app)
+    c = api_client()
     r = c.get(f"/api/measurements/{m['id']}/mask.bin")
     assert r.status_code == 404 and "Find abnormalities" in r.json()["error"]
 

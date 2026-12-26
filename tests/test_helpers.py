@@ -99,7 +99,7 @@ def test_store_json_update_and_delete(mv):
     store.update_member(sid, "E1", info={"a": [1, 2]}, status="done", auto_quality=0.8)
     m = store.get_set(sid)["members"]
     assert m[0]["info"] == {"a": [1, 2]} and m[0]["status"] == "done" and m[1]["info"] is None
-    r = store.create_report("x")
+    r = store.create_report(1, "x")
     iid = store.add_item(r, set_id=sid, earlier_series_uids=["E1", "E2"])
     assert store.get_report(r)["items"][0]["earlier_series_uids"] == ["E1", "E2"]
     d = config.RESULTS_DIR / "compare" / str(sid)

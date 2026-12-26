@@ -18,12 +18,13 @@ import struct
 import uuid
 
 import numpy as np
-from fastapi import APIRouter, Body, Request
+from fastapi import APIRouter, Body, Depends, Request
 from fastapi.responses import FileResponse
 from starlette.concurrency import run_in_threadpool
 
 from .. import db
 from ..measure import store as measure_store
+from ..profiles.guard import current_profile
 from ..tags import mapping, validate
 from ..tags.images import Bad as _Bad
 from . import store
@@ -154,7 +155,7 @@ def _targets(vid):
     description}]. The mapped camera itself comes from /views/{id}/mapped."""
     from ..measure.api import fmt_date
     v = _view(vid)
-    sets = mapping.compare_store.list_sets()
+    sets = mapping.compare_store.list_sets(db.profile_of_study(v["study_uid"]))
     out = []
     for uid in mapping.linked_series(v["series_uid"], sets):
         if not mapping._chain(v["series_uid"], uid, sets):
@@ -171,8 +172,9 @@ def _targets(vid):
 
 
 @router.get("/views")
-def list_views(study_uid: str | None = None, series_uid: str | None = None):
-    return _guard(lambda: store.list_views(study_uid, series_uid))
+def list_views(study_uid: str | None = None, series_uid: str | None = None,
+               pid: int = Depends(current_profile)):
+    return _guard(lambda: store.list_views(pid, study_uid, series_uid))
 
 
 @router.post("/views")
@@ -335,8 +337,8 @@ async def create_capture(request: Request):
 
 
 @router.get("/captures")
-def list_captures(study_uid: str | None = None):
-    return _guard(lambda: [_capture_out(c) for c in store.list_captures(study_uid)])
+def list_captures(study_uid: str | None = None, pid: int = Depends(current_profile)):
+    return _guard(lambda: [_capture_out(c) for c in store.list_captures(pid, study_uid)])
 
 
 @router.get("/captures/{cid}.png")

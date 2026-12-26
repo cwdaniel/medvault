@@ -4,12 +4,12 @@ import math
 
 import numpy as np
 import pytest
-from fastapi.testclient import TestClient
 
 from conftest import phantom, write_series
 from medvault import app as medapp
 from medvault.measure import api as measure_api, compute, store, volume
 from test_tags_api import SHIFT, client, pair  # noqa: F401  (the compare fixture)
+from people import api_client
 
 NO_GEOMETRY = "This image has no 3D position, so it can't be matched to another date."
 
@@ -60,7 +60,7 @@ def test_grow_sphere(mv):
 
 
 def test_grow_api_and_mask(mv):
-    c = TestClient(medapp.app)
+    c = api_client()
     uid = _sphere_series(mv)
     r = _post(c, series_uid=uid, kind="volume_grow", points_ras=[[0, 0, 0]], tolerance=300)
     assert r.status_code == 200, r.text
@@ -94,7 +94,7 @@ def test_grow_api_and_mask(mv):
 
 
 def test_grow_too_big(mv):
-    c = TestClient(medapp.app)
+    c = api_client()
     write_series(mv, study_uid="SU", series_uid="UU", study_date="20250101", study_desc="CT",
                  series_desc="flat", volume=np.full((48, 48, 48), 500, np.float32),
                  spacing=(2.0, 2.0, 2.0), origin=(-47, -47, -47), modality="CT")
@@ -105,7 +105,7 @@ def test_grow_too_big(mv):
 
 
 def test_volume_outlines_api(mv):
-    c = TestClient(medapp.app)
+    c = api_client()
     write_series(mv, study_uid="SA", series_uid="UA", study_date="20250102",
                  study_desc="MRI BRAIN", series_desc="T1", volume=phantom(shape=(24, 48, 48)),
                  spacing=(4.0, 1.0, 1.0), origin=(-24, -24, -40))
@@ -262,7 +262,7 @@ def test_chain_survives_deleting_a_middle_row(pair):
 
 
 def test_surface_pick_note(mv):
-    c = TestClient(medapp.app)
+    c = api_client()
     uid = _sphere_series(mv)
     note = measure_api.SURFACE_NOTE
     r = _post(c, series_uid=uid, kind="ruler", points_ras=[[0, 0, 0], [5, 0, 0]], surface_pick=True)
@@ -312,7 +312,7 @@ def test_grow_widths_box(mv):
 
 
 def test_grow_widths_sphere_and_text(mv):
-    c = TestClient(medapp.app)
+    c = api_client()
     uid = _sphere_series(mv)
     m = _post(c, series_uid=uid, kind="volume_grow", points_ras=[[0, 0, 0]], tolerance=300).json()
     a = m["values"]["axes_mm"]

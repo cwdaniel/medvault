@@ -145,14 +145,15 @@ def _rank(s):
     return (-(s.get("num_files") or 0), num, s["series_uid"])
 
 
-def propose(header_for=None):
-    """Return [{region, seq, kind, reference_series_uid, earlier_series_uids, label}].
+def propose(pid, header_for=None):
+    """Return [{region, seq, kind, reference_series_uid, earlier_series_uids, label}] from pid's
+    series.
     header_for: optional uid -> header callable."""
     header_for = header_for or _default_header_for
     rows = db.rows(
         "SELECT s.*, st.study_date AS study_date, st.description AS study_description "
         "FROM series s JOIN studies st ON st.study_uid = s.study_uid "
-        "WHERE COALESCE(s.hidden, 0) = 0")
+        "WHERE COALESCE(s.hidden, 0) = 0 AND st.profile_id = ?", (pid,))
     groups = {}
     for s in rows:
         if not s.get("study_date"):

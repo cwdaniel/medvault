@@ -105,15 +105,15 @@ def _args(call):
     return a if isinstance(a, dict) else {}
 
 
-def run_turn(conv_id, message, ctx, on_step=None, model=None):
+def run_turn(pid, conv_id, message, ctx, on_step=None, model=None):
     """One user message -> the assistant's reply, with the steps (tool calls) it took and the
     view ops for the frontend. Raises OllamaError when the model can't be reached."""
+    # the screen context comes from the browser, which doesn't get to say whose records these are
+    ctx = {**(ctx or {}), "profile_id": pid}
     model = model or ollama_client.tool_model()
     if not model:
         raise ollama_client.OllamaError(
             f"No tool-capable model is installed. Run: ollama pull {config.TOOL_MODEL}")
-    if conv_id is None:
-        conv_id = (db.one("SELECT MAX(conv_id) m FROM chat_messages")["m"] or 0) + 1
     emit = on_step or (lambda s: None)
     msgs = [{"role": "system", "content": system_prompt(ctx)}] + history(conv_id)
     msgs.append({"role": "user", "content": message})
@@ -166,10 +166,8 @@ def run_turn(conv_id, message, ctx, on_step=None, model=None):
     cards = with_scan_card(ops, cards)
     meta = json.dumps({"steps": steps, "ops": ops, "cards": cards}, ensure_ascii=False)
     now = time.time()
-    db.execute("INSERT INTO chat_messages(conv_id, role, content, created_at) VALUES (?,?,?,?)",
-               (conv_id, "user", message, now))
-    db.execute("INSERT INTO chat_messages(conv_id, role, content, created_at, meta) VALUES (?,?,?,?,?)",
-               (conv_id, "assistant", reply, now + 0.001, meta))
+    conv_id = db.save_turn(pid, conv_id, [("user", message, now, None),
+                                          ("assistant", reply, now + 0.001, meta)])
     return {"conv_id": conv_id, "reply": reply, "steps": steps, "ops": ops, "cards": cards, "model": model}
 
 

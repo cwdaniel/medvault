@@ -2,11 +2,11 @@
 import json
 
 import pytest
-from fastapi.testclient import TestClient
 
 from medvault import app as medapp, config, db, ollama_client
 from medvault.assistant import agent
 from test_assistant_catalog import _scan
+from people import api_client
 
 
 class FakeOllama:
@@ -36,7 +36,7 @@ def test_loop_calls_tool_then_replies(mv, fake):
     f = fake({"role": "assistant", "content": "", "tool_calls": [_call("list_scans")]},
              {"role": "assistant", "content": "You have 1 scan: SAG T1 3D from 2026-01-30."})
     seen = []
-    out = agent.run_turn(None, "what scans do I have?", {}, on_step=seen.append)
+    out = agent.run_turn(1, None, "what scans do I have?", {}, on_step=seen.append)
     assert out["reply"] == "You have 1 scan: SAG T1 3D from 2026-01-30."
     assert [s["tool"] for s in out["steps"]] == ["list_scans"] and out["steps"][0]["ok"]
     assert "series_uid=S1" in out["steps"][0]["text"]
@@ -52,7 +52,7 @@ def test_loop_calls_tool_then_replies(mv, fake):
     assert json.loads(rows[1]["meta"])["steps"][0]["tool"] == "list_scans"
     # the next turn in the same conversation sees the history
     f2 = fake({"role": "assistant", "content": "Still one."})
-    agent.run_turn(out["conv_id"], "and now?", {}, model="fake-tools:1b")
+    agent.run_turn(1, out["conv_id"], "and now?", {}, model="fake-tools:1b")
     roles = [m["role"] for m in f2.requests[0]["messages"]]
     assert roles == ["system", "user", "assistant", "user"]
 
@@ -60,7 +60,7 @@ def test_loop_calls_tool_then_replies(mv, fake):
 def test_loop_unknown_tool_and_skip_after_failure(mv, fake):
     f = fake({"role": "assistant", "content": "", "tool_calls": [_call("fly_to_mars"), _call("list_scans")]},
              {"role": "assistant", "content": "Sorry, I can't do that."})
-    out = agent.run_turn(None, "go", {})
+    out = agent.run_turn(1, None, "go", {})
     assert out["reply"] == "Sorry, I can't do that."
     assert [s["ok"] for s in out["steps"]] == [False, False]
     assert "Unknown tool" in out["steps"][0]["text"] and "skipped" in out["steps"][1]["text"]
@@ -72,7 +72,7 @@ def test_loop_string_arguments_and_empty_reply(mv, fake):
     _scan(mv)
     fake({"role": "assistant", "content": "", "tool_calls": [{"function": {"name": "open_scan", "arguments": '{"series_uid": "S1"}'}}]},
          {"role": "assistant", "content": ""})
-    out = agent.run_turn(None, "open it", {})
+    out = agent.run_turn(1, None, "open it", {})
     assert out["ops"] == [{"op": "open_series", "series_uid": "S1", "study_uid": "ST1", "image_index": None}]
     assert out["reply"].startswith("Opened SAG T1 3D")  # the last step's text stands in for an empty reply
     assert [c["kind"] for c in out["cards"]] == ["scan"]  # the scan it opened, so the result can be reopened later
@@ -84,7 +84,7 @@ def test_loop_collects_cards_once(mv, fake, monkeypatch):
     monkeypatch.setitem(T._RUN, "list_scans", lambda a, c: T.ok("x", cards=[card]))
     fake({"role": "assistant", "content": "", "tool_calls": [_call("list_scans"), _call("list_scans")]},
          {"role": "assistant", "content": "Here."})
-    out = agent.run_turn(None, "go", {})
+    out = agent.run_turn(1, None, "go", {})
     assert out["cards"] == [card]
     rows = db.rows("SELECT meta FROM chat_messages WHERE conv_id=? AND role='assistant'", (out["conv_id"],))
     assert json.loads(rows[0]["meta"])["cards"] == [card]
@@ -95,7 +95,7 @@ def test_loop_nudges_a_toolless_action_reply(mv, fake):
     f = fake({"role": "assistant", "content": "I found no tumors."},  # from thin air
              {"role": "assistant", "content": "", "tool_calls": [_call("find_abnormalities")]},
              {"role": "assistant", "content": "There is no finder for this scan type."})
-    out = agent.run_turn(None, "Find any tumors on this scan.", {"series_uid": "S1"})
+    out = agent.run_turn(1, None, "Find any tumors on this scan.", {"series_uid": "S1"})
     assert [s["tool"] for s in out["steps"]] == ["find_abnormalities"]
     assert out["reply"] == "There is no finder for this scan type."
     # the reminder went in as a system message, and the thin-air reply was not kept
@@ -105,17 +105,17 @@ def test_loop_nudges_a_toolless_action_reply(mv, fake):
     assert len(f.requests) == 3
     # a plain question is answered without a nudge
     f2 = fake({"role": "assistant", "content": "Hippocampus means seahorse."})
-    out = agent.run_turn(None, "What does hippocampus mean?", {})
+    out = agent.run_turn(1, None, "What does hippocampus mean?", {})
     assert out["reply"] == "Hippocampus means seahorse." and len(f2.requests) == 1
     # one nudge only: a model that still won't call a tool gets its answer through
     f3 = fake({"role": "assistant", "content": "No."}, {"role": "assistant", "content": "Still no."})
-    out = agent.run_turn(None, "Find any tumors on this scan.", {"series_uid": "S1"})
+    out = agent.run_turn(1, None, "Find any tumors on this scan.", {"series_uid": "S1"})
     assert out["reply"] == "Still no." and len(f3.requests) == 2
 
 
 def test_loop_round_limit(mv, fake):
     fake(*[{"role": "assistant", "content": "", "tool_calls": [_call("list_scans")]}] * 20)
-    out = agent.run_turn(None, "loop", {})
+    out = agent.run_turn(1, None, "loop", {})
     assert len(out["steps"]) == agent.MAX_ROUNDS and "as many steps" in out["reply"]
 
 
@@ -129,19 +129,19 @@ def test_screen_context_in_prompt(mv):
 
 def test_chat_no_tool_model(mv, monkeypatch):
     monkeypatch.setattr(ollama_client, "tool_model", lambda names=None: None)
-    c = TestClient(medapp.app)
+    c = api_client()
     r = c.post("/api/assistant/chat", json={"message": "hi"})
     assert r.status_code == 503 and f"ollama pull {config.TOOL_MODEL}" in r.json()["detail"]
     assert c.get("/api/assistant/status").json()["ok"] is False
     with pytest.raises(ollama_client.OllamaError):
-        agent.run_turn(None, "hi", {})
+        agent.run_turn(1, None, "hi", {})
 
 
 def test_chat_stream_ndjson_and_history_meta(mv, fake):
     _scan(mv)
     fake({"role": "assistant", "content": "", "tool_calls": [_call("open_scan", series_uid="S1")]},
          {"role": "assistant", "content": "Opened it."})
-    c = TestClient(medapp.app)
+    c = api_client()
     r = c.post("/api/assistant/chat", json={"message": "open my brain scan", "context": {}})
     assert r.status_code == 200 and r.headers["content-type"].startswith("application/x-ndjson")
     lines = [json.loads(l) for l in r.text.strip().splitlines()]
@@ -160,7 +160,7 @@ def test_chat_stream_reports_errors(mv, fake):
     fake()
     import medvault.ollama_client as oc
     oc.chat_tools = boom
-    c = TestClient(medapp.app)
+    c = api_client()
     r = c.post("/api/assistant/chat", json={"message": "hi"})
     lines = [json.loads(l) for l in r.text.strip().splitlines()]
     assert lines[-1] == {"error": "Ollama is down"}
@@ -210,7 +210,7 @@ def test_reply_that_opened_a_scan_gets_a_scan_card_first(mv, fake, monkeypatch):
     monkeypatch.setitem(T._RUN, "list_measurements", lambda a, c: T.ok("x", cards=[mcard]))
     fake({"role": "assistant", "content": "", "tool_calls": [_call("open_scan", series_uid="S1"), _call("list_measurements")]},
          {"role": "assistant", "content": "Opened it."})
-    out = agent.run_turn(None, "open my brain scan", {})
+    out = agent.run_turn(1, None, "open my brain scan", {})
     assert out["cards"][0] == {"kind": "scan", "series_uid": "S1", "study_uid": "ST1", "image_index": None,
                                "label": "SAG T1 3D", "text": "2026-01-30"}
     assert out["cards"][1] == mcard
@@ -226,7 +226,7 @@ def test_history_backfills_cards_for_old_replies(mv):
     ops = [{"op": "open_series", "series_uid": "S1", "study_uid": "ST1", "image_index": 8}, {"op": "measurement_focus", "id": during}]
     db.execute("INSERT INTO chat_messages(conv_id, role, content, created_at, meta) VALUES (?,?,?,?,?)",
                (1, "assistant", "Found one.", 101.0, json.dumps({"steps": [], "ops": ops})))
-    c = TestClient(medapp.app)
+    c = api_client()
     hist = c.get("/api/chats/1").json()
     cards = hist[1]["meta"]["cards"]
     assert cards[0]["kind"] == "scan" and cards[0]["image_index"] == 8 and cards[0]["label"] == "SAG T1 3D"
@@ -244,6 +244,6 @@ def test_history_adds_scan_card_to_replies_saved_with_measurement_cards_only(mv)
     ops = [{"op": "open_series", "series_uid": "S1", "study_uid": "ST1", "image_index": 5}]
     db.execute("INSERT INTO chat_messages(conv_id, role, content, created_at, meta) VALUES (?,?,?,?,?)",
                (2, "assistant", "Measured.", 10.0, json.dumps({"steps": [], "ops": ops, "cards": [mcard]})))
-    hist = TestClient(medapp.app).get("/api/chats/2").json()
+    hist = api_client().get("/api/chats/2").json()
     assert [c["kind"] for c in hist[0]["meta"]["cards"]] == ["scan", "measurement"]
     assert hist[0]["meta"]["cards"][1] == mcard

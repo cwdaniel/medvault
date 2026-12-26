@@ -4,13 +4,15 @@ import logging
 import shutil
 from pathlib import Path
 
-from fastapi import Body, FastAPI, HTTPException
+from fastapi import Body, Depends, FastAPI, HTTPException
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 
 from . import analysis, config, db, folders, imaging, jobs, ollama_client, synthseg, uploads, volume3d, volume3d_api
 from .assistant import agent as assistant_agent, api as assistant_api
 from .compare import api as compare_api, store as compare_store
 from .measure import api as measure_api, store as measure_store
+from .profiles import store as profile_store
+from .profiles.guard import current_profile
 from .tags import api as tags_api, store as tags_store
 from .views import api as views_api, store as views_store
 
@@ -63,8 +65,9 @@ def status():
 
 
 @app.get("/api/studies")
-def studies():
-    out = db.rows("SELECT * FROM studies ORDER BY study_date DESC, imported_at DESC")
+def studies(pid: int = Depends(current_profile)):
+    out = db.rows("SELECT * FROM studies WHERE profile_id=? ORDER BY study_date DESC, imported_at DESC",
+                  (pid,))
     for s in out:
         s["series_count"] = db.one("SELECT COUNT(*) n FROM series WHERE study_uid=? AND hidden=0",
                                    (s["study_uid"],))["n"]
@@ -102,11 +105,11 @@ def study_details(uid: str, body: dict = Body(...)):
 
 
 @app.get("/api/profile")
-def get_profile():
-    p = db.get_profile()
+def get_profile(pid: int = Depends(current_profile)):
+    p = profile_store.get_info(pid)
     # suggest what the discs say, for fields the user hasn't filled in
-    s = db.one("SELECT patient_birth, patient_sex FROM studies WHERE patient_birth IS NOT NULL "
-               "OR patient_sex IS NOT NULL LIMIT 1") or {}
+    s = db.one("SELECT patient_birth, patient_sex FROM studies WHERE profile_id=? AND "
+               "(patient_birth IS NOT NULL OR patient_sex IS NOT NULL) LIMIT 1", (pid,)) or {}
     b = s.get("patient_birth") or ""
     p["from_disc"] = {"dob": f"{b[:4]}-{b[4:6]}-{b[6:8]}" if len(b) == 8 else "",
                       "sex": {"M": "male", "F": "female"}.get((s.get("patient_sex") or "").upper(), "")}
@@ -115,17 +118,18 @@ def get_profile():
 
 
 @app.put("/api/profile")
-def put_profile(body: dict = Body(...)):
-    db.set_profile(body)
+def put_profile(body: dict = Body(...), pid: int = Depends(current_profile)):
+    profile_store.set_info(pid, body)
     return {"ok": True}
 
 
 @app.get("/api/chats")
-def chats():
-    return db.rows("SELECT conv_id, MAX(created_at) AS updated, "
-                   "(SELECT content FROM chat_messages f WHERE f.conv_id=m.conv_id AND f.role='user' "
+def chats(pid: int = Depends(current_profile)):
+    return db.rows("SELECT c.id AS conv_id, MAX(m.created_at) AS updated, "
+                   "(SELECT content FROM chat_messages f WHERE f.conv_id=c.id AND f.role='user' "
                    " ORDER BY id LIMIT 1) AS first "
-                   "FROM chat_messages m GROUP BY conv_id ORDER BY updated DESC")
+                   "FROM chats c JOIN chat_messages m ON m.conv_id=c.id WHERE c.profile_id=? "
+                   "GROUP BY c.id ORDER BY updated DESC", (pid,))
 
 
 @app.get("/api/chats/{conv_id}")
@@ -141,17 +145,18 @@ def chat_history(conv_id: int):
 
 @app.delete("/api/chats/{conv_id}")
 def delete_chat(conv_id: int):
-    db.execute("DELETE FROM chat_messages WHERE conv_id=?", (conv_id,))
+    db.delete_chat(conv_id)
     return {"ok": True}
 
 
 @app.post("/api/chat")
-def chat(body: dict = Body(...)):
+def chat(body: dict = Body(...), pid: int = Depends(current_profile)):
     msg = (body.get("message") or "").strip()
     if not msg:
         raise HTTPException(400, "Type a question first")
     try:
-        conv_id, text = analysis.chat_reply(body.get("conv_id"), msg, body.get("include_records", True))
+        conv_id, text = analysis.chat_reply(pid, body.get("conv_id"), msg,
+                                            body.get("include_records", True))
     except Exception as e:
         return JSONResponse({"error": f"{e}"}, 500)
     return {"conv_id": conv_id, "reply": text}
@@ -267,11 +272,11 @@ def list_folders(path: str = ""):
 
 
 @app.post("/api/import")
-def do_import(body: dict = Body(...)):
+def do_import(body: dict = Body(...), pid: int = Depends(current_profile)):
     path = body.get("path", "").strip().strip('"')
     if not path or not Path(path).exists():
         raise HTTPException(400, "That folder doesn't exist")
-    return {"job": jobs.enqueue_import(path, body.get("label") or path, body.get("auto_analyze"))}
+    return {"job": jobs.enqueue_import(pid, path, body.get("label") or path, body.get("auto_analyze"))}
 
 
 @app.post("/api/analyze")
@@ -333,8 +338,8 @@ def ask(body: dict = Body(...)):
 
 
 @app.get("/api/jobs")
-def job_list(limit: int = 15):
-    return db.rows("SELECT * FROM jobs ORDER BY id DESC LIMIT ?", (limit,))
+def job_list(limit: int = 15, pid: int = Depends(current_profile)):
+    return jobs.recent(pid, limit)
 
 
 app.include_router(compare_api.router)  # before the static mount, which catches everything

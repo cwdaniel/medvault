@@ -7,12 +7,12 @@ import json
 
 import numpy as np
 import pytest
-from fastapi.testclient import TestClient
 
 from medvault import app as medapp
 from medvault import jobs, meshes, synthseg, volume3d
 from test_synthseg import mapped, service  # noqa: F401  (fixtures)
 from test_volume3d import _expected_centroid, _rd, analysed_ct, fake_totalseg  # noqa: F401
+from people import api_client
 
 nib = pytest.importorskip("nibabel")
 
@@ -22,7 +22,7 @@ RAS_TO_LPS = np.array([-1.0, -1.0, 1.0])
 
 @pytest.fixture
 def client(mv):
-    return TestClient(medapp.app)
+    return api_client()
 
 
 @pytest.fixture(autouse=True)

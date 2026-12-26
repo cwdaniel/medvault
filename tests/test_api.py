@@ -1,15 +1,15 @@
 import pytest
-from fastapi.testclient import TestClient
 
 from conftest import phantom, write_series
 from medvault import app as medapp, jobs
 from medvault.compare import prepare, store
+from people import api_client
 
 
 @pytest.fixture
 def client(mv, monkeypatch):
     monkeypatch.setattr(jobs, "enqueue_compare", lambda sid: (prepare.prepare_set(sid), 1)[1])
-    return TestClient(medapp.app)
+    return api_client()
 
 
 def _study(mv, tag, date, vol, spacing, desc):

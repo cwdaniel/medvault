@@ -17,13 +17,13 @@ import numpy as np
 import pydicom
 import pytest
 import SimpleITK as sitk
-from fastapi.testclient import TestClient
 
 from conftest import phantom, write_series
 from medvault import analysis, config, db, imaging, volume3d
 from medvault import app as medapp
 from medvault.compare.volume import load_volume
 from medvault.importer import _safe
+from people import api_client
 
 FAKE = Path(__file__).with_name("fake_totalseg.py")
 
@@ -106,7 +106,7 @@ def fake_totalseg(mv, monkeypatch):
 
 @pytest.fixture
 def client(mv):
-    return TestClient(medapp.app)
+    return api_client()
 
 
 @pytest.fixture

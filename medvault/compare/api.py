@@ -2,11 +2,12 @@
 import logging
 import time
 
-from fastapi import APIRouter, Body
+from fastapi import APIRouter, Body, Depends
 from fastapi.responses import JSONResponse, Response
 
 from .. import db, imaging, jobs, ollama_client
 from ..measure import api as measure_api, store as measure_store
+from ..profiles.guard import current_profile
 from ..tags import store as tag_store
 from ..views import api as views_api, store as views_store
 from . import ai, pairing, render, report_pdf, store
@@ -45,10 +46,10 @@ def _err(msg, status=400):
 
 
 @router.get("/compare/candidates")
-def candidates():
-    out = pairing.propose()
+def candidates(pid: int = Depends(current_profile)):
+    out = pairing.propose(pid)
     existing = {}
-    for s in store.list_sets():  # newest first; keep the newest per key
+    for s in store.list_sets(pid):  # newest first; keep the newest per key
         key = (s["reference_series_uid"], frozenset(m["series_uid"] for m in s["members"]))
         existing.setdefault(key, s["id"])
     for p in out:
@@ -58,8 +59,8 @@ def candidates():
 
 
 @router.get("/compare/sets")
-def list_sets():
-    return store.list_sets()
+def list_sets(pid: int = Depends(current_profile)):
+    return store.list_sets(pid)
 
 
 def _series_row(uid):
@@ -135,7 +136,10 @@ def create_set(body: dict = Body(...)):
         kind = derived
     region = body.get("region") or rinfo.region or "other"
     seq = body.get("seq") or ref.get("description") or ref_uid
-    sid = store.create_set(region, ref_uid, earlier, kind, seq)  # set and members start "queued"
+    try:
+        sid = store.create_set(region, ref_uid, earlier, kind, seq)  # set and members start "queued"
+    except ValueError as e:
+        return _err(str(e))
     return {"id": sid, "job": jobs.enqueue_compare(sid)}
 
 
@@ -248,16 +252,16 @@ def _report_or_404(rid):
 
 
 @router.get("/reports")
-def list_reports():
-    return JSONResponse(store.list_reports(), headers=_NO_STORE)
+def list_reports(pid: int = Depends(current_profile)):
+    return JSONResponse(store.list_reports(pid), headers=_NO_STORE)
 
 
 @router.post("/reports")
-def create_report(body: dict = Body(...)):
+def create_report(body: dict = Body(...), pid: int = Depends(current_profile)):
     title = body.get("title")
     if not isinstance(title, str) or not title.strip():
         return _err("A report needs a title")
-    return {"id": store.create_report(title.strip())}
+    return {"id": store.create_report(pid, title.strip())}
 
 
 def _live(item):
@@ -441,7 +445,7 @@ def add_open_questions(rid: int, body: dict = Body(default={})):
         return _err("study_uid must be text")
     have = {i.get("tag_id") for i in r["items"] if i.get("kind") == "tag"}
     added = []
-    for t in tag_store.list_tags(study_uid=study, status="open"):
+    for t in tag_store.list_tags(r["profile_id"], study_uid=study, status="open"):
         if (t.get("question") or "").strip() and t["id"] not in have:
             added.append(store.add_item(rid, kind="tag", tag_id=t["id"]))
     return {"added": len(added), "ids": added}

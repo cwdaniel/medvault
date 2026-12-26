@@ -750,10 +750,9 @@ def records_context(max_chars=16000):
     return "\n\n".join(parts)[:max_chars]
 
 
-def chat_reply(conv_id, message, include_records=True):
-    """Add the user's message to a conversation (new one if conv_id is None) and get a reply."""
-    if conv_id is None:
-        conv_id = (db.one("SELECT MAX(conv_id) m FROM chat_messages")["m"] or 0) + 1
+def chat_reply(pid, conv_id, message, include_records=True):
+    """Add the user's message to one of pid's conversations (new one if conv_id is None) and get
+    a reply."""
     history = db.rows("SELECT role, content FROM chat_messages WHERE conv_id=? ORDER BY id", (conv_id,))[-20:]
     system = CHAT_SYSTEM
     if include_records:
@@ -764,7 +763,7 @@ def chat_reply(conv_id, message, include_records=True):
                                             history=history, temperature=0.4,
                                             max_tokens=1500, num_ctx=16384))
     # saved only once the AI has answered, so a failed request doesn't leave a dangling question
-    for role, content in (("user", message), ("assistant", text)):
-        db.execute("INSERT INTO chat_messages(conv_id, role, content, created_at) VALUES (?,?,?,?)",
-                   (conv_id, role, content, time.time()))
+    now = time.time()
+    conv_id = db.save_turn(pid, conv_id, [("user", message, now, None),
+                                          ("assistant", text, now, None)])
     return conv_id, text

@@ -22,6 +22,7 @@ from reportlab.platypus import (BaseDocTemplate, Frame, Image, KeepTogether, Pag
 
 from .. import db
 from ..measure import api as measure_api, render as measure_render, store as measure_store
+from ..profiles import store as profile_store
 from ..tags import mapping as tag_mapping, render as tag_render, store as tag_store
 from ..views import store as views_store
 from . import render, store
@@ -276,7 +277,12 @@ def _tag_cells(tag, ctx=None):
     uid = tag["series_uid"]
     cells = [(tag_render.tag_snapshot(tag, max_size=MAX_PX),
               _tag_caption(uid, _series_study(uid)), uid)]
-    sets = store.list_sets() if ctx is None else ctx.setdefault("sets", store.list_sets())
+    pid = db.profile_of_series(uid)
+    sets = None if ctx is None else ctx.get(("sets", pid))
+    if sets is None:
+        sets = store.list_sets(pid)
+        if ctx is not None:
+            ctx["sets", pid] = sets
     missed = None
     for other in tag_mapping.linked_series(uid, sets):
         m = tag_mapping.map_tag(tag, other, sets)
@@ -588,7 +594,7 @@ def _render_item(item, s):
 def _cover(report, studies):
     compare_items = any(i.get("kind") in (None, "compare") for i in report["items"])
     scanners = {e["scanner"] for e in studies if e["scanner"]}
-    profile = db.get_profile()
+    profile = profile_store.get_info(report["profile_id"])
     newest = studies[-1]["study"] if studies else {}
     name = " ".join(str(newest.get("patient_name") or "").replace("^", " ").split())
     dob = fmt_date(profile.get("dob") or newest.get("patient_birth"))

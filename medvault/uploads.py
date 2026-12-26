@@ -21,9 +21,10 @@ import time
 import uuid
 from pathlib import Path
 
-from fastapi import APIRouter, Body, HTTPException, Request
+from fastapi import APIRouter, Body, Depends, HTTPException, Request
 
 from . import config, importer, jobs
+from .profiles.guard import current_profile
 
 log = logging.getLogger("medvault.uploads")
 router = APIRouter()
@@ -124,14 +125,14 @@ async def put_file(bid: str, request: Request, path: str = ""):
 
 
 @router.post("/api/uploads/{bid}/import")
-def start_import(bid: str, body: dict = Body(default={})):
+def start_import(bid: str, body: dict = Body(default={}), pid: int = Depends(current_profile)):
     d = _batch(bid)
     if _queued(d):
         raise HTTPException(409, "This upload is already being imported")
     if not any(p.is_file() for p in d.rglob("*")):
         raise HTTPException(400, "Nothing was uploaded")
     (d / QUEUED).touch()
-    job = jobs.enqueue_import(d, body.get("label") or "Uploaded folder", body.get("auto_analyze"),
+    job = jobs.enqueue_import(pid, d, body.get("label") or "Uploaded folder", body.get("auto_analyze"),
                               cleanup=True)
     return {"job": job}
 

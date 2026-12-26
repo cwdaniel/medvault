@@ -195,8 +195,9 @@ def find(uid, task, progress=None):
                   "mask_bbox": bbox, "axes_mm": widths_mm(xs, ys, zs, spacing), "source": source_of(task)}
         edge = blob & ~ndimage.binary_erosion(blob, ndimage.generate_binary_structure(3, 1), border_value=0)
         prec = {"ml": round(float(edge.sum()) * vox_ml * 0.5, 4)}
+        color = PALETTE[store.count(db.profile_of_series(uid)) % len(PALETTE)]
         mid = store.create(study_uid=row["study_uid"], series_uid=uid, kind="volume_grow",
-                           label=f"{cls} {counters[cls]}", color=PALETTE[store.count() % len(PALETTE)],
+                           label=f"{cls} {counters[cls]}", color=color,
                            points_lps=[[float(v) for v in centre]], values_json=values, precision_json=prec,
                            note=f"Found by TotalSegmentator ({task})")
         _save_mask(mid, crop)

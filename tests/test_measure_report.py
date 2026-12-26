@@ -166,12 +166,12 @@ def test_study_delete_cascades_measure_views_captures(pair):
     assert all(f.exists() for f in files)
     assert c.delete("/api/studies/SR").json() == {"ok": True}
     assert measure_store.list_for_study("SR") == []
-    assert views_store.list_views(study_uid="SR") == []
-    assert views_store.list_captures("SR") == []
+    assert views_store.list_views(1, study_uid="SR") == []
+    assert views_store.list_captures(1, "SR") == []
     assert not any(f.exists() for f in files)
-    assert [x["id"] for x in measure_store.list_for_study()] == [keep_m["id"]]
-    assert [x["id"] for x in views_store.list_views()] == [keep_v["id"]]
-    assert [x["id"] for x in views_store.list_captures()] == [keep_c["id"]]
+    assert [x["id"] for x in measure_store.list_for_profile(1)] == [keep_m["id"]]
+    assert [x["id"] for x in views_store.list_views(1)] == [keep_v["id"]]
+    assert [x["id"] for x in views_store.list_captures(1)] == [keep_c["id"]]
     assert (config.DATA_DIR / "captures" / f"{keep_c['id']}.png").exists()
     items = c.get(f"/api/reports/{rid}").json()["items"]
     assert [i["deleted_text"] for i in items] == list(DELETED)

@@ -3,18 +3,18 @@ import shutil
 import time
 
 import pytest
-from fastapi.testclient import TestClient
 
 from conftest import phantom, write_series
 from medvault import app as medapp, db, importer, jobs, uploads
+from people import api_client
 
 
 @pytest.fixture
 def recorded(monkeypatch):
     calls = []
 
-    def fake_enqueue(path, label=None, auto_analyze=None, cleanup=False):
-        calls.append((str(path), label, auto_analyze, cleanup))
+    def fake_enqueue(pid, path, label=None, auto_analyze=None, cleanup=False):
+        calls.append((pid, str(path), label, auto_analyze, cleanup))
         return 7
 
     monkeypatch.setattr(jobs, "enqueue_import", fake_enqueue)
@@ -23,7 +23,7 @@ def recorded(monkeypatch):
 
 @pytest.fixture
 def client(mv, recorded):
-    return TestClient(medapp.app)
+    return api_client()
 
 
 def _batch(client):
@@ -92,14 +92,14 @@ def test_import_hands_batch_to_import_job_with_cleanup(client, mv, recorded):
     r = client.post(f"/api/uploads/{bid}/import", json={"label": "CD 2026", "auto_analyze": False})
     assert r.status_code == 200, r.text
     assert r.json() == {"job": 7}
-    assert recorded == [(str(mv / "incoming" / bid), "CD 2026", False, True)]
+    assert recorded == [(1, str(mv / "incoming" / bid), "CD 2026", False, True)]
 
 
 def test_import_label_defaults(client, recorded):
     bid = _batch(client)
     _put(client, bid, "IM1")
     client.post(f"/api/uploads/{bid}/import", json={})
-    assert recorded[0][1] == "Uploaded folder"
+    assert recorded[0][2] == "Uploaded folder"
 
 
 def test_import_empty_batch_is_400(client, recorded):
@@ -161,7 +161,7 @@ def test_import_worker_deletes_staging_folder(mv):
     shutil.rmtree(mv / "library")
     db.execute("DELETE FROM series")
     db.execute("DELETE FROM studies")
-    jid = db.new_job("import", "x")
+    jid = db.new_job("import", "x", profile_id=1)
     jobs._run_import(jid, str(staging), "Uploaded", False, True)
     assert not staging.exists()
     assert db.one("SELECT status FROM jobs WHERE id=?", (jid,))["status"] == "done"
@@ -172,7 +172,7 @@ def test_import_worker_deletes_staging_folder_when_nothing_found(mv):
     staging = mv / "incoming" / ("b" * 32)
     staging.mkdir(parents=True)
     (staging / "readme.bin").write_bytes(b"not dicom" * 100)
-    jid = db.new_job("import", "x")
+    jid = db.new_job("import", "x", profile_id=1)
     jobs._run_import(jid, str(staging), "Uploaded", False, True)
     assert not staging.exists()
     assert db.one("SELECT status FROM jobs WHERE id=?", (jid,))["status"] == "error"
@@ -181,7 +181,7 @@ def test_import_worker_deletes_staging_folder_when_nothing_found(mv):
 def test_import_worker_keeps_folder_without_cleanup(mv):
     src = mv / "cd"
     src.mkdir()
-    jid = db.new_job("import", "x")
+    jid = db.new_job("import", "x", profile_id=1)
     jobs._run_import(jid, str(src), "CD", False, False)
     assert src.exists()
 

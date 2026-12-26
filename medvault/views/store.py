@@ -56,17 +56,16 @@ def get_view(vid):
     return _dec(db.one("SELECT * FROM saved_views WHERE id=?", (vid,)))
 
 
-def list_views(study_uid=None, series_uid=None):
-    sql, where, args = "SELECT * FROM saved_views", [], []
+def list_views(pid, study_uid=None, series_uid=None):
+    sql = "SELECT v.* FROM saved_views v JOIN studies s ON s.study_uid = v.study_uid"
+    where, args = ["s.profile_id=?"], [pid]
     if study_uid is not None:
-        where.append("study_uid=?")
+        where.append("v.study_uid=?")
         args.append(study_uid)
     if series_uid is not None:
-        where.append("series_uid=?")
+        where.append("v.series_uid=?")
         args.append(series_uid)
-    if where:
-        sql += " WHERE " + " AND ".join(where)
-    return [_dec(r) for r in db.rows(sql + " ORDER BY id", args)]
+    return [_dec(r) for r in db.rows(f"{sql} WHERE {' AND '.join(where)} ORDER BY v.id", args)]
 
 
 def update_view(vid, **fields):
@@ -115,10 +114,14 @@ def get_capture(cid):
     return db.one("SELECT * FROM captures WHERE id=?", (cid,))
 
 
-def list_captures(study_uid=None):
-    if study_uid is None:
-        return db.rows("SELECT * FROM captures ORDER BY id")
-    return db.rows("SELECT * FROM captures WHERE study_uid=? ORDER BY id", (study_uid,))
+def list_captures(pid, study_uid=None):
+    sql = ("SELECT c.* FROM captures c JOIN studies s ON s.study_uid = c.study_uid "
+           "WHERE s.profile_id=?")
+    args = [pid]
+    if study_uid is not None:
+        sql += " AND c.study_uid=?"
+        args.append(study_uid)
+    return db.rows(sql + " ORDER BY c.id", args)
 
 
 def _unlink(cid):

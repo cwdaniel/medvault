@@ -325,7 +325,8 @@ def execute(sql, args=()):
 
 # ---- studies / series -------------------------------------------------------
 
-def upsert_study(study_uid, **f):
+def upsert_study(study_uid, *, profile_id, dicom_uid=None, **f):
+    """A study that is already there keeps its owner."""
     existing = one("SELECT study_uid, modalities FROM studies WHERE study_uid=?", (study_uid,))
     if existing:
         mods = set(filter(None, (existing["modalities"] or "").split(",")))
@@ -338,12 +339,22 @@ def upsert_study(study_uid, **f):
         return
     execute(
         "INSERT INTO studies (study_uid, patient_name, patient_id, study_date, description, "
-        "modalities, source, imported_at, patient_age, patient_sex, patient_birth) "
-        "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+        "modalities, source, imported_at, patient_age, patient_sex, patient_birth, profile_id, "
+        "dicom_uid) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (study_uid, f.get("patient_name"), f.get("patient_id"), f.get("study_date"),
          f.get("description"), f.get("modalities"), f.get("source"), time.time(),
-         f.get("patient_age"), f.get("patient_sex"), f.get("patient_birth")),
+         f.get("patient_age"), f.get("patient_sex"), f.get("patient_birth"), profile_id,
+         dicom_uid or study_uid),
     )
+
+
+def profile_of_study(study_uid):
+    return (one("SELECT profile_id FROM studies WHERE study_uid=?", (study_uid,)) or {}).get("profile_id")
+
+
+def profile_of_series(series_uid):
+    return (one("SELECT st.profile_id FROM series s JOIN studies st ON st.study_uid = s.study_uid "
+                "WHERE s.series_uid=?", (series_uid,)) or {}).get("profile_id")
 
 
 # ---- patient profile ----------------------------------------------------------
@@ -376,9 +387,9 @@ def upsert_series(series_uid, study_uid, path, **f):
         return
     execute(
         "INSERT INTO series (series_uid, study_uid, modality, description, body_part, "
-        "series_number, path) VALUES (?,?,?,?,?,?,?)",
+        "series_number, path, dicom_uid) VALUES (?,?,?,?,?,?,?,?)",
         (series_uid, study_uid, f.get("modality"), f.get("description"), f.get("body_part"),
-         f.get("series_number"), str(path)),
+         f.get("series_number"), str(path), f.get("dicom_uid") or series_uid),
     )
 
 
@@ -405,11 +416,12 @@ def clear_findings(series_uid, kinds):
 
 # ---- jobs -------------------------------------------------------------------
 
-def new_job(kind, target, message="Queued"):
+def new_job(kind, target, message="Queued", *, profile_id, study_uid=None):
     now = time.time()
     return execute(
-        "INSERT INTO jobs (kind, target, status, message, created_at, updated_at) "
-        "VALUES (?,?,?,?,?,?)", (kind, target, "queued", message, now, now))
+        "INSERT INTO jobs (kind, target, status, message, created_at, updated_at, profile_id, "
+        "study_uid) VALUES (?,?,?,?,?,?,?,?)",
+        (kind, target, "queued", message, now, now, profile_id, study_uid))
 
 
 def update_job(job_id, status=None, message=None, progress=None):
@@ -422,3 +434,33 @@ def update_job(job_id, status=None, message=None, progress=None):
         sets.append("progress=?"); args.append(progress)
     args.append(job_id)
     execute(f"UPDATE jobs SET {', '.join(sets)} WHERE id=?", args)
+
+
+# ---- chats ------------------------------------------------------------------
+
+def new_chat(pid):
+    return execute("INSERT INTO chats (profile_id, created_at) VALUES (?,?)", (pid, time.time()))
+
+
+def chat(conv_id):
+    return one("SELECT * FROM chats WHERE id=?", (conv_id,))
+
+
+def save_turn(pid, conv_id, messages):
+    """Store one question and answer, as (role, content, created_at, meta) rows, and return the
+    conversation's number (a new one when conv_id is None). Nothing is stored if the chat was
+    deleted while the AI was answering."""
+    if conv_id is None:
+        conv_id = new_chat(pid)
+    with conn() as c:
+        c.execute("BEGIN IMMEDIATE")  # so a delete can't slip in between the check and the rows
+        if c.execute("SELECT 1 FROM chats WHERE id=? AND profile_id=?", (conv_id, pid)).fetchone():
+            c.executemany("INSERT INTO chat_messages(conv_id, role, content, created_at, meta) "
+                          "VALUES (?,?,?,?,?)", [(conv_id, *m) for m in messages])
+    return conv_id
+
+
+def delete_chat(conv_id):
+    with conn() as c:
+        c.execute("DELETE FROM chat_messages WHERE conv_id=?", (conv_id,))
+        c.execute("DELETE FROM chats WHERE id=?", (conv_id,))

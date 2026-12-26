@@ -1,17 +1,17 @@
 """Measurement maths, X-ray scale rules, brightness, storage and API."""
 import numpy as np
 import pytest
-from fastapi.testclient import TestClient
 from pydicom.dataset import Dataset
 
 from conftest import phantom, write_series
 from medvault import app as medapp, imaging
 from medvault.measure import compute, spacing, store
+from people import api_client
 
 
 @pytest.fixture
 def client(mv):
-    return TestClient(medapp.app)
+    return api_client()
 
 
 def _mr(mv, study="SA", uid="UA", nz=24):

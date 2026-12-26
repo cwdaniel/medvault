@@ -100,8 +100,8 @@ def backfill_demographics():
                    (d["patient_age"], d["patient_sex"], d["patient_birth"], s["study_uid"]))
 
 
-def import_folder(root, source_label=None, progress=None):
-    """Import every DICOM under `root`. Returns {study_uid: n_files}.
+def import_folder(root, source_label=None, progress=None, *, profile_id):
+    """Import every DICOM under `root` into that person's records. Returns {study_uid: n_files}.
 
     `progress(done, total, message)` is called as it goes."""
     root = Path(root)
@@ -130,6 +130,7 @@ def import_folder(root, source_label=None, progress=None):
 
         db.upsert_study(
             study_uid,
+            profile_id=profile_id,
             patient_name=_str(ds, "PatientName").replace("^", " ").strip(),
             patient_id=_str(ds, "PatientID"),
             study_date=_str(ds, "StudyDate"),

@@ -231,7 +231,7 @@ def test_set_deleted_mid_prepare_leaves_nothing(mv, monkeypatch):
         store.delete_set(sid)  # the user deletes the comparison while it is aligning
         return tx
     monkeypatch.setattr(prepare, "register", register_then_delete)
-    jid = db.new_job("compare", "x", "Waiting to align")
+    jid = db.new_job("compare", "x", "Waiting to align", profile_id=1)
     jobs.run_compare(jid, sid)  # must not raise
     assert store.get_set(sid) is None
     assert not (config.RESULTS_DIR / "compare" / str(sid)).exists()

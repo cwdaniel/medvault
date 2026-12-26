@@ -154,7 +154,7 @@ def _find_measurement(what, ctx):
         row = store.get(int(m.group()))
         if row:
             return row
-    rows = store.list_for_study(None)
+    rows = store.list_for_profile(ctx["profile_id"])
     uid = ctx.get("series_uid")
     rows.sort(key=lambda r: 0 if r["series_uid"] == uid else 1)
     low = s.lower()
@@ -454,8 +454,9 @@ def t_grow_at(args, ctx):
         return err("No point to grow from: click the spot on the scan first (in 2D or 3D), then ask again.")
     tol = args.get("tolerance")
     body["tolerance"] = float(tol) if isinstance(tol, (int, float)) and tol > 0 else _default_tolerance(uid, ctx.get("image_index"))
+    n = store.count(db.profile_of_series(uid))
     fields = {"study_uid": _row(uid)["study_uid"], "series_uid": uid, "kind": "volume_grow", "label": None,
-              "color": measure_api.PALETTE[store.count() % len(measure_api.PALETTE)]}
+              "color": measure_api.PALETTE[n % len(measure_api.PALETTE)]}
     try:
         mid = measure_api._create_volume(uid, "volume_grow", body, fields)
     except Bad as ex:
@@ -477,7 +478,7 @@ def t_list_measurements(args, ctx):
             return e
         rows = store.list_for_series(uid)
     else:
-        rows = store.list_for_study(None)
+        rows = store.list_for_profile(ctx["profile_id"])
     if not rows:
         return ok("No measurements saved" + (f" on {scan_name(uid)}" if scope == "scan" else "") + ".")
     return ok("\n".join(_measurement_line(m) for m in rows), data={"ids": [m["id"] for m in rows]})

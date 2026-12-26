@@ -15,7 +15,6 @@ from pathlib import Path
 import numpy as np
 import pytest
 import SimpleITK as sitk
-from fastapi.testclient import TestClient
 
 from conftest import write_series
 from fake_synthseg import STRUCTURES, label_at
@@ -23,6 +22,7 @@ from medvault import config, db, imaging, jobs, synthseg, volume3d
 from medvault import app as medapp
 from test_mr_seg import STUDY, _rd, _write_head, _write_plain
 from test_volume3d import _write_ct, fake_totalseg  # noqa: F401  (fixture)
+from people import api_client
 
 ROOT = Path(__file__).resolve().parent.parent
 FAKE = Path(__file__).with_name("fake_synthseg.py")
@@ -76,7 +76,7 @@ def down(mv, monkeypatch):
 
 @pytest.fixture
 def client(mv):
-    return TestClient(medapp.app)
+    return api_client()
 
 
 @pytest.fixture(autouse=True)
@@ -365,7 +365,7 @@ def test_default_steps_add_synthseg_only_when_up(service, mv, monkeypatch):
     for name in ("totalseg_series", "totalseg_mr_series", "vision_series", "summarize_study"):
         monkeypatch.setattr(jobs.analysis, name, lambda *a, **k: None)
     t1 = _write_head(mv, "T1", "SAG T1 3D", thick="1.0", number=1)
-    jobs.run_analysis(db.new_job("analyze", "x"), STUDY, None, jobs.DEFAULT_STEPS)
+    jobs.run_analysis(db.new_job("analyze", "x", profile_id=1), STUDY, None, jobs.DEFAULT_STEPS)
     assert seen == [t1]
 
 

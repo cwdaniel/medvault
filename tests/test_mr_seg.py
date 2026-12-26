@@ -13,13 +13,13 @@ import json
 import numpy as np
 import pytest
 import SimpleITK as sitk
-from fastapi.testclient import TestClient
 
 from conftest import phantom, write_series
 from medvault import analysis, config, db, imaging, jobs, volume3d
 from medvault import app as medapp
 from medvault.importer import _safe
 from test_volume3d import _write_ct, fake_totalseg  # noqa: F401  (fixture)
+from people import api_client
 
 STUDY = "STMRH"
 # sagittal grid: each row of a slice runs inferior (NC columns along -z), successive rows run
@@ -82,7 +82,7 @@ def _rd(uid):
 
 @pytest.fixture
 def client(mv):
-    return TestClient(medapp.app)
+    return api_client()
 
 
 @pytest.fixture(autouse=True)

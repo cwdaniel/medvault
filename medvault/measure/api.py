@@ -29,10 +29,11 @@ import re
 
 import numpy as np
 import pydicom
-from fastapi import APIRouter, Body
+from fastapi import APIRouter, Body, Depends
 from fastapi.responses import Response
 
 from .. import db, imaging
+from ..profiles.guard import current_profile
 from ..tags import geometry, mapping, validate
 from ..tags.images import Bad as _Bad, entry as _entry, geoms as _geoms
 from . import compute, spacing, store, volume
@@ -613,8 +614,11 @@ def image_measurements(uid: str, i: int):
 
 
 @router.get("/measurements")
-def list_measurements(study_uid: str | None = None):
-    return _guard(lambda: [_out(m) for m in store.list_for_study(study_uid)])
+def list_measurements(study_uid: str | None = None, pid: int = Depends(current_profile)):
+    def go():
+        rows = store.list_for_profile(pid)
+        return [_out(m) for m in rows if study_uid is None or m["study_uid"] == study_uid]
+    return _guard(go)
 
 
 def _measured(uid, kind, body, modality, bright):
@@ -694,7 +698,8 @@ def create_measurement(body: dict = Body(...)):
             raise _Bad(f"kind must be one of {', '.join(ALL_KINDS)}")
         label, color = _label(body), _color(body)
         fields = {"study_uid": s["study_uid"], "series_uid": uid, "kind": kind, "label": label,
-                  "color": color or PALETTE[store.count() % len(PALETTE)]}
+                  "color": color or PALETTE[
+                      store.count(db.profile_of_series(uid)) % len(PALETTE)]}
         bright = _bright_flag(body)
         surface = _surface_pick(body)
         if kind in compute.VOLUME_KINDS:
@@ -796,7 +801,7 @@ def _targets(mid):
     m = _get(mid)
     if m.get("points_lps") is None:
         return []
-    sets = mapping.compare_store.list_sets()
+    sets = mapping.compare_store.list_sets(db.profile_of_study(m["study_uid"]))
     have = {}
     for e in chain_entries(mid):
         have.setdefault(e["series_uid"], e["id"])

@@ -50,9 +50,9 @@ def _mr_done(jid):
             del _mr_pending[u]
 
 
-def enqueue_import(path, label=None, auto_analyze=None, cleanup=False):
+def enqueue_import(pid, path, label=None, auto_analyze=None, cleanup=False):
     """cleanup: delete `path` once the import has finished (an uploaded batch's staging folder)."""
-    jid = db.new_job("import", label or str(path), "Waiting to import")
+    jid = db.new_job("import", label or str(path), "Waiting to import", profile_id=pid)
     _import_q.put((jid, str(path), label, config.AUTO_ANALYZE if auto_analyze is None else auto_analyze,
                    cleanup))
     return jid
@@ -101,7 +101,8 @@ def enqueue_analysis(study_uid, series_uids=None, steps=DEFAULT_STEPS):
     "synthseg" (brain detail: same targets as totalseg_mr, brain studies only), "summary".
     Exactly DEFAULT_STEPS also gets "synthseg" when the service is up at run time."""
     study = db.one("SELECT description FROM studies WHERE study_uid=?", (study_uid,))
-    jid = db.new_job("analyze", (study or {}).get("description") or study_uid, "Waiting for the AI")
+    jid = db.new_job("analyze", (study or {}).get("description") or study_uid, "Waiting for the AI",
+                     profile_id=db.profile_of_study(study_uid), study_uid=study_uid)
     # brain detail: asked for, or the full pipeline while the service is up (decided again at
     # run time; this only claims the series so POST .../brain-detail answers 409 meanwhile)
     want_ss = SYNTHSEG_STEP in steps or (tuple(steps) == DEFAULT_STEPS
@@ -148,7 +149,8 @@ def _run_import(jid, path, label, auto, cleanup=False):
         def prog(done, total, msg):
             db.update_job(jid, progress=(done / total) if total else 0, message=msg)
 
-        studies = importer.import_folder(path, label, progress=prog)
+        pid = db.one("SELECT profile_id FROM jobs WHERE id=?", (jid,))["profile_id"]
+        studies = importer.import_folder(path, label, progress=prog, profile_id=pid)
         if not studies:
             db.update_job(jid, "error", "No DICOM images found on this disc/folder", 1)
             return
@@ -298,7 +300,8 @@ def enqueue_compare(set_id):
     from .compare import store
     s = store.get_set(set_id) or {}
     store.mark_queued(set_id)  # visible as "waiting" at once; the API refuses a second enqueue
-    jid = db.new_job("compare", s.get("seq") or f"comparison {set_id}", "Waiting to align")
+    jid = db.new_job("compare", s.get("seq") or f"comparison {set_id}", "Waiting to align",
+                     profile_id=s.get("profile_id"))
     _compare_q.put((jid, set_id))
     return jid
 
@@ -353,10 +356,11 @@ def enqueue_meshes(series_uid, label_map):
             jid = _mesh_pending.get(key)
         if jid:
             return jid
-        row = db.one("SELECT description FROM series WHERE series_uid=?", (series_uid,)) or {}
+        row = db.one("SELECT description, study_uid FROM series WHERE series_uid=?", (series_uid,)) or {}
         what = "brain" if label_map == "brain" else "organ"
         jid = db.new_job("meshes", f"{row.get('description') or series_uid} ({what} surfaces)",
-                         "Waiting to build the 3D surfaces")
+                         "Waiting to build the 3D surfaces",
+                         profile_id=db.profile_of_series(series_uid), study_uid=row.get("study_uid"))
         with _mr_lock:
             _mesh_pending[key] = jid
     _mesh_q.put((jid, series_uid, label_map))
@@ -386,6 +390,18 @@ def run_meshes(jid, series_uid, label_map):
 def _mesh_worker():
     while True:
         run_meshes(*_mesh_q.get())
+
+
+def recent(pid, limit):
+    """That person's latest jobs. A queued one stuck behind somebody else's (each kind has its
+    own worker) says so, and nothing more about theirs."""
+    jobs = db.rows("SELECT * FROM jobs WHERE profile_id=? ORDER BY id DESC LIMIT ?", (pid, limit))
+    ahead = {r["kind"] for r in db.rows(
+        "SELECT kind FROM jobs WHERE status='running' AND profile_id IS NOT ?", (pid,))}
+    for j in jobs:
+        if j["status"] == "queued" and j["kind"] in ahead:
+            j["message"] = "Waiting for another job"
+    return jobs
 
 
 def start():

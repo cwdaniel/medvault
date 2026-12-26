@@ -1,7 +1,7 @@
 import pytest
-from fastapi.testclient import TestClient
 
 from medvault import app as medapp
+from people import api_client
 
 
 @pytest.fixture
@@ -9,7 +9,7 @@ def client_without_web(mv, tmp_path, monkeypatch):
     empty = tmp_path / "no_web"
     empty.mkdir()
     monkeypatch.setattr(medapp, "WEB_OUT", empty)
-    return TestClient(medapp.app)
+    return api_client()
 
 
 def test_page_when_dashboard_not_built(client_without_web):

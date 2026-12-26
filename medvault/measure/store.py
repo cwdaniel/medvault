@@ -38,7 +38,7 @@ def _dec(row):
 
 
 def create(**fields):
-    """Insert a measurement; returns its id. position defaults to the end of the order."""
+    """Insert a measurement; returns its id. position defaults to the end of that person's order."""
     _check(fields)
     f = _enc(fields)
     now = time.time()
@@ -46,7 +46,10 @@ def create(**fields):
     f.setdefault("updated_at", f["created_at"])
     if f.get("position") is None:
         f["position"] = db.one(
-            "SELECT COALESCE(MAX(position), -1) + 1 AS p FROM measurements")["p"]
+            "SELECT COALESCE(MAX(m.position), -1) + 1 AS p FROM measurements m "
+            "LEFT JOIN studies s ON s.study_uid = m.study_uid "
+            "WHERE s.profile_id IS (SELECT profile_id FROM studies WHERE study_uid=?)",
+            (f.get("study_uid"),))["p"]
     cols = list(f)
     return db.execute(
         f"INSERT INTO measurements ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})",
@@ -57,12 +60,15 @@ def get(mid):
     return _dec(db.one("SELECT * FROM measurements WHERE id=?", (mid,)))
 
 
-def list_for_study(study_uid=None):
-    sql, args = "SELECT * FROM measurements", []
-    if study_uid is not None:
-        sql += " WHERE study_uid=?"
-        args.append(study_uid)
-    return [_dec(r) for r in db.rows(sql + " ORDER BY position, id", args)]
+def list_for_profile(pid):
+    return [_dec(r) for r in db.rows(
+        "SELECT m.* FROM measurements m JOIN studies s ON s.study_uid = m.study_uid "
+        "WHERE s.profile_id=? ORDER BY m.position, m.id", (pid,))]
+
+
+def list_for_study(study_uid):
+    return [_dec(r) for r in db.rows(
+        "SELECT * FROM measurements WHERE study_uid=? ORDER BY position, id", (study_uid,))]
 
 
 def list_for_series(series_uid):
@@ -81,8 +87,9 @@ def update(mid, **fields):
                (*[f[c] for c in cols], mid))
 
 
-def count():
-    return db.one("SELECT COUNT(*) AS n FROM measurements")["n"]
+def count(pid):
+    return db.one("SELECT COUNT(*) AS n FROM measurements m JOIN studies s "
+                  "ON s.study_uid = m.study_uid WHERE s.profile_id=?", (pid,))["n"]
 
 
 def mask_path(mid):

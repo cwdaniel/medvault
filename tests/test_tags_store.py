@@ -9,6 +9,7 @@ from medvault.tags import store
 def _tag(**kw):
     f = {"study_uid": "S1", "series_uid": "A", "title": "Whitening"}
     f.update(kw)
+    db.upsert_study(f["study_uid"], profile_id=1)   # lists show only registered studies' tags
     return store.create_tag(**f)
 
 
@@ -62,16 +63,16 @@ def test_list_filters_and_reorder(mv):
     a = _tag()
     b = _tag(study_uid="S2", series_uid="B", status="asked")
     c = _tag(series_uid="A2")
-    assert [t["id"] for t in store.list_tags()] == [a, b, c]
-    assert [t["id"] for t in store.list_tags(study_uid="S1")] == [a, c]
-    assert [t["id"] for t in store.list_tags(status="asked")] == [b]
-    assert [t["id"] for t in store.list_tags(study_uid="S1", status="open")] == [a, c]
+    assert [t["id"] for t in store.list_tags(1)] == [a, b, c]
+    assert [t["id"] for t in store.list_tags(1, study_uid="S1")] == [a, c]
+    assert [t["id"] for t in store.list_tags(1, status="asked")] == [b]
+    assert [t["id"] for t in store.list_tags(1, study_uid="S1", status="open")] == [a, c]
     assert [t["id"] for t in store.tags_for_series("A")] == [a]
-    store.reorder_tags([c, b, a])
-    assert [t["id"] for t in store.list_tags()] == [c, b, a]
+    store.reorder_tags(1, [c, b, a])
+    assert [t["id"] for t in store.list_tags(1)] == [c, b, a]
     # reordering a study's subset keeps the other study's tag in its slot
-    store.reorder_tags([a, c])
-    assert [t["id"] for t in store.list_tags()] == [a, b, c]
+    store.reorder_tags(1, [a, c])
+    assert [t["id"] for t in store.list_tags(1)] == [a, b, c]
 
 
 def test_delete_and_delete_for_study(mv):
@@ -81,13 +82,13 @@ def test_delete_and_delete_for_study(mv):
     assert store.get_tag(a) is None
     assert store.delete_tags_for_study("S1") == 1
     assert store.delete_tags_for_study("S1") == 0
-    assert [t["id"] for t in store.list_tags()] == [c]
+    assert [t["id"] for t in store.list_tags(1)] == [c]
     assert store.get_tag(b) is None
 
 
 def test_report_items_kind_and_tag_id(mv):
     from medvault.compare import store as cstore
-    r = cstore.create_report("t")
+    r = cstore.create_report(1, "t")
     iid = cstore.add_item(r, set_id=1)
     row = db.one("SELECT kind, tag_id FROM report_items WHERE id=?", (iid,))
     assert row == {"kind": "compare", "tag_id": None}

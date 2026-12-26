@@ -5,10 +5,11 @@ import logging
 import queue
 import threading
 
-from fastapi import APIRouter, Body, HTTPException
+from fastapi import APIRouter, Body, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 
 from .. import config, ollama_client
+from ..profiles.guard import current_profile
 from . import agent, tools
 
 log = logging.getLogger("medvault.assistant.api")
@@ -28,7 +29,7 @@ def _line(obj):
 
 
 @router.post("/chat")
-def chat(body: dict = Body(...)):
+def chat(body: dict = Body(...), pid: int = Depends(current_profile)):
     """{conv_id?, message, context?} -> NDJSON lines: {"step": {...}} as tools start / finish,
     then {"done": {conv_id, reply, steps, ops}} (or {"error": "..."})."""
     message = (body.get("message") or "").strip()
@@ -43,7 +44,8 @@ def chat(body: dict = Body(...)):
 
     def work():
         try:
-            out = agent.run_turn(conv_id, message, ctx, on_step=lambda s: q.put({"step": s}), model=model)
+            out = agent.run_turn(pid, conv_id, message, ctx,
+                                 on_step=lambda s: q.put({"step": s}), model=model)
             q.put({"done": out})
         except Exception as e:  # the stream has started: the error travels as a line
             log.exception("assistant turn failed")
