@@ -3,6 +3,8 @@
 Two people, each with a made-up word in everything that could reach a prompt. A fake model records
 whatever it is given."""
 import json
+import re
+from datetime import date
 from types import SimpleNamespace
 
 import nibabel as nib
@@ -22,6 +24,18 @@ from test_assistant_catalog import _brain_map
 MINE, THEIRS = "zorblax", "quimby"
 LOCKED = "This conversation is from before a scan was moved. Start a new one."
 NOT_FOUND = {"detail": "Not found", "error": "Not found"}
+BORN = {1: date(1950, 3, 4), 2: date(1971, 8, 9)}   # far enough apart that no age is shared
+
+
+def ages_of(pid):
+    """Every age person pid can rightly be given: at either exam, or today."""
+    born = BORN[pid]
+    return {d.year - born.year - ((d.month, d.day) < (born.month, born.day))
+            for d in (date(2024, 1, 1), date(2025, 1, 1), date.today())}
+
+
+def told_ages(text):
+    return {int(a or b) for a, b in re.findall(r"(\d+)-year-old|Age at exam: (\d+)", text)}
 
 
 def seed_words(pid, word):
@@ -33,7 +47,8 @@ def seed_words(pid, word):
                      volume=phantom(shape=(3, 16, 16)), spacing=(1, 1, 1))
         db.execute("UPDATE studies SET profile_id=?, reason=?, clinical_notes=?, summary=? WHERE study_uid=?",
                    (pid, f"{word} reason", f"{word} notes", f"{word} summary", st))
-    profile_store.set_info(pid, {k: f"{word} {k}" for k in db.PROFILE_KEYS})
+    info = {k: f"{word} {k}" for k in db.PROFILE_KEYS}
+    profile_store.set_info(pid, {**info, "dob": BORN[pid].isoformat()})
     db.add_finding(study, series, "vision", f"{word} finding", title="flag", image_index=0)
     db.add_finding(study, series, "totalseg", {"flags": [{"note": f"{word} asymmetry"}]})
     tag_store.create_tag(study_uid=study, series_uid=series, title=word, note=word, question=word)
@@ -157,6 +172,8 @@ def _tool_path(name):
         out = agent.run_turn(one.pid, None, "please", {"series_uid": one.series, "point_lps": [0, 0, 0]})
         step = out["steps"][0]
         assert step["tool"] == name and step["ok"], step  # a refused tool would prove nothing
+        # the system prompt names the person anyway: the tool's own answer has to as well
+        assert one.word in step["text"], step
     run.name = name
     run.__name__ = f"assistant_{name}"
     return run
@@ -172,14 +189,15 @@ def test_prompts_never_mention_the_other_person(two_people, recorder, monkeypatc
     run(two_people[0], recorder, monkeypatch)
     assert recorder.text and THEIRS not in recorder.text
     assert MINE in recorder.text  # silence would pass the line above
+    assert told_ages(recorder.text) and told_ages(recorder.text) <= ages_of(1)
 
 
-@pytest.mark.parametrize("run", [chat_reply, vision_series, ask_image, summarize_study, compare_slice,
-                                 assistant_plain], ids=lambda f: f.__name__)
+@pytest.mark.parametrize("run", AI_PATHS, ids=lambda f: f.__name__)
 def test_the_second_persons_prompts_are_their_own(two_people, recorder, monkeypatch, run):
     """Run as somebody who isn't the first profile, so "the first one's" can't pass for theirs."""
     run(two_people[1], recorder, monkeypatch)
     assert THEIRS in recorder.text and MINE not in recorder.text
+    assert told_ages(recorder.text) and told_ages(recorder.text) <= ages_of(2)
 
 
 def test_the_study_page_describes_its_own_patient(two_people):
@@ -196,7 +214,7 @@ def test_every_tool_is_covered():
 # every tool that takes a series_uid, a measurement id or a label, aimed at the other person
 FOREIGN_ARGS = [
     ("open_scan", lambda t: {"series_uid": t.series}),
-    ("open_scan", lambda t: {"series_uid": "knee"}),
+    ("open_scan", lambda t: {"series_uid": t.words}),
     ("list_structures", lambda t: {"series_uid": t.series}),
     ("map_structures", lambda t: {"series_uid": t.series, "which": "organs"}),
     ("measure_structure", lambda t: {"series_uid": t.series, "name": "left hippocampus"}),
@@ -206,11 +224,11 @@ FOREIGN_ARGS = [
     ("show_structures", lambda t: {"series_uid": t.series, "names": ["left hippocampus"]}),
     ("set_view", lambda t: {"series_uid": t.series, "mode": "2d"}),
     ("look_at_image", lambda t: {"series_uid": t.series, "question": "?"}),
-    ("compare_over_time", lambda t: {"what": "cyst"}),
+    ("compare_over_time", lambda t: {"what": t.label}),
     ("compare_over_time", lambda t: {"what": str(t.measurement)}),
-    ("focus_on", lambda t: {"what": "cyst"}),
+    ("focus_on", lambda t: {"what": t.label}),
     ("focus_on", lambda t: {"what": f"measurement {t.measurement}"}),
-    ("close_up", lambda t: {"what": "cyst"}),
+    ("close_up", lambda t: {"what": t.label}),
     ("close_up", lambda t: {"what": str(t.measurement)}),
     ("update_measurement", lambda t: {"id": t.measurement, "label": "mine now"}),
     ("delete_measurement", lambda t: {"id": t.measurement}),
@@ -224,10 +242,19 @@ def test_tools_cannot_reach_the_other_person(two_people, recorder, monkeypatch, 
         monkeypatch.setattr(jobs, name, lambda *a, **k: pytest.fail("queued work on someone else's scan"))
     monkeypatch.setattr(analysis, "totalseg_available", lambda: True)
     before = measure_store.get(two.measurement)
-    out = tools.run(tool, args(two), {"profile_id": 1})
+    # a clicked spot, so that nothing but the other person's scan stands between grow_at and a result
+    ctx = {"profile_id": 1, "point_lps": [0, 0, 0]}
+    theirs = SimpleNamespace(series=two.series, measurement=two.measurement, words="knee", label="cyst")
+    missing = SimpleNamespace(series="S9", measurement=999, words="elbow", label="lump")
+    out = tools.run(tool, args(theirs), ctx)
     assert "error" in out and THEIRS not in json.dumps(out), out
     assert not recorder.seen
     assert measure_store.get(two.measurement) == before
+    # word for word what the same call says about something that doesn't exist
+    error = out["error"].replace(theirs.series, missing.series)
+    error = error.replace(theirs.words, missing.words).replace(theirs.label, missing.label)
+    error = re.sub(rf"\b{theirs.measurement}\b", str(missing.measurement), error)
+    assert error == tools.run(tool, args(missing), ctx)["error"]
 
 
 @pytest.mark.parametrize("tool,args", [
