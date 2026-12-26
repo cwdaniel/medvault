@@ -38,7 +38,8 @@ def _dec(row):
 
 
 def create(**fields):
-    """Insert a measurement; returns its id. position defaults to the end of that person's order."""
+    """Insert a measurement; returns its id, or None (nothing stored) if the study has been
+    deleted. position defaults to the end of that person's order."""
     _check(fields)
     f = _enc(fields)
     now = time.time()
@@ -51,9 +52,12 @@ def create(**fields):
             "WHERE s.profile_id IS (SELECT profile_id FROM studies WHERE study_uid=?)",
             (f.get("study_uid"),))["p"]
     cols = list(f)
-    return db.execute(
-        f"INSERT INTO measurements ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})",
-        [f[c] for c in cols])
+    with db.conn() as c:   # one statement, so a delete can't slip in between check and insert
+        cur = c.execute(
+            f"INSERT INTO measurements ({', '.join(cols)}) SELECT {', '.join('?' * len(cols))} "
+            "WHERE EXISTS (SELECT 1 FROM studies WHERE study_uid=?)",
+            [*[f[c] for c in cols], f.get("study_uid")])
+        return cur.lastrowid if cur.rowcount else None
 
 
 def get(mid):
@@ -97,7 +101,7 @@ def mask_path(mid):
     return config.DATA_DIR / "measure_masks" / f"{int(mid)}.npz"
 
 
-def _drop_mask(mid):
+def drop_mask(mid):
     try:
         mask_path(mid).unlink()
     except OSError:
@@ -118,7 +122,7 @@ def delete(mid):
     with db.conn() as c:
         _repoint_children(c, mid)
         c.execute("DELETE FROM measurements WHERE id=?", (mid,))
-    _drop_mask(mid)
+    drop_mask(mid)
 
 
 def children(mid):
@@ -137,5 +141,5 @@ def delete_for_study(study_uid):
             c.execute("DELETE FROM measurements WHERE id=?", (mid,))
         n = len(ids)
     for mid in ids:
-        _drop_mask(mid)
+        drop_mask(mid)
     return n

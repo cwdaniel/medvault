@@ -5,14 +5,15 @@ whatever it is given."""
 import json
 from types import SimpleNamespace
 
+import nibabel as nib
 import numpy as np
 import pytest
 
 from conftest import phantom, write_series
-from medvault import analysis, config, db, jobs, meshes, ollama_client, volume3d
+from medvault import analysis, app as medapp, config, db, jobs, meshes, ollama_client, volume3d
 from medvault.assistant import agent, catalog, lesions, tools
 from medvault.compare import ai as compare_ai, prepare, store as compare_store
-from medvault.measure import api as measure_api, store as measure_store
+from medvault.measure import api as measure_api, store as measure_store, volume as measure_volume
 from medvault.profiles import store as profile_store
 from medvault.tags import store as tag_store
 from people import api_client
@@ -433,3 +434,129 @@ def test_add_finding_needs_the_study(mv):
     assert compare_store.add_compare_finding(99, "u", "axial", 0, "x") is None
     db.upsert_study("S", profile_id=1)
     assert db.add_finding("S", None, "summary", "x") == db.one("SELECT id FROM findings")["id"]
+
+
+# ---- deleted while the Assistant (or a request) is measuring ----------------------------------
+
+@pytest.fixture
+def stack(two_people):
+    """A scan of person 1's deep enough to search and grow on."""
+    write_series(config.DATA_DIR, study_uid="SV", series_uid="V", study_date="20260101",
+                 study_desc="MR LIVER", series_desc="AX", volume=phantom(shape=(24, 32, 32)),
+                 spacing=(1, 1, 1))
+    return SimpleNamespace(pid=1, study="SV", series="V")
+
+
+def _delete_and_bring_the_folder_back(o):
+    _delete_study(o)
+    analysis._results_dir(o.series)  # a step that finishes late writes here again
+
+
+def _no_trace(o):
+    """Read the tables and folders themselves: the lists join studies, so they look empty anyway."""
+    assert db.rows("SELECT * FROM measurements WHERE study_uid=?", (o.study,)) == []
+    assert list((config.DATA_DIR / "measure_masks").glob("*")) == []
+    assert not volume3d._dir(o.series).exists()
+
+
+def _delete_before(mp, target, name, o):
+    """Delete the study just as `name` is about to run."""
+    real = getattr(target, name)
+
+    def late(*a, **k):
+        if db.study_exists(o.study):
+            _delete_and_bring_the_folder_back(o)
+        return real(*a, **k)
+    mp.setattr(target, name, late)
+
+
+def _assistant_uses(tool, o, rec):
+    rec.calls = [(tool, {})]
+    out = agent.run_turn(1, None, "please", {"series_uid": o.series, "point_lps": [15, 15, 11]})
+    assert out["reply"] == "Fine."  # the turn itself carries on
+    step = out["steps"][0]
+    assert not step["ok"] and step["text"] == "The scan was deleted", step
+    assert out["cards"] == [] and out["ops"] == []
+
+
+def _fake_finder(nii_path, task, out_dir):
+    img = nib.load(str(nii_path))
+    mask = np.zeros(img.shape, np.uint8)
+    mask[4:12, 4:12, 4:12] = 1
+    out_dir.mkdir(parents=True)
+    nib.save(nib.Nifti1Image(mask, img.affine), str(out_dir / "liver_lesions.nii.gz"))
+
+
+@pytest.mark.parametrize("moment", ["finding", "before the row", "before the mask"])
+def test_a_scan_deleted_while_being_searched_leaves_nothing(stack, recorder, monkeypatch, moment):
+    monkeypatch.setattr(analysis, "totalseg_available", lambda: True)
+    monkeypatch.setattr(lesions, "tasks_for", lambda row, structures=None: ["liver_lesions_mr"])
+
+    def finder(nii_path, task, out_dir):
+        _fake_finder(nii_path, task, out_dir)
+        if moment == "finding":
+            _delete_and_bring_the_folder_back(stack)
+
+    monkeypatch.setattr(lesions, "run_task", finder)
+    if moment == "before the row":
+        _delete_before(monkeypatch, lesions, "replace_previous", stack)
+    if moment == "before the mask":
+        _delete_before(monkeypatch, measure_api.np, "savez_compressed", stack)
+    _assistant_uses("find_abnormalities", stack, recorder)
+    _no_trace(stack)
+
+
+@pytest.mark.parametrize("target,name", [(measure_volume, "grow"), (measure_store, "create"),
+                                         (measure_api.np, "savez_compressed")],
+                         ids=["growing", "before the row", "before the mask"])
+def test_a_scan_deleted_while_a_region_grows_leaves_nothing(stack, recorder, monkeypatch, target, name):
+    _delete_before(monkeypatch, target, name, stack)
+    _assistant_uses("grow_at", stack, recorder)
+    _no_trace(stack)
+
+
+@pytest.mark.parametrize("body,target,name", [
+    ({"kind": "ruler", "image_index": 3, "pixel_points": [[5, 5], [9, 9]]}, measure_store, "create"),
+    ({"kind": "volume_grow", "image_index": 11, "pixel_points": [[15, 15]], "tolerance": 50},
+     measure_volume, "grow"),
+], ids=["ruler", "volume"])
+def test_a_measurement_for_a_scan_deleted_meanwhile_is_not_found(stack, monkeypatch, body, target, name):
+    _delete_before(monkeypatch, target, name, stack)
+    r = api_client(1).post("/api/measurements", json={"series_uid": stack.series, **body})
+    assert r.status_code == 404 and r.json() == NOT_FOUND, r.text
+    assert db.rows("SELECT * FROM measurements WHERE study_uid=?", (stack.study,)) == []
+    assert list((config.DATA_DIR / "measure_masks").glob("*")) == []
+
+
+def test_the_same_spot_on_a_scan_deleted_meanwhile_is_not_found(stack, two_people, monkeypatch):
+    one, _ = two_people
+    source = measure_store.create(study_uid=one.study, series_uid=one.series, kind="ruler",
+                                  points_lps=[[2, 2, 1], [6, 6, 1]], plane_normal=[0, 0, 1])
+
+    def mapped(points, src, dst):
+        _delete_study(stack)
+        return points, "ok", {"id": 1}
+
+    monkeypatch.setattr(measure_api.mapping, "_map_points", mapped)
+    r = api_client(1).post(f"/api/measurements/{source}/same-spot",
+                           json={"target_series_uid": stack.series})
+    assert r.status_code == 404 and r.json() == NOT_FOUND, r.text
+    assert db.rows("SELECT * FROM measurements WHERE study_uid=?", (stack.study,)) == []
+
+
+def test_nothing_slips_in_while_a_study_is_being_deleted(stack, monkeypatch):
+    """Something measured between the steps of the delete must not outlive it."""
+    real = medapp.views_store.delete_views_for_study
+
+    def busy(study):
+        measure_store.create(study_uid=study, series_uid=stack.series, kind="ruler")
+        real(study)
+
+    monkeypatch.setattr(medapp.views_store, "delete_views_for_study", busy)
+    _delete_study(stack)
+    assert db.rows("SELECT * FROM measurements WHERE study_uid=?", (stack.study,)) == []
+
+
+def test_a_measurement_needs_the_study(mv):
+    assert measure_store.create(study_uid="nope", series_uid="u", kind="ruler") is None
+    assert db.rows("SELECT * FROM measurements") == []

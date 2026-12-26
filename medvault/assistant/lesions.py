@@ -200,6 +200,7 @@ def find(uid, task, progress=None):
                            label=f"{cls} {counters[cls]}", color=color,
                            points_lps=[[float(v) for v in centre]], values_json=values, precision_json=prec,
                            note=f"Found by TotalSegmentator ({task})")
-        _save_mask(mid, crop)
+        if mid is None or not _save_mask(mid, crop):
+            raise RuntimeError("The scan was deleted")
         made.append(store.get(mid))
     return made

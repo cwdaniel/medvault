@@ -30,7 +30,7 @@ import re
 import numpy as np
 import pydicom
 from fastapi import APIRouter, Body, Depends
-from fastapi.responses import Response
+from fastapi.responses import JSONResponse, Response
 
 from .. import db, imaging
 from ..profiles.guard import current_profile
@@ -72,6 +72,41 @@ def _out(m):
     m["brightness_text"] = compute.format_brightness(m["values"])
     m["approximate"] = bool(m.get("approximate"))
     return m
+
+
+class _Deleted(_Bad):
+    """The scan was deleted while it was being measured: nothing was kept."""
+
+    def __init__(self):
+        super().__init__("Not found", 404)
+
+
+def _new(fields, mask=None):
+    """Store a new measurement and its grown mask; returns its id. _Deleted if the scan has gone."""
+    mid = store.create(**fields)
+    if mid is None or (mask is not None and not _save_mask(mid, mask)):
+        raise _Deleted()
+    return mid
+
+
+def _guard_new(series_uid, fn):
+    """_guard for the requests that add a measurement to a scan: one deleted meanwhile answers
+    like any missing one, however the work failed (reading files that are going, or storing)."""
+    row = db.one("SELECT study_uid FROM series WHERE series_uid=?", (series_uid,)) \
+        if isinstance(series_uid, str) else None
+    gone = []
+
+    def go():
+        try:
+            return fn()
+        except Exception as e:
+            if not (isinstance(e, _Deleted) or row and not db.study_exists(row["study_uid"])):
+                raise
+            gone.append(True)
+    out = _guard(go)
+    if gone:
+        return JSONResponse({"detail": "Not found", "error": "Not found"}, 404)
+    return out
 
 
 def _label(body):
@@ -307,9 +342,14 @@ def _voxel_near(uid, p):
 
 
 def _save_mask(mid, mask):
+    """False (and no file left) if the measurement was deleted while its mask was written."""
     path = store.mask_path(mid)
     path.parent.mkdir(parents=True, exist_ok=True)
     np.savez_compressed(path, mask=mask.astype(np.uint8))
+    if store.get(mid):
+        return True
+    store.drop_mask(mid)
+    return False
 
 
 def _grow_fields(uid, seed, tol):
@@ -348,10 +388,7 @@ def _create_volume(uid, kind, body, fields, surface=False):
         values, prec, note, mask = _grow_fields(uid, seed, tol)
         fields.update(points_lps=[seed], sop_instance_uid=sop, frame=frame, values_json=values,
                       precision_json=prec, note=_with_note(note, SURFACE_NOTE if surface else None))
-    mid = store.create(**fields)
-    if mask is not None:
-        _save_mask(mid, mask)
-    return mid
+    return _new(fields, mask)
 
 
 def _mask_bytes(mid):
@@ -443,10 +480,7 @@ def _same_spot(mid, body):
                 res["values"]["brightness"] = b
         fields.update(values_json=res["values"], precision_json=res["precision"],
                       note=res["note"])
-    nid = store.create(**fields)
-    if mask is not None:
-        _save_mask(nid, mask)
-    out = _out(store.get(nid))
+    out = _out(store.get(_new(fields, mask)))
     out.update(quality_state=quality, set_id=cset["id"])
     return out
 
@@ -709,8 +743,8 @@ def create_measurement(body: dict = Body(...)):
         fields.update(_measured(uid, kind, body, s["modality"], bright))
         if surface:
             fields["note"] = _with_note(fields.get("note"), SURFACE_NOTE)
-        return _out(store.get(store.create(**fields)))
-    return _guard(go)
+        return _out(store.get(_new(fields)))
+    return _guard_new(body.get("series_uid"), go)
 
 
 @router.get("/measurements/{mid}")
@@ -765,7 +799,7 @@ def measurement_mask(mid: int):
 
 @router.post("/measurements/{mid}/same-spot")
 def same_spot(mid: int, body: dict = Body(...)):
-    return _guard(lambda: _same_spot(mid, body))
+    return _guard_new(body.get("target_series_uid"), lambda: _same_spot(mid, body))
 
 
 @router.get("/measurements/{mid}/chain")

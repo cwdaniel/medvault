@@ -9,6 +9,7 @@ pixel: {image_index, x, y}, measurement_id} - all optional.
 import json
 import logging
 import re
+import shutil
 
 import nibabel as nib
 import numpy as np
@@ -391,6 +392,29 @@ def t_measure_structure(args, ctx):
     return ok(text, ops, {"structure": {k: v for k, v in s.items() if k != "raw"}, "metrics": m})
 
 
+def _nothing_if_deleted(fn):
+    """For the tools that measure for minutes and write as they go: if the scan is deleted
+    meanwhile, whatever happened is replaced by an error and its results folder is removed (the
+    rows and masks refuse to be stored for a deleted study)."""
+    def tool(args, ctx, **kw):
+        uid, e = resolve_uid(args, ctx)
+        if e:
+            return e
+        study_uid = _row(uid)["study_uid"]
+        try:
+            out = fn(args, ctx, **kw)
+        except Exception:
+            if db.study_exists(study_uid):
+                raise
+        else:
+            if db.study_exists(study_uid):
+                return out
+        shutil.rmtree(volume3d._dir(uid), ignore_errors=True)
+        return err(jobs.SCAN_DELETED)
+    return tool
+
+
+@_nothing_if_deleted
 def t_find_abnormalities(args, ctx, progress=None):
     uid, e = resolve_uid(args, ctx)
     if e:
@@ -412,6 +436,8 @@ def t_find_abnormalities(args, ctx, progress=None):
         return err("TotalSegmentator is not installed (see README step 4), so nothing can be searched.")
     found, failed = [], []
     for t in tasks:
+        if not db.study_exists(row["study_uid"]):
+            break
         try:
             found += lesions.find(uid, t, progress=progress)
         except Exception as ex:  # one finder failing must not lose the others' results
@@ -443,6 +469,7 @@ def t_find_abnormalities(args, ctx, progress=None):
     return ok("\n".join(lines), ops, {"measurement_ids": [m["id"] for m in found]}, [card(m) for m in found])
 
 
+@_nothing_if_deleted
 def t_grow_at(args, ctx):
     uid, e = resolve_uid(args, ctx)
     if e:

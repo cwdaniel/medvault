@@ -171,7 +171,6 @@ def delete_study(uid: str):
     for sid in compare_store.sets_for_study(uid):
         compare_store.delete_set(sid)
     tags_store.delete_tags_for_study(uid)
-    measure_store.delete_for_study(uid)
     views_store.delete_views_for_study(uid)
     views_store.delete_captures_for_study(uid)
     series = db.rows("SELECT * FROM series WHERE study_uid=?", (uid,))
@@ -181,6 +180,8 @@ def delete_study(uid: str):
         c.execute("DELETE FROM findings WHERE study_uid=?", (uid,))
         c.execute("DELETE FROM series WHERE study_uid=?", (uid,))
         c.execute("DELETE FROM studies WHERE study_uid=?", (uid,))
+    # after the study's row: from here on nothing new can be measured on it
+    measure_store.delete_for_study(uid)
     for se in series:
         shutil.rmtree(se["path"], ignore_errors=True)
         shutil.rmtree(config.RESULTS_DIR / Path(se["path"]).name, ignore_errors=True)
