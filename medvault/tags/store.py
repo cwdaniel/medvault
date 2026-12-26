@@ -1,6 +1,7 @@
 """SQL for the tags table (one row per scan tag; positions in DICOM LPS mm)."""
 import json
 import time
+from contextlib import nullcontext
 
 from .. import db
 
@@ -43,7 +44,8 @@ def _dec(row):
 
 
 def create_tag(**fields):
-    """Insert a tag; returns its id. Needs a title; status defaults to 'open', position to the
+    """Insert a tag; returns its id, or None (nothing stored) if the study has been deleted.
+    Needs a title; status defaults to 'open', position to the
     end of that person's order, created_at/updated_at to now."""
     fields.setdefault("status", "open")
     _check(fields)
@@ -60,8 +62,7 @@ def create_tag(**fields):
             "WHERE s.profile_id IS (SELECT profile_id FROM studies WHERE study_uid=?)",
             (f.get("study_uid"),))["p"]
     cols = list(f)
-    return db.execute(f"INSERT INTO tags ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})",
-                      [f[c] for c in cols])
+    return db.insert_for_study("tags", f)
 
 
 def get_tag(tag_id):
@@ -115,7 +116,8 @@ def reorder_tags(pid, ids):
             c.execute("UPDATE tags SET position=? WHERE id=?", (pos, tid))
 
 
-def delete_tags_for_study(study_uid):
-    """Delete every tag of the study; returns how many went."""
-    with db.conn() as c:
+def delete_tags_for_study(study_uid, c=None):
+    """Delete every tag of the study (on the caller's connection if given); returns how many
+    went."""
+    with (nullcontext(c) if c else db.conn()) as c:
         return c.execute("DELETE FROM tags WHERE study_uid=?", (study_uid,)).rowcount

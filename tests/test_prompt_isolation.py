@@ -4,6 +4,9 @@ Two people, each with a made-up word in everything that could reach a prompt. A 
 whatever it is given."""
 import json
 import re
+import sqlite3
+import threading
+import time
 from datetime import date
 from types import SimpleNamespace
 
@@ -11,15 +14,18 @@ import nibabel as nib
 import numpy as np
 import pytest
 
+import run
 from conftest import phantom, write_series
-from medvault import analysis, app as medapp, config, db, jobs, meshes, ollama_client, volume3d
+from medvault import analysis, app as medapp, config, db, jobs, meshes, ollama_client, removal, volume3d
 from medvault.assistant import agent, catalog, lesions, tools
 from medvault.compare import ai as compare_ai, prepare, store as compare_store
 from medvault.measure import api as measure_api, store as measure_store, volume as measure_volume
 from medvault.profiles import store as profile_store
 from medvault.tags import store as tag_store
+from medvault.views import store as views_store
 from people import api_client
 from test_assistant_catalog import _brain_map
+from test_views import CAM, png_bytes
 
 MINE, THEIRS = "zorblax", "quimby"
 LOCKED = "This conversation is from before a scan was moved. Start a new one."
@@ -584,19 +590,185 @@ def test_the_same_spot_on_a_scan_deleted_meanwhile_is_not_found(stack, two_peopl
     assert db.rows("SELECT * FROM measurements WHERE study_uid=?", (stack.study,)) == []
 
 
-def test_nothing_slips_in_while_a_study_is_being_deleted(stack, monkeypatch):
-    """Something measured between the steps of the delete must not outlive it."""
-    real = medapp.views_store.delete_views_for_study
-
-    def busy(study):
-        measure_store.create(study_uid=study, series_uid=stack.series, kind="ruler")
-        real(study)
-
-    monkeypatch.setattr(medapp.views_store, "delete_views_for_study", busy)
-    _delete_study(stack)
-    assert db.rows("SELECT * FROM measurements WHERE study_uid=?", (stack.study,)) == []
-
-
 def test_a_measurement_needs_the_study(mv):
     assert measure_store.create(study_uid="nope", series_uid="u", kind="ruler") is None
     assert db.rows("SELECT * FROM measurements") == []
+
+
+# ---- deleting a scan --------------------------------------------------------------------------
+
+STUDY_TABLES = ("studies", "series", "findings", "tags", "measurements", "saved_views", "captures")
+SET_TABLES = (("compare_sets", "id"), ("compare_members", "set_id"), ("compare_findings", "set_id"))
+
+
+@pytest.fixture
+def full(two_people):
+    """Person 1's scan with something of every kind, on disk and in the tables."""
+    one, _ = two_people
+    keys = {"study_uid": one.study, "series_uid": one.series}
+    views_store.create_view(**keys, name="v")
+    capture = views_store.create_capture(**keys)
+    compare_store.add_compare_finding(one.set, one.old, "axial", 0, "note")
+    mask = measure_store.mask_path(one.measurement)
+    folder = config.RESULTS_DIR / "compare" / str(one.set)
+    for path in (views_store.capture_file(capture), mask, folder / "cache.npy"):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"x")
+    one.library = config.LIBRARY_DIR / one.study / one.series
+    one.files = [one.library, volume3d._dir(one.series), views_store.capture_file(capture), mask, folder]
+    assert all(f.exists() for f in one.files)
+    return one
+
+
+def _rows(o):
+    out = {t: db.rows(f"SELECT * FROM {t} WHERE study_uid=?", (o.study,)) for t in STUDY_TABLES}
+    out.update({t: db.rows(f"SELECT * FROM {t} WHERE {key}=?", (o.set,)) for t, key in SET_TABLES})
+    return out
+
+
+def _recorded():
+    return [r["path"] for r in db.rows("SELECT path FROM removals")]
+
+
+def _all_gone(o):
+    assert not any(_rows(o).values()), _rows(o)
+    assert [f for f in o.files if f.exists()] == []
+    assert _recorded() == []
+
+
+def test_deleting_a_scan_removes_its_rows_and_files(full):
+    assert all(_rows(full).values())
+    _delete_study(full)
+    _all_gone(full)
+
+
+@pytest.mark.parametrize("target,name", [(tag_store, "delete_tags_for_study"),
+                                         (measure_store, "delete_for_study"),
+                                         (views_store, "delete_captures_for_study"),
+                                         (removal, "mark")])
+def test_a_delete_that_fails_partway_changes_nothing(full, monkeypatch, target, name):
+    before = _rows(full)
+    real = getattr(target, name)
+
+    def fail(*a, **k):
+        real(*a, **k)
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(target, name, fail)
+    with pytest.raises(sqlite3.OperationalError):
+        api_client(1).delete(f"/api/studies/{full.study}")
+    assert _rows(full) == before and all(f.exists() for f in full.files) and _recorded() == []
+    monkeypatch.setattr(target, name, real)
+    _delete_study(full)
+    _all_gone(full)
+
+
+def test_files_left_by_a_stopped_app_are_removed_at_the_next_start(full, monkeypatch):
+    with monkeypatch.context() as m:
+        m.setattr(removal, "finish", lambda: None)
+        _delete_study(full)
+    assert not any(_rows(full).values()) and all(f.exists() for f in full.files)
+    removal.finish()
+    _all_gone(full)
+
+
+def test_a_locked_file_is_tried_again(full, monkeypatch):
+    real = removal.shutil.rmtree
+    with monkeypatch.context() as m:   # Windows refusing to delete a file somebody has open
+        m.setattr(removal.shutil, "rmtree",
+                  lambda path, **k: None if path == full.library else real(path, **k))
+        _delete_study(full)
+    assert full.library.exists() and _recorded() == [str(full.library)]
+    removal.finish()
+    _all_gone(full)
+
+
+@pytest.mark.parametrize("path", [
+    lambda mv: mv.parent / f"{mv.name}-elsewhere", lambda mv: config.LIBRARY_DIR / ".." / ".." / f"{mv.name}-elsewhere",
+    lambda mv: config.DATA_DIR, lambda mv: config.LIBRARY_DIR, lambda mv: config.RESULTS_DIR,
+], ids=["outside", "outside by ..", "data", "library", "results"])
+def test_only_things_inside_medvaults_folders_are_removed(mv, path):
+    target = path(mv)
+    target.mkdir(parents=True, exist_ok=True)
+    (target / "keep").write_bytes(b"x")
+    with db.conn() as c:
+        removal.mark(c, [target])
+    removal.finish()
+    assert (target / "keep").exists()
+
+
+def test_a_scan_imported_again_survives(full, monkeypatch):
+    with monkeypatch.context() as m:
+        m.setattr(removal, "finish", lambda: None)
+        _delete_study(full)
+    db.upsert_study(full.study, profile_id=1)
+    db.upsert_series(full.series, full.study, full.library)
+    removal.finish()
+    assert any(full.library.iterdir()) and volume3d._dir(full.series).exists()
+    assert not full.files[2].exists() and _recorded() == []
+
+
+def test_something_saved_during_the_delete_does_not_stay(full, monkeypatch):
+    keys = {"study_uid": full.study, "series_uid": full.series}
+    writes = [lambda: tag_store.create_tag(**keys, title="late"),
+              lambda: measure_store.create(**keys, kind="ruler"),
+              lambda: views_store.create_view(**keys, name="late"),
+              lambda: views_store.create_capture(**keys)]
+    got = []
+    threads = [threading.Thread(target=lambda w=w: got.append(w())) for w in writes]
+    real = removal.mark
+
+    def busy(c, paths):   # the delete holds the database here: the writes have to wait for it
+        for t in threads:
+            t.start()
+        time.sleep(0.5)
+        real(c, paths)
+
+    monkeypatch.setattr(removal, "mark", busy)
+    _delete_study(full)
+    for t in threads:
+        t.join(30)
+    assert got == [None] * len(writes)
+    assert not any(_rows(full).values()), _rows(full)
+
+
+@pytest.mark.parametrize("target,name,route,body", [
+    (tag_store, "create_tag", "/api/tags", {"title": "t", "image_index": 1, "point_px": [5, 5]}),
+    (views_store, "create_view", "/api/views", {"name": "v", "camera": CAM}),
+    (views_store, "create_capture", "/api/captures", None),
+], ids=["tag", "view", "picture"])
+def test_a_save_for_a_scan_deleted_meanwhile_is_not_found(stack, monkeypatch, target, name, route, body):
+    _delete_before(monkeypatch, target, name, stack)
+    c = api_client(1)
+    if body is None:
+        r = c.post(route, params={"series_uid": stack.series}, content=png_bytes(),
+                   headers={"content-type": "image/png"})
+    else:
+        r = c.post(route, json={"study_uid": stack.study, "series_uid": stack.series, **body})
+    assert r.status_code == 404, r.text
+    for table in ("tags", "saved_views", "captures"):
+        assert db.rows(f"SELECT * FROM {table} WHERE study_uid=?", (stack.study,)) == []
+    assert list((config.DATA_DIR / "captures").glob("*")) == []
+
+
+def test_a_picture_whose_scan_goes_before_its_file_is_in_place_leaves_nothing(stack, monkeypatch):
+    _delete_before(monkeypatch, views_store, "update_capture", stack)   # row in, file just moved
+    r = api_client(1).post("/api/captures", params={"series_uid": stack.series}, content=png_bytes(),
+                           headers={"content-type": "image/png"})
+    assert r.status_code == 404, r.text
+    assert db.rows("SELECT * FROM captures") == []
+    assert list((config.DATA_DIR / "captures").glob("*")) == []
+
+
+def test_start_finishes_removals_before_the_workers(mv, monkeypatch):
+    order = []
+    monkeypatch.setattr(run.db, "init", lambda: order.append("init"))
+    monkeypatch.setattr(run.removal, "finish", lambda: order.append("finish"))
+    monkeypatch.setattr(run.jobs, "start", lambda: order.append("jobs"))
+    monkeypatch.setattr(run.uploads, "clean_stale", lambda: None)
+    monkeypatch.setattr(run.importer, "backfill_demographics", lambda: None)
+    monkeypatch.setattr(run, "_backfill_3d", lambda: None)
+    monkeypatch.setattr(run.uvicorn, "run", lambda *a, **k: None)
+    monkeypatch.setattr(run.config, "OPEN_BROWSER", False)
+    run.main()
+    assert order == ["init", "finish", "jobs"]

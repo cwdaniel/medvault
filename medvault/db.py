@@ -89,6 +89,10 @@ CREATE TABLE IF NOT EXISTS chats (           -- one per conversation in chat_mes
     created_at    REAL,
     locked_at     REAL
 );
+CREATE TABLE IF NOT EXISTS removals (        -- files of deleted records, still to be removed
+    path          TEXT PRIMARY KEY,
+    created_at    REAL
+);
 CREATE TABLE IF NOT EXISTS upload_batches (
     id            TEXT PRIMARY KEY,
     profile_id    INTEGER,
@@ -346,6 +350,18 @@ def upsert_study(study_uid, *, profile_id, dicom_uid=None, **f):
          f.get("patient_age"), f.get("patient_sex"), f.get("patient_birth"), profile_id,
          dicom_uid or study_uid),
     )
+
+
+def insert_for_study(table, fields):
+    """Insert a row about a study; returns its id, or None (nothing stored) if the study has been
+    deleted. One statement, so a delete can't slip in between the check and the insert."""
+    cols = list(fields)
+    with conn() as c:
+        cur = c.execute(
+            f"INSERT INTO {table} ({', '.join(cols)}) SELECT {', '.join('?' * len(cols))} "
+            "WHERE EXISTS (SELECT 1 FROM studies WHERE study_uid=?)",
+            [*[fields[k] for k in cols], fields.get("study_uid")])
+        return cur.lastrowid if cur.rowcount else None
 
 
 def study_exists(study_uid):

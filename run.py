@@ -11,7 +11,7 @@ from medvault import gpu
 
 gpu.limit_process_threads()   # before numpy/SimpleITK start their thread pools: share the CPU
 
-from medvault import app as appmod, config, db, importer, jobs, uploads, volume3d  # noqa: E402
+from medvault import app as appmod, config, db, importer, jobs, removal, uploads, volume3d  # noqa: E402
 from medvault.profiles import migrate  # noqa: E402
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s: %(message)s")
@@ -34,6 +34,10 @@ def main():
     except migrate.UpgradeFailed as e:
         print(f"\n  {e}\n")
         sys.exit(1)
+    try:
+        removal.finish()   # files of something deleted that couldn't be removed then
+    except Exception:
+        logging.exception("couldn't remove deleted files")
     uploads.clean_stale()
     try:
         importer.backfill_demographics()

@@ -16,12 +16,6 @@ def _check(fields, allowed):
         raise ValueError(f"unknown field(s): {', '.join(sorted(bad))}")
 
 
-def _insert(table, f):
-    cols = list(f)
-    return db.execute(f"INSERT INTO {table} ({', '.join(cols)}) "
-                      f"VALUES ({', '.join('?' * len(cols))})", [f[c] for c in cols])
-
-
 # ---- saved views ---------------------------------------------------------------------------
 
 def _enc(fields):
@@ -49,7 +43,7 @@ def create_view(**fields):
     f = _enc(fields)
     f.setdefault("created_at", time.time())
     f.setdefault("updated_at", f["created_at"])
-    return _insert("saved_views", f)
+    return db.insert_for_study("saved_views", f)
 
 
 def get_view(vid):
@@ -83,9 +77,8 @@ def delete_view(vid):
     db.execute("DELETE FROM saved_views WHERE id=?", (vid,))
 
 
-def delete_views_for_study(study_uid):
-    with db.conn() as c:
-        return c.execute("DELETE FROM saved_views WHERE study_uid=?", (study_uid,)).rowcount
+def delete_views_for_study(c, study_uid):
+    c.execute("DELETE FROM saved_views WHERE study_uid=?", (study_uid,))
 
 
 # ---- captures ------------------------------------------------------------------------------
@@ -99,7 +92,7 @@ def create_capture(**fields):
     _check(fields, CAPTURE_FIELDS)
     f = dict(fields)
     f.setdefault("created_at", time.time())
-    return _insert("captures", f)
+    return db.insert_for_study("captures", f)
 
 
 def update_capture(cid, **fields):
@@ -136,11 +129,9 @@ def delete_capture(cid):
     _unlink(cid)
 
 
-def delete_captures_for_study(study_uid):
-    """Delete the study's captures and their files; returns how many went."""
-    ids = [r["id"] for r in db.rows("SELECT id FROM captures WHERE study_uid=?", (study_uid,))]
-    with db.conn() as c:
-        n = c.execute("DELETE FROM captures WHERE study_uid=?", (study_uid,)).rowcount
-    for cid in ids:
-        _unlink(cid)
-    return n
+def delete_captures_for_study(c, study_uid):
+    """Delete the study's captures on the caller's connection; returns their files."""
+    ids = [r[0] for r in c.execute("SELECT id FROM captures WHERE study_uid=?",
+                                   (study_uid,)).fetchall()]
+    c.execute("DELETE FROM captures WHERE study_uid=?", (study_uid,))
+    return [capture_file(cid) for cid in ids]

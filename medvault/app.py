@@ -1,13 +1,13 @@
 """MedVault web server: JSON API + the dashboard page."""
 import json
 import logging
-import shutil
 from pathlib import Path
 
 from fastapi import Body, Depends, FastAPI, HTTPException
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 
-from . import analysis, config, db, folders, imaging, jobs, ollama_client, synthseg, uploads, volume3d, volume3d_api
+from . import (analysis, config, db, folders, imaging, jobs, ollama_client, removal, synthseg, uploads,
+               volume3d, volume3d_api)
 from .assistant import agent as assistant_agent, api as assistant_api
 from .assistant.api import chat_refused
 from .compare import api as compare_api, store as compare_store
@@ -168,23 +168,25 @@ def chat(body: dict = Body(...), pid: int = Depends(current_profile)):
 
 @app.delete("/api/studies/{uid}")
 def delete_study(uid: str):
-    for sid in compare_store.sets_for_study(uid):
-        compare_store.delete_set(sid)
-    tags_store.delete_tags_for_study(uid)
-    views_store.delete_views_for_study(uid)
-    views_store.delete_captures_for_study(uid)
-    series = db.rows("SELECT * FROM series WHERE study_uid=?", (uid,))
-    # the rows go first and together: a job still working on the study then sees it is gone and
-    # clears away any files it writes after the folders below have been removed
+    # Every row goes in one transaction, so a failure leaves the scan as it was. Its files are only
+    # noted in there and removed afterwards (removal.py).
     with db.conn() as c:
-        c.execute("DELETE FROM findings WHERE study_uid=?", (uid,))
-        c.execute("DELETE FROM series WHERE study_uid=?", (uid,))
-        c.execute("DELETE FROM studies WHERE study_uid=?", (uid,))
-    # after the study's row: from here on nothing new can be measured on it
-    measure_store.delete_for_study(uid)
-    for se in series:
-        shutil.rmtree(se["path"], ignore_errors=True)
-        shutil.rmtree(config.RESULTS_DIR / Path(se["path"]).name, ignore_errors=True)
+        c.execute("BEGIN IMMEDIATE")   # nothing gets saved about the study while it is going
+        files = []
+        for sid in compare_store.sets_for_study(c, uid):
+            compare_store.delete_set_rows(c, sid)
+            files.append(compare_store.set_folder(sid))
+        tags_store.delete_tags_for_study(uid, c)
+        files += measure_store.delete_for_study(c, uid)
+        views_store.delete_views_for_study(c, uid)
+        files += views_store.delete_captures_for_study(c, uid)
+        for (path,) in c.execute("SELECT path FROM series WHERE study_uid=?", (uid,)).fetchall():
+            if path:
+                files += [path, config.RESULTS_DIR / Path(path).name]
+        for table in ("findings", "series", "studies"):
+            c.execute(f"DELETE FROM {table} WHERE study_uid=?", (uid,))
+        removal.mark(c, files)
+    removal.finish()
     return {"ok": True}
 
 

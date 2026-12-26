@@ -321,7 +321,10 @@ def create_tag(body: dict = Body(...)):
             _from_pixels(uid, body, fields)
         else:
             raise _Bad("Pick a spot on an image first")
-        return store.get_tag(store.create_tag(**fields))
+        tag_id = store.create_tag(**fields)
+        if tag_id is None:   # deleted while this was being worked out
+            raise _Bad("study not found", 404)
+        return store.get_tag(tag_id)
     return _guard(go)
 
 

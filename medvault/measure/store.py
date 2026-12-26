@@ -51,13 +51,7 @@ def create(**fields):
             "LEFT JOIN studies s ON s.study_uid = m.study_uid "
             "WHERE s.profile_id IS (SELECT profile_id FROM studies WHERE study_uid=?)",
             (f.get("study_uid"),))["p"]
-    cols = list(f)
-    with db.conn() as c:   # one statement, so a delete can't slip in between check and insert
-        cur = c.execute(
-            f"INSERT INTO measurements ({', '.join(cols)}) SELECT {', '.join('?' * len(cols))} "
-            "WHERE EXISTS (SELECT 1 FROM studies WHERE study_uid=?)",
-            [*[f[c] for c in cols], f.get("study_uid")])
-        return cur.lastrowid if cur.rowcount else None
+    return db.insert_for_study("measurements", f)
 
 
 def get(mid):
@@ -131,15 +125,12 @@ def children(mid):
         "SELECT id FROM measurements WHERE source_measurement_id=? ORDER BY id", (mid,))]
 
 
-def delete_for_study(study_uid):
-    """Delete every measurement of the study (and grown masks); returns how many went."""
-    ids = [r["id"] for r in db.rows("SELECT id FROM measurements WHERE study_uid=?",
-                                    (study_uid,))]
-    with db.conn() as c:
-        for mid in ids:  # one at a time: each reads its (possibly re-pointed) source fresh
-            _repoint_children(c, mid)
-            c.execute("DELETE FROM measurements WHERE id=?", (mid,))
-        n = len(ids)
-    for mid in ids:
-        drop_mask(mid)
-    return n
+def delete_for_study(c, study_uid):
+    """Delete every measurement of the study on the caller's connection; returns the mask files
+    that go with them."""
+    ids = [r[0] for r in c.execute("SELECT id FROM measurements WHERE study_uid=?",
+                                   (study_uid,)).fetchall()]
+    for mid in ids:  # one at a time: each reads its (possibly re-pointed) source fresh
+        _repoint_children(c, mid)
+        c.execute("DELETE FROM measurements WHERE id=?", (mid,))
+    return [mask_path(mid) for mid in ids]

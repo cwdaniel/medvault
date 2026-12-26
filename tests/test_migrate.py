@@ -145,6 +145,7 @@ def test_upgraded_database_matches_a_new_one(data_dir):
 
     db.init()
     new = shape()
+    assert "removals" in new[0]
     os.remove(config.DB_PATH)
     make_old(later=False)
     db.init()

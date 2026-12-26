@@ -91,12 +91,20 @@ def list_sets(pid):
     return out
 
 
+def set_folder(set_id):
+    return config.RESULTS_DIR / "compare" / str(set_id)
+
+
+def delete_set_rows(c, set_id):
+    c.execute("DELETE FROM compare_members WHERE set_id=?", (set_id,))
+    c.execute("DELETE FROM compare_findings WHERE set_id=?", (set_id,))
+    c.execute("DELETE FROM compare_sets WHERE id=?", (set_id,))
+
+
 def delete_set(set_id):
     with db.conn() as c:   # all at once: a note arriving from the AI can't land in between
-        c.execute("DELETE FROM compare_members WHERE set_id=?", (set_id,))
-        c.execute("DELETE FROM compare_findings WHERE set_id=?", (set_id,))
-        c.execute("DELETE FROM compare_sets WHERE id=?", (set_id,))
-    shutil.rmtree(config.RESULTS_DIR / "compare" / str(set_id), ignore_errors=True)
+        delete_set_rows(c, set_id)
+    shutil.rmtree(set_folder(set_id), ignore_errors=True)
 
 
 BUSY = ("queued", "preparing")
@@ -118,14 +126,14 @@ def update_member(set_id, series_uid, **fields):
     _update("compare_members", "set_id=? AND series_uid=?", (set_id, series_uid), _enc(fields))
 
 
-def sets_for_study(study_uid):
+def sets_for_study(c, study_uid):
     """Ids of sets whose reference or any member series belongs to the study."""
-    return [r["id"] for r in db.rows(
+    return [r["id"] for r in c.execute(
         "SELECT DISTINCT s.id FROM compare_sets s "
         "LEFT JOIN compare_members m ON m.set_id = s.id "
         "WHERE s.reference_series_uid IN (SELECT series_uid FROM series WHERE study_uid=?) "
         "OR m.series_uid IN (SELECT series_uid FROM series WHERE study_uid=?) "
-        "ORDER BY s.id", (study_uid, study_uid))]
+        "ORDER BY s.id", (study_uid, study_uid)).fetchall()]
 
 
 def add_compare_finding(set_id, earlier_uid, plane, index, text):

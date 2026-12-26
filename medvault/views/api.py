@@ -98,6 +98,8 @@ def _create_view(body):
                             camera_json=_camera(body.get("camera")),
                             layout_json=_blob(body.get("layout"), "layout"),
                             state_json=_blob(body.get("state"), "state"))
+    if vid is None:   # deleted while this was being worked out
+        raise _Bad("series not found", 404)
     return store.get_view(vid)
 
 
@@ -274,13 +276,19 @@ def _capture_fields(q):
 def _finish_capture(fields, tmp, w, h):
     """Insert the row, then move the uploaded file into place (the row goes if that fails)."""
     cid = store.create_capture(**fields, width=w, height=h, path=None)
+    if cid is None:   # deleted while the picture was uploading
+        raise _Bad("series not found", 404)
     try:
         tmp.replace(store.capture_file(cid))
     except OSError:
         store.delete_capture(cid)
         raise _Bad("The picture could not be saved (is the disk full?)", 500)
     store.update_capture(cid, path=f"captures/{cid}.png")
-    return _capture_out(store.get_capture(cid))
+    saved = store.get_capture(cid)
+    if not saved:   # the scan was deleted before the file got there, so nothing else removes it
+        store.capture_file(cid).unlink(missing_ok=True)
+        raise _Bad("series not found", 404)
+    return _capture_out(saved)
 
 
 async def _create_capture(request):
