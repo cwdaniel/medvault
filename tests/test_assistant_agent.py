@@ -120,10 +120,12 @@ def test_loop_round_limit(mv, fake):
 
 
 def test_screen_context_in_prompt(mv):
+    from medvault.measure import store as ms
     uid = _scan(mv)
-    p = agent.system_prompt(1, {"series_uid": uid, "image_index": 4, "in_3d": True, "point_lps": [0, 0, 0], "measurement_id": 7})
+    mid = ms.create(study_uid="ST1", series_uid=uid, kind="ruler")
+    p = agent.system_prompt(1, {"series_uid": uid, "image_index": 4, "in_3d": True, "point_lps": [0, 0, 0], "measurement_id": mid})
     assert "Open scan: SAG T1 3D (2026-01-30" in p and "Image shown: 5" in p and "3D view is on" in p
-    assert "clicked a spot" in p and "id 7" in p
+    assert "clicked a spot" in p and f"id {mid}" in p
     assert "No scan is open" in agent.system_prompt(1, {})
 
 

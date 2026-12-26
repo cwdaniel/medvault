@@ -69,7 +69,9 @@ def _screen(pid, ctx):
         lines.append("The 3D view is on." if ctx.get("in_3d") else "The 2D slice view is on.")
         if ctx.get("point_lps") or ctx.get("pixel"):
             lines.append("The user has clicked a spot on the scan (grow_at can measure the region there).")
-        mid = ctx.get("measurement_id")
+        # the browser names this one too: only one of pid's own reaches the model, by our id for it
+        mid = next((m["id"] for m in measure_store.list_for_profile(pid)
+                    if m["id"] == ctx.get("measurement_id")), None)
         if mid is not None:
             lines.append(f"A measurement's card is open: id {mid}.")
     else:
