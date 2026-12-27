@@ -196,7 +196,7 @@ def patient_context(pid, study=None, full=True):
 
 def vision_series(series_uid, progress=None, n_images=None, *, profile_id):
     series, study = db.scan_of(profile_id, series_uid)
-    idx = imaging.get_index(series_uid)
+    idx = imaging.complete_index(series_uid)
     total = len(idx)
     if total == 0:
         return
@@ -213,7 +213,7 @@ def vision_series(series_uid, progress=None, n_images=None, *, profile_id):
     for n, pick in enumerate(picks):
         if progress:
             progress(n / len(picks), f"MedGemma reading image {pick + 1}/{len(first)} of {series['description']}")
-        idx = imaging.get_index(series_uid)     # with images that came in meanwhile, this one is in another place
+        idx = imaging.complete_index(series_uid)    # with images that came in meanwhile, this one is in another place
         i, total = places.moves(first.entries, idx.entries)(pick), len(idx)
         png = imaging.render(series_uid, i, preset=preset, max_size=896)
         prompt = (f"{ctx}. Image {i + 1} of {total} in this series.\n{bg}{hint}\n\n"
@@ -233,8 +233,8 @@ def vision_series(series_uid, progress=None, n_images=None, *, profile_id):
 
 def ask_image(series_uid, i, question, preset="auto", wc=None, ww=None, *, profile_id):
     series, study = db.scan_of(profile_id, series_uid)
-    idx = imaging.get_index(series_uid)
-    total = len(idx)
+    on_screen, idx = imaging.get_index(series_uid), imaging.complete_index(series_uid)
+    i, total = places.moves(on_screen.entries, idx.entries)(i), len(idx)
     png = imaging.render(series_uid, i, preset=preset, max_size=896, wc=wc, ww=ww)
     bg = patient_context(profile_id, study)
     prompt = (f"{_study_context(study, series)}. Image {i + 1} of {total}.\n"
@@ -249,10 +249,11 @@ def ask_image(series_uid, i, question, preset="auto", wc=None, ww=None, *, profi
 
 def _where_now(idx):
     """For db.add_finding: something was found in the series as it was in `idx`. The AI takes its time, and new
-    images can have come in meanwhile, so it goes to where its image is by then."""
+    images can have come in meanwhile, so it goes to where its image is by then. OSError if that can't be found out
+    just now: nothing is stored."""
     def now(content, image_index):
         try:
-            place = places.moves(idx.entries, imaging.get_index(idx.series_uid).entries)
+            place = places.moves(idx.entries, imaging.complete_index(idx.series_uid).entries)
         except KeyError:        # deleted, so it won't be stored either
             return content, image_index
         return places.organs(content, place) if isinstance(content, dict) else content, place(image_index)
@@ -291,7 +292,7 @@ def totalseg_series(series_uid, progress=None, *, profile_id):
     series, _ = db.scan_of(profile_id, series_uid)
     if (series["modality"] or "").upper() != "CT":
         return
-    idx = imaging.get_index(series_uid)
+    idx = imaging.complete_index(series_uid)
     if len(idx) < 20 or any(f is not None for _, f in idx.entries):
         return  # scouts / multi-frame: not a real volume
     if not totalseg_available():
@@ -336,6 +337,7 @@ def totalseg_series(series_uid, progress=None, *, profile_id):
     result = summarize_stats(stats, overlay.get("slices", {}))
     result["overlay"] = bool(overlay.get("ok"))
     result["modality"], result["intensity_unit"] = "CT", "HU"
+    imaging.complete_index(series_uid)      # or it ends here: better the old ones than none
     db.clear_findings(series_uid, ["totalseg"], profile_id=profile_id)
     db.add_finding(series["study_uid"], series_uid, "totalseg", result, profile_id=profile_id, now=_where_now(idx))
     if progress:

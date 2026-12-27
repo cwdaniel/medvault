@@ -15,7 +15,7 @@ from unittest.mock import ANY
 
 import pytest
 
-from helpers import burn, import_disc as store
+from helpers import burn, import_disc as store, in_use
 from medvault import analysis, config, db, imaging, importer, jobs, removal, uploads, volume3d
 from medvault.assistant import tools
 from medvault.compare import pairing, prepare, volume
@@ -437,6 +437,133 @@ def test_a_note_goes_to_the_image_the_ai_was_shown(mv, cd, monkeypatch, what):
     notes = db.rows("SELECT * FROM findings WHERE kind=? ORDER BY id", (what,))
     assert len(shown(series)) == 8 and seen == (there if what == "vision" else there[2:3])
     assert [str(shown(series)[f["image_index"]]) for f in notes] == seen == [f["content"].splitlines()[0] for f in notes]
+
+
+def _damage(path, value):
+    """Another number of frames in the file, which can be one that is no number."""
+    raw = path.read_bytes()
+    [at] = [m.start() for m in re.finditer(re.escape(b"\x28\x00\x08\x00IS"), raw)]
+    end = at + 8 + int.from_bytes(raw[at + 6:at + 8], "little")
+    path.write_bytes(raw[:at + 6] + len(value).to_bytes(2, "little") + value + raw[end:])
+
+
+@pytest.mark.parametrize("damaged", ["there", "new"])
+@pytest.mark.parametrize("frames", [b"abc ", b"1\\2 ", b"1.5 ", b"3000000 "], ids=["text", "two numbers", "a fraction", "too many"])
+def test_a_damaged_number_of_frames(mv, cd, damaged, frames):
+    """It is one image then. All of the disc is stored, and nothing changes its place."""
+    burn(cd / "a", **JOHN, images=4, first=5, NumberOfFrames=1)
+    if damaged == "there":
+        _damage(cd / "a" / "IM6", frames)
+    store(cd / "a")
+    [series] = [r["series_uid"] for r in rows("series")]
+    assert len(imaging.get_index(series)) == 4
+    _notes(series, "other")
+    was = _belongs(series)
+    burn(cd / "a", **JOHN, images=4, first=1, NumberOfFrames=1)
+    if damaged == "new":
+        _damage(cd / "a" / "IM2", frames)
+    burn(cd / "b", **JANE)
+    assert sorted(store(cd).values()) == [3, 4] and sorted(library().values()) == [3, 8]
+    assert len(imaging.get_index(series)) == 8 and _belongs(series) == was and all(said == there for said, there in was)
+
+
+@pytest.mark.parametrize("image, read", [(5, 1), (8, 1), (2, 2)], ids=["the first one there", "the last one there", "a new one"])
+def test_an_image_that_is_in_use_while_a_series_grows(mv, cd, monkeypatch, image, read):
+    """Without it, everything after it would go to the image next to its own, for good. So nothing is stored, and the
+    import can be done again."""
+    store(burn(cd / "a", **JOHN, images=4, first=5))
+    [series] = [r["series_uid"] for r in rows("series")]
+    _notes(series, "other")
+    was, before = _belongs(series), state()
+    burn(cd / "a", **JOHN, images=4, first=1)
+    burn(cd / "b", **JOHN, study="1.2.4", series="1.2.4.1")
+    with monkeypatch.context() as m:
+        readings = in_use(m, f"1.2.3.1.{image}.dcm", {read})       # a new one is read once when it is copied
+        jid = start(cd)
+        assert len(readings) >= read
+    assert job(jid) == {"status": "error", "message": "Import failed: Permission denied", "question": None}
+    assert state() == before and _belongs(series) == was
+    assert job(start(cd))["message"] == "Imported 7 images in 2 studies" and _belongs(series) == was
+
+
+NO_IMAGES = {"empty": lambda raw: b"", "text": lambda raw: b"x" * 900, "cut short": lambda raw: raw[:len(raw) // 2],
+             "cut short in a list": lambda raw: raw[:raw.index(b"\x08\x00\x20\x00DA")] + b"\x08\x00\x40\x11SQ\0\0" + b"\xff" * 4,
+             "compressed, it says": lambda raw: raw.replace(b"UI\x14\0001.2.840.10008.1.2.1\0", b"UI\x16\0001.2.840.10008.1.2.1.99")}
+
+
+@pytest.mark.parametrize("damage", NO_IMAGES.values(), ids=NO_IMAGES)
+def test_a_file_that_is_no_image_any_more_moves_nothing(mv, cd, damage):
+    """Trying again wouldn't help, so the import goes on. The others keep their notes, whether that file counts or not."""
+    [study] = store(burn(cd / "a", **JOHN, images=4, first=5))
+    [series] = [r["series_uid"] for r in rows("series")]
+    file = folder_of(series) / "1.2.3.1.6.dcm"
+    file.write_bytes(damage(file.read_bytes()))
+    names = lambda: [path.name for path, _ in imaging.get_index(series).entries]
+    there = names()
+    assert {f"1.2.3.1.{k}.dcm" for k in (5, 7, 8)} <= set(there)
+    for i, name in enumerate(there):
+        db.add_finding(study, series, "vision", name, image_index=i, profile_id=1)
+    burn(cd / "a", **JOHN, images=4, first=1)
+    assert store(cd / "a") == {study: 4} and len(names()) == len(there) + 4
+    assert [names()[f["image_index"]] for f in rows("findings")] == there
+
+
+@pytest.mark.parametrize("reads", [{1}, range(1, 99)], ids=["for a moment", "for long"])
+@pytest.mark.parametrize("what", ["vision", "question"])
+def test_an_image_that_is_in_use_when_the_ai_is_done(mv, cd, monkeypatch, what, reads):
+    """The series has grown meanwhile, so where the note belongs has to be found out just then."""
+    store(burn(cd / "a", **JOHN, images=4, first=5))
+    [series] = [r["series_uid"] for r in rows("series")]
+    names = lambda: [path.name for path, _ in imaging.get_index(series).entries]
+    seen, real, there = [], imaging.render, names()
+    with monkeypatch.context() as m:
+        def render(uid, i, **k):
+            seen.append(names()[i])
+            return real(uid, i, **k)
+
+        def chat(prompt, **k):
+            if len(seen) == 2 or what == "question":
+                store(burn(cd / "a", **JOHN, images=4, first=1))
+                in_use(m, "1.2.3.1.2.dcm", reads)
+            return f"{seen[-1]}\nFLAG: no"
+        m.setattr(imaging, "render", render)
+        m.setattr(analysis.ollama_client, "chat", chat)
+        ask = lambda: (analysis.vision_series(series, profile_id=1) if what == "vision" else
+                       analysis.ask_image(series, 2, "what?", profile_id=1))
+        if reads == {1}:
+            ask()
+        else:
+            with pytest.raises(OSError, match="can't be read"):
+                ask()
+    imaging.forget(series)
+    notes = db.rows("SELECT * FROM findings WHERE kind=? ORDER BY id", (what,))
+    expected = there if what == "vision" else there[2:3]
+    assert [f["content"].splitlines()[0] for f in notes] == (expected if reads == {1} else expected[:len(seen) - 1])
+    assert len(names()) == 8 and [names()[f["image_index"]] for f in notes] == [f["content"].splitlines()[0] for f in notes]
+
+
+@pytest.mark.parametrize("what", ["vision", "question"])
+def test_what_the_ai_says_about_a_series_that_is_shown_without_one_of_its_images(mv, cd, monkeypatch, what):
+    """That one was in use when somebody opened the series. They ask about the image they see."""
+    store(burn(cd / "a", **JOHN, images=4))
+    [series] = [r["series_uid"] for r in rows("series")]
+    names = lambda: [path.name for path, _ in imaging.get_index(series).entries]
+    in_use(monkeypatch, "1.2.3.1.2.dcm", {1})
+    on_screen, seen, real = names(), [], imaging.render
+    assert on_screen == [f"1.2.3.1.{k}.dcm" for k in (1, 3, 4)]
+
+    def render(uid, i, **k):
+        seen.append(names()[i])
+        return real(uid, i, **k)
+    monkeypatch.setattr(imaging, "render", render)
+    monkeypatch.setattr(analysis.ollama_client, "chat", lambda prompt, **k: f"{seen[-1]}\nFLAG: no")
+    if what == "vision":
+        analysis.vision_series(series, profile_id=1)
+    else:
+        analysis.ask_image(series, 1, "what?", profile_id=1)
+    imaging.forget(series)
+    notes = [(names()[f["image_index"]], f["content"].splitlines()[0]) for f in rows("findings")]
+    assert len(names()) == 4 and notes == [(n, n) for n in (names() if what == "vision" else on_screen[1:2])]
 
 
 LAST_STEPS = [(db, "set_series_count", 1), (db, "set_series_count", 2), (importer.shutil, "move", 3), (db, "upsert_series", 1),

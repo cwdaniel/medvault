@@ -23,6 +23,7 @@ from medvault import analysis, config, db, imaging, volume3d
 from medvault import app as medapp
 from medvault.compare.volume import load_volume
 from medvault.importer import _safe
+from helpers import in_use
 from people import api_client
 
 FAKE = Path(__file__).with_name("fake_totalseg.py")
@@ -262,6 +263,35 @@ def test_an_organ_map_of_a_scan_that_has_grown_meanwhile(mv, fake_totalseg, monk
     monkeypatch.setattr(analysis.gpu, "run_reserved", run)
     analysis.totalseg_series(uid, profile_id=1)
     assert _organs_on(uid) == on and _overlay_seen(uid, client) == HIDDEN
+
+
+@pytest.mark.parametrize("reads", [{1}, range(1, 99)], ids=["for a moment", "for long"])
+def test_an_image_that_is_in_use_when_the_organ_map_is_done(mv, fake_totalseg, monkeypatch, reads):
+    """The scan has grown meanwhile. If it can't be found out where the organs are now, it keeps those it had."""
+    uid = _write_ct(mv)
+    analysis.totalseg_series(uid, profile_id=1)
+    on, real = _organs_on(uid), analysis.gpu.run_reserved
+    second = imaging.get_index(uid).entries[1][0].name
+    with monkeypatch.context() as m:
+        def run(args):
+            proc = real(args)
+            _one_more(uid)
+            db.execute("UPDATE findings SET title='before'")
+            imaging.forget(uid)
+            in_use(m, second, reads)
+            return proc
+        m.setattr(analysis.gpu, "run_reserved", run)
+        if reads == {1}:
+            analysis.totalseg_series(uid, profile_id=1)
+        else:
+            with pytest.raises(OSError, match="can't be read"):
+                analysis.totalseg_series(uid, profile_id=1)
+    imaging.forget(uid)
+    [found] = db.rows("SELECT title FROM findings")
+    if reads == {1}:
+        assert found["title"] is None and _organs_on(uid) == on
+    else:
+        assert found["title"] == "before"
 
 
 def test_ct_without_ct_nifti_regenerates_same_grid(analysed_ct):

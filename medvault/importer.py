@@ -363,10 +363,12 @@ def _note(s, se, ds):
 def _take_in(wanted, studies, pid, source_label):
     """Make what was copied part of the library. All in one transaction, so no delete and no move gets in
     between. Of a study that was there and isn't any more, nothing is stored: it was deleted for a reason."""
-    left_out = 0
-    moved = {se.key: places.moves(imaging.SeriesIndex.order(se.old)[0],
-                                  imaging.SeriesIndex.order([*se.old, *(se.folder / name for name in se.copied)])[0])
-             for s in studies for se in s.series.values() if se.there and se.copied}
+    left_out, moved, in_use = 0, {}, {}
+    for se in (se for s in studies for se in s.series.values() if se.there and se.copied):
+        try:
+            moved[se.key] = _moves(se)
+        except OSError as e:        # which doesn't matter if they are gone because the scan was deleted
+            in_use[se.key] = e
     with db.conn() as c:
         c.execute("BEGIN IMMEDIATE")
         if not db.profile_exists(pid, c):
@@ -384,6 +386,8 @@ def _take_in(wanted, studies, pid, source_label):
             db.upsert_study(s.key, profile_id=s.pid, modalities=",".join(sorted(s.modalities)), source=source_label,
                             dicom_uid=s.dicom_uid, c=c, **s.row)
             for se in series:
+                if se.key in in_use:
+                    raise in_use[se.key]
                 if se.there:
                     _move_images(c, se)
                     places.renumber(c, se.key, moved[se.key])
@@ -394,6 +398,13 @@ def _take_in(wanted, studies, pid, source_label):
                 db.set_series_count(se.key, len(se.old) + len(se.copied), c)
             added[s.pid][s.key] = n
     return Stored(added, left_out)
+
+
+def _moves(se):
+    """Where the images there are go when the new ones come in (places.moves). OSError if one can't be read."""
+    order = imaging.SeriesIndex.order
+    old, new = imaging.read_headers(se.old), imaging.read_headers(se.folder / name for name in se.copied)
+    return places.moves(order(old)[0], order(old + new)[0])
 
 
 def _move_images(c, se):

@@ -1,4 +1,6 @@
 """Synthetic phantoms and a DICOM series writer shared by the compare tests."""
+from pathlib import Path
+
 import numpy as np
 import pydicom
 from pydicom.dataset import FileDataset, FileMetaDataset
@@ -164,3 +166,18 @@ def burn(folder, *, study="1.2.3", series="1.2.3.1", images=3, first=1, name="DO
             setattr(ds, key, value)
         ds.save_as(str(folder / f"{files}{k}"), enforce_file_format=True)
     return folder
+
+
+def in_use(mp, image, reads):
+    """A virus scanner or a backup has this image of the library open, so its n-th reading fails, for every n in
+    `reads`. Returns all the readings there have been."""
+    real, there = pydicom.dcmread, []
+
+    def dcmread(path, *a, **k):
+        if Path(path).name == image and config.LIBRARY_DIR in Path(path).parents:
+            there.append(path)
+            if len(there) in reads:
+                raise PermissionError(13, "Permission denied", str(path))
+        return real(path, *a, **k)
+    mp.setattr(pydicom, "dcmread", dcmread)
+    return there
