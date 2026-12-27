@@ -54,7 +54,11 @@ def keep(c, path):
 def finish(noted=None):
     """Remove the files of these notes. At the start of the app: of all there are. Not later, because
     an old one's disc may be being imported again. A path stays noted until it is really gone."""
-    there = [(r["path"], r["created_at"]) for r in db.rows("SELECT path, created_at FROM removals")]
+    try:
+        there = [(r["path"], r["created_at"]) for r in db.rows("SELECT path, created_at FROM removals")]
+    except Exception:       # what this cleans up after is over by now, and ended as it did
+        log.exception("couldn't look up what to remove; it goes at the next start")
+        return
     if noted is not None:       # an import has noted every image it adds, and taken most of that back by now
         still = set(there)
         there = [note for note in noted if note in still]

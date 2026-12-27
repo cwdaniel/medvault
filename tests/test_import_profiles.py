@@ -1142,6 +1142,43 @@ def test_two_patients_can_be_one_person(dad, both):
     assert whose() == [(dad, "1.2.3"), (dad, "2.7.1")] and born(dad) == ""
 
 
+def test_a_clean_up_that_fails_changes_nothing_about_the_import(dad, cd, monkeypatch, caplog):
+    """All is stored by then. What there is to remove goes at the next start."""
+    [old] = store(burn(cd / "a", **JOHN | NOBODY))
+    burn(cd / "a", **JOHN, first=4)
+    jid, real = start(cd, auto=True), db.rows
+    assert question(jid)
+
+    def locked(sql, args=()):
+        if sql.startswith("SELECT path, created_at FROM removals"):
+            raise sqlite3.OperationalError("database is locked")
+        return real(sql, args)
+    with monkeypatch.context() as m:
+        m.setattr(db, "rows", locked)
+        answer(jid, p1=dad)
+    assert job(jid) == {"status": "done", "message": "Imported 3 images in 1 study", "question": None}
+    assert born(dad) == "1955-03-02" and [r["study_uid"] for r in rows("jobs") if r["kind"] == "analyze"] == [old]
+    assert "database is locked" in caplog.text and len(rows("removals")) == 1       # the folder they were copied to
+    removal.finish()
+    assert rows("removals") == [] and list(library().values()) == [6] and len(list((config.LIBRARY_DIR / old).iterdir())) == 1
+
+
+def test_a_clean_up_that_fails_hides_no_other_error(dad, cd, monkeypatch):
+    jid, real = start(burn(cd / "a", **JOHN)), db.rows
+    shutil.rmtree(cd / "a")
+
+    def locked(sql, args=()):
+        if sql.startswith("SELECT path, created_at FROM removals"):
+            raise sqlite3.OperationalError("database is locked")
+        return real(sql, args)
+    with monkeypatch.context() as m:
+        m.setattr(db, "rows", locked)
+        answer(jid, p1=dad)
+    assert job(jid) == {"status": "error", "message": SWAPPED, "question": None}
+    removal.finish()
+    assert rows("removals") == [] and library() == {} and list(config.LIBRARY_DIR.iterdir()) == []
+
+
 # ---- the birth date --------------------------------------------------------------------------------------------------
 
 def test_yes_saves_the_birth_date_when_empty(dad, anna, cd):
