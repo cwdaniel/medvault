@@ -2,7 +2,7 @@
 import json
 import time
 
-from .. import config, db
+from .. import config, db, removal
 
 JSON_FIELDS = ("points_lps", "plane_normal", "pixel_points", "values_json", "precision_json")
 FIELDS = {"study_uid", "series_uid", "kind", "label", "color", "points_lps", "plane_normal",
@@ -113,10 +113,10 @@ def _repoint_children(c, mid):
 
 
 def delete(mid):
-    with db.conn() as c:
+    with removal.delete() as (c, files):
         _repoint_children(c, mid)
         c.execute("DELETE FROM measurements WHERE id=?", (mid,))
-    drop_mask(mid)
+        files.append(mask_path(mid))
 
 
 def children(mid):

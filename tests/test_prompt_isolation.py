@@ -665,7 +665,7 @@ def test_a_delete_that_fails_partway_changes_nothing(full, monkeypatch, target, 
 
 def test_files_left_by_a_stopped_app_are_removed_at_the_next_start(full, monkeypatch):
     with monkeypatch.context() as m:
-        m.setattr(removal, "finish", lambda: None)
+        m.setattr(removal, "finish", lambda noted: None)
         _delete_study(full)
     assert not any(_rows(full).values()) and all(f.exists() for f in full.files)
     removal.finish()
@@ -699,7 +699,7 @@ def test_only_things_inside_medvaults_folders_are_removed(mv, path):
 
 def test_a_scan_imported_again_survives(full, monkeypatch):
     with monkeypatch.context() as m:
-        m.setattr(removal, "finish", lambda: None)
+        m.setattr(removal, "finish", lambda noted: None)
         _delete_study(full)
     db.upsert_study(full.study, profile_id=1)
     db.upsert_series(full.series, full.study, full.library)

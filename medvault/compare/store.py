@@ -1,9 +1,8 @@
 """SQL for compare_sets / compare_members / compare_findings / reports / report_items."""
 import json
-import shutil
 import time
 
-from .. import config, db
+from .. import config, db, removal
 
 MEMBER_FIELDS = {"status", "message", "auto_quality", "user_quality", "info"}
 REPORT_FIELDS = {"title", "appointment"}
@@ -102,9 +101,9 @@ def delete_set_rows(c, set_id):
 
 
 def delete_set(set_id):
-    with db.conn() as c:   # all at once: a note arriving from the AI can't land in between
+    with removal.delete() as (c, files):   # all at once: a note arriving from the AI can't land in between
         delete_set_rows(c, set_id)
-    shutil.rmtree(set_folder(set_id), ignore_errors=True)
+        files.append(set_folder(set_id))
 
 
 BUSY = ("queued", "preparing")

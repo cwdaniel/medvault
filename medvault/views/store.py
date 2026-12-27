@@ -2,7 +2,7 @@
 import json
 import time
 
-from .. import config, db
+from .. import config, db, removal
 
 VIEW_JSON = ("camera_json", "layout_json", "state_json")
 VIEW_FIELDS = {"study_uid", "series_uid", "name", *VIEW_JSON, "created_at", "updated_at"}
@@ -117,16 +117,10 @@ def list_captures(pid, study_uid=None):
     return db.rows(sql + " ORDER BY c.id", args)
 
 
-def _unlink(cid):
-    try:
-        capture_file(cid).unlink()
-    except OSError:
-        pass
-
-
 def delete_capture(cid):
-    db.execute("DELETE FROM captures WHERE id=?", (cid,))
-    _unlink(cid)
+    with removal.delete() as (c, files):
+        c.execute("DELETE FROM captures WHERE id=?", (cid,))
+        files.append(capture_file(cid))
 
 
 def delete_captures_for_study(c, study_uid):

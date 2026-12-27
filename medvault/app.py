@@ -172,11 +172,9 @@ def chat(body: dict = Body(...), pid: int = Depends(current_profile)):
 
 @app.delete("/api/studies/{uid}")
 def delete_study(uid: str):
-    # Every row goes in one transaction, so a failure leaves the scan as it was. Its files are only
-    # noted in there and removed afterwards (removal.py).
-    with db.conn() as c:
-        c.execute("BEGIN IMMEDIATE")   # nothing gets saved about the study while it is going
-        files = []
+    # Every row goes in one transaction, so a failure leaves the scan as it was. Its files go
+    # afterwards.
+    with removal.delete() as (c, files):
         for sid in compare_store.sets_for_study(c, uid):
             compare_store.delete_set_rows(c, sid)
             files.append(compare_store.set_folder(sid))
@@ -189,8 +187,6 @@ def delete_study(uid: str):
                 files += [path, config.RESULTS_DIR / Path(path).name]
         for table in ("findings", "series", "studies"):
             c.execute(f"DELETE FROM {table} WHERE study_uid=?", (uid,))
-        removal.mark(c, files)
-    removal.finish()
     return {"ok": True}
 
 
