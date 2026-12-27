@@ -765,10 +765,11 @@ def test_start_finishes_removals_before_the_workers(mv, monkeypatch):
     monkeypatch.setattr(run.db, "init", lambda: order.append("init"))
     monkeypatch.setattr(run.removal, "finish", lambda: order.append("finish"))
     monkeypatch.setattr(run.jobs, "start", lambda: order.append("jobs"))
-    monkeypatch.setattr(run.uploads, "clean_stale", lambda: None)
+    monkeypatch.setattr(run.uploads, "clean_stale", lambda: order.append("uploads"))
     monkeypatch.setattr(run.importer, "backfill_demographics", lambda: None)
+    monkeypatch.setattr(run.db, "rewrite", lambda: order.append("rewrite"))
     monkeypatch.setattr(run, "_backfill_3d", lambda: None)
     monkeypatch.setattr(run.uvicorn, "run", lambda *a, **k: None)
     monkeypatch.setattr(run.config, "OPEN_BROWSER", False)
     run.main()
-    assert order == ["init", "finish", "jobs"]
+    assert order == ["init", "finish", "uploads", "rewrite", "jobs"]     # the upgrade is in init

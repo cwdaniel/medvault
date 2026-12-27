@@ -1,10 +1,13 @@
 """Tiny SQLite layer. One connection per call keeps it thread-safe."""
 import json
+import logging
 import sqlite3
 import time
-from contextlib import contextmanager, nullcontext
+from contextlib import closing, contextmanager, nullcontext
 
 from . import config
+
+log = logging.getLogger("medvault.db")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS studies (
@@ -270,12 +273,13 @@ CAPTURE_EXTRA_COLS = (("approximate", "INTEGER DEFAULT 0"),)
 
 
 WAIT_S = 30      # for somebody else who is writing
+REWRITE_WAIT_S = 10      # less: everybody who comes after it waits as well
 
 
 def connect(path, **options):
     """Every connection MedVault opens. By itself SQLite only marks the room of a deleted row as free, and
     the text stays in the file until something else is written there. So it is told to erase it. (Now and
-    then a piece stays all the same, where SQLite had moved rows to another place in the file.)"""
+    then a piece stays all the same, where SQLite had moved rows to another place: see rewrite.)"""
     c = sqlite3.connect(path, **options)
     c.execute("PRAGMA secure_delete=ON")
     return c
@@ -290,6 +294,22 @@ def conn():
         c.commit()
     finally:
         c.close()
+
+
+def rewrite():
+    """Write the database file anew, with only what is in it now, so nothing deleted is left anywhere in it.
+    Not while a connection is open here: it has to be alone with the file, and everybody else waits until it
+    is done. If it can't be done now, the next start does it, so that is no reason for anything to fail.
+
+    Ids stay as they are. The numbers SQLite gives rows of its own accord (rowid) may change, but not their
+    order, which is all that is used of them (compare/store.py)."""
+    try:
+        with closing(connect(config.DB_PATH, timeout=REWRITE_WAIT_S, isolation_level=None)) as c:
+            c.execute("PRAGMA temp_store=MEMORY")   # else a copy goes into the computer's own temporary folder
+            c.execute("VACUUM")
+    except Exception as e:
+        log.warning("couldn't write the database file anew, so a piece of deleted text may stay in it until the "
+                    "next start: %s", e)
 
 
 def using(c=None):

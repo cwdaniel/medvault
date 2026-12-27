@@ -4,7 +4,7 @@ SQLite removes nothing by itself here (no foreign keys), so each table with some
 it is named below. test_delete_person.py goes through all tables there are and fails for a new one."""
 from pathlib import Path
 
-from .. import config, removal, uploads
+from .. import config, db, removal, uploads
 from ..compare import store as compare_store
 from ..measure import store as measure_store
 from ..tags import store as tags_store
@@ -12,9 +12,11 @@ from ..views import store as views_store
 
 
 def delete_study(uid):
-    """All of it in one transaction, so a failure leaves the scan as it was. Its files go afterwards."""
+    """All of it in one transaction, so a failure leaves the scan as it was. Its files go afterwards, and
+    then what is left of the text in the database file."""
     with removal.delete() as (c, files):
         files += _delete_study(c, uid)
+    db.rewrite()
 
 
 def delete_profile(pid, check=None):
@@ -36,6 +38,7 @@ def delete_profile(pid, check=None):
         for table in ("reports", "chats", "profile_info", "profile_shares", "jobs", "upload_batches"):
             c.execute(f"DELETE FROM {table} WHERE profile_id=?", (pid,))
         c.execute("DELETE FROM profiles WHERE id=?", (pid,))
+    db.rewrite()
 
 
 def _delete_study(c, uid):

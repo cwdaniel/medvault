@@ -48,6 +48,7 @@ def main():
         importer.backfill_demographics()
     except Exception:
         logging.exception("couldn't read age/sex from existing studies")
+    db.rewrite()     # text left in the file by what was deleted before, while nobody has to wait for it yet
     threading.Thread(target=_backfill_3d, daemon=True, name="3d-backfill").start()
     jobs.start()
     url = f"http://{config.HOST}:{config.PORT}"
