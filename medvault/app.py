@@ -279,12 +279,13 @@ def list_folders(path: str = ""):
 
 
 @app.post("/api/import", dependencies=[Depends(_server_owner)])
-def do_import(body: dict = Body(...), pid: int = Depends(current_profile)):
+def do_import(body: dict = Body(...), pid: int = Depends(current_profile),
+              v: guard.Viewer = Depends(guard.viewer)):
     path = body.get("path", "").strip().strip('"')
     if not path or not Path(path).exists():
         raise HTTPException(400, "That folder doesn't exist")
     return {"job": guard.found(jobs.enqueue_import(pid, path, body.get("label") or path,
-                                                   body.get("auto_analyze")))}
+                                                   body.get("auto_analyze"), viewer=v))}
 
 
 @app.post("/api/imports/{job_id}/answer")

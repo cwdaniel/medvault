@@ -26,7 +26,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Request
 from starlette.concurrency import run_in_threadpool
 
 from . import config, db, importer, jobs, removal
-from .profiles.guard import NotFound, current_profile, found
+from .profiles.guard import NotFound, Viewer, current_profile, found, viewer
 
 log = logging.getLogger("medvault.uploads")
 router = APIRouter()
@@ -159,7 +159,8 @@ async def put_file(bid: str, request: Request, path: str = ""):
 
 
 @router.post("/api/uploads/{bid}/import")
-def start_import(bid: str, body: dict = Body(default={}), pid: int = Depends(current_profile)):
+def start_import(bid: str, body: dict = Body(default={}), pid: int = Depends(current_profile),
+                 v: Viewer = Depends(viewer)):
     d = _batch(bid)
     if _queued(d):
         raise HTTPException(409, "This upload is already being imported")
@@ -167,7 +168,7 @@ def start_import(bid: str, body: dict = Body(default={}), pid: int = Depends(cur
         raise HTTPException(400, "Nothing was uploaded")
     (d / QUEUED).touch()
     job = jobs.enqueue_import(pid, d, body.get("label") or "Uploaded folder", body.get("auto_analyze"),
-                              cleanup=True)
+                              cleanup=True, viewer=v)
     return {"job": found(job)}
 
 

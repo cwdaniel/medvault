@@ -14,7 +14,7 @@ from people import api_client
 def recorded(monkeypatch):
     calls = []
 
-    def fake_enqueue(pid, path, label=None, auto_analyze=None, cleanup=False):
+    def fake_enqueue(pid, path, label=None, auto_analyze=None, cleanup=False, viewer=None):
         calls.append((pid, str(path), label, auto_analyze, cleanup))
         return 7
 

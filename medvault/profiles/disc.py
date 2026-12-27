@@ -6,13 +6,14 @@ from datetime import date
 from typing import Literal, NamedTuple
 
 from .. import db
-from . import store
+from . import access, store
 
 
 class Patient(NamedTuple):
     """As the disc has them. Birth date "YYYYMMDD"; "" for what it doesn't say."""
     name: str
     birth: str
+    study: str = ""     # for images that could be those of several patients: the study that names all of them
 
 
 def birth_date(text) -> str:
@@ -39,32 +40,38 @@ def same_name(a: str, b: str) -> bool:
     return bool(_parts(a)) and _parts(a) == _parts(b)
 
 
-def _births(pid, scans):
+def births_on_scans(pid: int) -> set[str]:
+    """All that their scans have. Several: scans of more than one person."""
+    return {birth_date(s["patient_birth"])
+            for s in db.rows("SELECT patient_birth FROM studies WHERE profile_id=?", (pid,))} - {""}
+
+
+def _births(pid):
     """Theirs from their health info, else all that are on their scans."""
     typed = birth_date(store.get_info(pid)["dob"])
-    return {typed} if typed else {birth_date(s["patient_birth"]) for s in scans} - {""}
+    return {typed} if typed else births_on_scans(pid)
 
 
-def _scans(pid):
-    return db.rows("SELECT patient_name, patient_birth FROM studies WHERE profile_id=?", (pid,))
+def known(pid: int, viewer: access.Viewer) -> dict:
+    """What there is to compare a disc with. Not their name in MedVault, which is a nickname. And nothing at all
+    if their scans have several birth dates and nobody has typed one in: whose is a new disc then?
 
-
-def known(pid: int) -> dict:
-    """What there is to compare a disc with. Not their name in MedVault, which is a nickname. twin: somebody
-    else added by the same login was born that day too, so the date alone doesn't tell them apart."""
-    scans = _scans(pid)
-    births = _births(pid, scans)
-    birth = births.pop() if len(births) == 1 else ""      # several: scans of more than one person
-    others = db.rows("SELECT id FROM profiles WHERE id<>? AND creator_login_id IS "
-                     "(SELECT creator_login_id FROM profiles WHERE id=?)", (pid, pid))
-    return {"birth": birth, "names": {s["patient_name"] for s in scans if s["patient_name"]},
-            "has_scans": bool(scans),
-            "twin": any(birth in _births(o["id"], _scans(o["id"])) for o in others)}
+    twin: somebody else was born that day too, so the date alone doesn't tell them apart. Only somebody whom the
+    viewer, who started the import, may open: of anybody else they'd find out when that person was born."""
+    names = [s["patient_name"] for s in db.rows("SELECT patient_name FROM studies WHERE profile_id=?", (pid,))]
+    births = _births(pid)
+    mixed = len(births) > 1
+    birth = "" if mixed else "".join(births)
+    others = [r["id"] for r in db.rows("SELECT id FROM profiles WHERE id<>?", (pid,))]
+    return {"birth": birth, "names": set() if mixed else {name for name in names if name}, "has_scans": bool(names),
+            "twin": any(birth in _births(other) for other in others if access.can_open(viewer, other))}
 
 
 def verdict(patient: Patient, known: dict) -> Literal["ok", "ask", "unnamed"]:
     """May this patient's scans go to that person without asking? Birth dates decide if both have one, and
     otherwise the names on the person's earlier scans."""
+    if patient.study:
+        return "ask"
     if not patient.name and not patient.birth:
         return "unnamed"
     if patient.birth and known["birth"]:

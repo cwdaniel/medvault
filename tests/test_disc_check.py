@@ -3,9 +3,12 @@ import pytest
 
 from medvault import db
 from medvault.profiles import disc, store as profile_store
+from medvault.profiles.access import Viewer
 from medvault.profiles.disc import Patient, birth_date, same_name, verdict
+from people import add_login, share
 
 JOHN = Patient("DOE JOHN", "19550302")
+HERE = Viewer(None, everyone=True)          # whoever is at this PC, with login off
 
 
 @pytest.mark.parametrize("a,b,same", [("DOE^JOHN^^^", "Doe, John", True), ("doe^john^a", "DOE JOHN", True),
@@ -53,6 +56,9 @@ def test_verdict_table():
     # the disc says nothing
     assert verdict(Patient("", ""), _known()) == "unnamed"
     assert verdict(Patient("", ""), _known("19550302", ["DOE JOHN"])) == "unnamed"
+    # ... or could be several patients of one study
+    assert verdict(Patient("", "", "1.2.3"), _known("19550302", ["DOE JOHN"])) == "ask"
+    assert verdict(Patient("DOE JOHN", "", "1.2.3"), _known("", ["DOE JOHN"])) == "ask"
     # somebody else here was born that day too
     assert verdict(JOHN, _known("19550302", ["DOE JIM"], twin=True)) == "ask"
     assert verdict(JOHN, _known("19550302", ["DOE JIM", "DOE JOHN"], twin=True)) == "ok"
@@ -77,35 +83,53 @@ def _person(dob="", scans=(), creator=None):
     ("1955-03-02", [("DOE JOHN", "19991231")], "19550302", {"DOE JOHN"}),       # what they typed in comes first
     ("", [("DOE JOHN", "19550302"), ("Doe, John", None), ("DOE JOHN", "")], "19550302", {"DOE JOHN", "Doe, John"}),
     ("", [("DOE JOHN", "00000000")], "", {"DOE JOHN"}),
-    ("", [("DOE JOHN", "19550302"), ("ROE JANE", "19800101")], "", {"DOE JOHN", "ROE JANE"}),    # scans of two people
+    # scans of two people: nothing on them says who this is
+    ("", [("DOE JOHN", "19550302"), ("ROE JANE", "19800101")], "", set()),
+    ("", [("DOE JOHN", "19550302"), ("DOE JOHN", "19550303"), ("DOE JOHN", None)], "", set()),
+    ("1955-03-02", [("DOE JOHN", "19550302"), ("ROE JANE", "19800101")], "19550302", {"DOE JOHN", "ROE JANE"}),
     ("sometime in 1955", [("DOE JOHN", "19550302")], "19550302", {"DOE JOHN"}),
     ("", [("", None), (None, None)], "", set()),
 ])
 def test_what_is_known_about_somebody(mv, dob, scans, birth, names):
-    known = disc.known(_person(dob, scans))
+    known = disc.known(_person(dob, scans), HERE)
     assert {k: known[k] for k in ("birth", "names", "has_scans")} == {
         "birth": birth, "names": names, "has_scans": bool(scans)}
 
 
 def test_the_name_in_medvault_never_counts(mv):
     pid = profile_store.create_profile("DOE JOHN", None)
-    assert disc.known(pid)["names"] == set() and verdict(JOHN, disc.known(pid)) == "ask"
+    assert disc.known(pid, HERE)["names"] == set() and verdict(JOHN, disc.known(pid, HERE)) == "ask"
 
 
 def test_twins(mv):
-    john = _person("1955-03-02", creator=7)
-    assert verdict(JOHN, disc.known(john)) == "ok"
-    _person("1955-03-02", creator=8)                 # somebody else's people don't matter, and it isn't told
-    _person("1955-03-03", creator=7)
-    assert verdict(JOHN, disc.known(john)) == "ok"
-    _person("", [("DOE JIM", "19550302")], creator=7)        # their date is known from a scan
-    assert verdict(JOHN, disc.known(john)) == "ask"
+    """Only somebody the login that imports may open counts, whoever added them. Of anybody else it isn't told."""
+    mine, theirs = add_login("mine"), add_login("theirs")
+    john = _person("1955-03-02", creator=mine)
+    share(john, theirs)
+    said = lambda login, patient=JOHN: verdict(patient, disc.known(john, Viewer(login)))
+    assert said(mine) == said(theirs) == "ok"
+    _person("1955-03-02")                                    # nobody can open them
+    _person("1955-03-03", creator=mine)
+    assert said(mine) == said(theirs) == "ok"
+    _person("", [("DOE JIM", "19550302")], creator=mine)     # their date is known from a scan
+    assert (said(mine), said(theirs)) == ("ask", "ok")
+    share(_person("1955-03-02", creator=mine), theirs)
+    assert said(mine) == said(theirs) == "ask"
     db.upsert_study("earlier", profile_id=john, patient_name="DOE JOHN")
-    assert verdict(JOHN, disc.known(john)) == "ok"
-    assert verdict(Patient("DOE JIM", "19550302"), disc.known(john)) == "ask"
+    assert said(mine) == said(theirs) == "ok"
+    assert said(mine, Patient("DOE JIM", "19550302")) == "ask"
+
+
+def test_a_twin_that_is_only_shared_counts_too(mv):
+    """Said to somebody who has one of the two themselves."""
+    mine, theirs = add_login("mine"), add_login("theirs")
+    john, jim = _person("1955-03-02", creator=mine), _person("1955-03-02", creator=theirs)
+    assert verdict(JOHN, disc.known(john, Viewer(mine))) == "ok"
+    share(jim, mine)
+    assert verdict(JOHN, disc.known(john, Viewer(mine))) == "ask"
 
 
 def test_twins_without_login(mv):
-    """Nobody is noted as having added them: they are all of whoever is at this PC."""
-    first, second = _person("1955-03-02"), _person("1955-03-02")
-    assert verdict(JOHN, disc.known(first)) == verdict(JOHN, disc.known(second)) == "ask"
+    """Whoever is at this PC may open everybody, whoever added them."""
+    first, second = _person("1955-03-02"), _person("1955-03-02", creator=add_login("before"))
+    assert verdict(JOHN, disc.known(first, HERE)) == verdict(JOHN, disc.known(second, HERE)) == "ask"

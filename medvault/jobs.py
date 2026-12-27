@@ -11,6 +11,7 @@ from typing import NamedTuple
 
 from . import analysis, config, db, gpu, importer, meshes, ollama_client, removal, synthseg, volume3d
 from .profiles import disc, store as profile_store
+from .profiles.access import Viewer
 
 log = logging.getLogger("medvault.jobs")
 
@@ -79,15 +80,16 @@ def _teller(jid, still_there):
 # The enqueue_ functions return the job's id, or None (nothing queued) if what it is about has been
 # deleted.
 
-def enqueue_import(pid, path, label=None, auto_analyze=None, cleanup=False):
-    """cleanup: delete `path` once the import has finished (an uploaded batch's staging folder)."""
+def enqueue_import(pid, path, label=None, auto_analyze=None, cleanup=False, viewer=Viewer(None)):
+    """cleanup: delete `path` once the import has finished (an uploaded batch's staging folder).
+    viewer: who started it. Without one it is nobody, who can't open anybody."""
     jid = db.new_job("import", label or str(path), "Waiting to import", profile_id=pid)
     if jid is None:
         return None
     if cleanup:
         db.execute("UPDATE upload_batches SET job_id=? WHERE id=?", (jid, Path(path).name))
     _import_q.put((jid, str(path), label, config.AUTO_ANALYZE if auto_analyze is None else auto_analyze,
-                   cleanup))
+                   cleanup, viewer))
     return jid
 
 
@@ -128,10 +130,15 @@ def answer_import(job_id, answers: dict[str, int | None]) -> None:
     if (not isinstance(answers, dict) or answers.keys() != waiting.asked.keys()
             or not all(who is None or type(who) is int for who in answers.values())):
         raise ValueError("not an answer")
-    if not db.answered(job_id, "Waiting to import"):
+    jid, path, label, *rest = waiting.job
+    pid = (db.one("SELECT profile_id FROM jobs WHERE id=?", (job_id,)) or {}).get("profile_id")
+    if set(answers.values()) != {pid}:
+        label = db.OTHER_FOLDER
+    if not db.answered(job_id, "Waiting to import", label or path):
         raise NotAsking()
     _asking.pop(job_id, None)
-    _import_q.put((*waiting.job, waiting.found, {patient: answers[key] for key, patient in waiting.asked.items()}))
+    _import_q.put((jid, path, label, *rest, waiting.found,
+                   {patient: answers[key] for key, patient in waiting.asked.items()}))
 
 
 # series_uid -> job id of a queued / running SynthSeg job (409 on POST .../brain-detail)
@@ -228,7 +235,7 @@ SCAN_DELETED = "The scan was deleted"
 NOTHING_NEW = "Nothing new: these scans were imported before"
 
 
-def _run_import(jid, path, label, auto, cleanup=False, found=None, answers=None):
+def _run_import(jid, path, label, auto, cleanup=False, viewer=Viewer(None), found=None, answers=None):
     """One import (the import worker's loop body); never raises. If it has to ask whose scans these are, this
     only reads the folder, and once somebody has answered it runs again with what it `found` and with the
     `answers`, {Patient: a person, or None to leave theirs out}."""
@@ -257,10 +264,10 @@ def _run_import(jid, path, label, auto, cleanup=False, found=None, answers=None)
                 db.update_job(jid, "error", "No DICOM images found on this disc/folder" if Path(path).exists()
                               else "That folder isn't there any more", 1)
                 return
-            known = disc.known(pid)
+            known = disc.known(pid, viewer)
             asked = [patient for patient in found if disc.verdict(patient, known) == "ask"]
             if asked:
-                _ask((jid, path, label, auto, cleanup), found, asked)
+                _ask((jid, path, label, auto, cleanup, viewer), found, asked)
                 asking = True
                 return
         wanted, left_out = {}, 0
@@ -271,7 +278,7 @@ def _run_import(jid, path, label, auto, cleanup=False, found=None, answers=None)
             else:
                 wanted.setdefault(who, []).extend(files)
         stored = importer.store(wanted, pid, label or str(path), step(0.2, 1))
-        for who, born in _births(answers).items():
+        for who, born in _births(found, answers, pid).items():
             profile_store.fill_in_birth_date(who, born)
         db.update_job(jid, "done", _outcome(found, wanted, stored, left_out), 1)
         if auto:
@@ -297,14 +304,14 @@ def _run_import(jid, path, label, auto, cleanup=False, found=None, answers=None)
                 db.execute("DELETE FROM upload_batches WHERE id=?", (Path(path).name,))
 
 
-def _births(answers):
-    """The birth dates a yes tells us, as {person: "YYYY-MM-DD"}. None for somebody who is said to be two
-    patients with different ones: they can't both be right."""
-    said = {}
-    for patient, who in answers.items():
-        if who is not None and patient.birth:
-            said.setdefault(who, set()).add(patient.birth)
-    return {who: f"{b[:4]}-{b[4:6]}-{b[6:]}" for who, births in said.items() if len(births) == 1 for b in births}
+def _births(found, answers, pid):
+    """The birth dates a yes tells us, as {person: "YYYY-MM-DD"}. None for somebody who has scans with another
+    one, or gets some now: they can't both be right."""
+    theirs = {}
+    for patient in found:
+        theirs.setdefault(answers.get(patient, pid), {""}).add(patient.birth)
+    return {who: f"{b[:4]}-{b[4:6]}-{b[6:]}" for (_, b, _), who in answers.items()
+            if who is not None and b and theirs[who] | disc.births_on_scans(who) == {"", b}}
 
 
 def _outcome(found, wanted, stored, left_out):

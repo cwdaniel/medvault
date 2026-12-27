@@ -354,8 +354,8 @@ def init(starting=True):
         if not starting:
             return
         # What an import had read, and is asking about, was only in memory.
-        c.execute("UPDATE jobs SET status='error', question=NULL, "
-                  "message='MedVault restarted. Import this folder again.' WHERE status='asking'")
+        c.execute("UPDATE jobs SET status='error', question=NULL, target=?, "
+                  "message='MedVault restarted. Import this folder again.' WHERE status='asking'", (OTHER_FOLDER,))
         # A job left "running" when the app was closed will never finish.
         c.execute("UPDATE jobs SET status='error', message='Interrupted (app was closed)' "
                   "WHERE status IN ('running','queued')")
@@ -565,6 +565,11 @@ def update_job(job_id, status=None, message=None, progress=None):
     execute(f"UPDATE jobs SET {', '.join(sets)} WHERE id=?", args)
 
 
+# What an import's folder is called once not all of it went to the person that was open. Folders are often named
+# after the patient, and everybody who may open that person reads this.
+OTHER_FOLDER = "A folder of scans"
+
+
 def ask(job_id, question, message):
     """From here the job waits for somebody to answer. False if it is gone."""
     with conn() as c:
@@ -572,12 +577,12 @@ def ask(job_id, question, message):
                          (json.dumps(question), message, time.time(), job_id)).rowcount > 0
 
 
-def answered(job_id, message):
+def answered(job_id, message, target):
     """It is in the queue again, and what it asked is forgotten. False if it wasn't asking: of two answers
-    at the same moment only one counts."""
+    at the same moment only one counts. target: what the folder is called from now on."""
     with conn() as c:
-        return c.execute("UPDATE jobs SET status='queued', question=NULL, message=?, updated_at=? "
-                         "WHERE id=? AND status='asking'", (message, time.time(), job_id)).rowcount > 0
+        return c.execute("UPDATE jobs SET status='queued', question=NULL, message=?, target=?, updated_at=? "
+                         "WHERE id=? AND status='asking'", (message, target, time.time(), job_id)).rowcount > 0
 
 
 # ---- chats ------------------------------------------------------------------

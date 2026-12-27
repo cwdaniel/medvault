@@ -20,13 +20,15 @@ from medvault import analysis, config, db, imaging, importer, jobs, removal, upl
 from medvault.assistant import tools
 from medvault.compare import pairing, prepare, volume
 from medvault.profiles import move, store as profile_store
+from medvault.profiles.access import Viewer
 from medvault.profiles.disc import Patient
 from medvault.tags import store as tag_store
-from people import api_client, dump_all_tables, login_client, stored_files
+from people import add_login, api_client, dump_all_tables, login_client, share, stored_files
 from test_stranger import prepared, two_logins  # noqa: F401  (two people with everything, and their logins)
 
 JOHN = {"name": "DOE^JOHN", "birth": "19550302"}
 JANE = {"name": "ROE^JANE", "birth": "19800101", "study": "2.7.1", "series": "2.7.1.1"}
+NOBODY = {"name": None, "birth": None}
 
 
 @pytest.fixture(autouse=True)
@@ -98,6 +100,37 @@ def test_reading_a_folder(cd, monkeypatch):
     f = found[Patient("ROE JANE", "19800101")][0]
     assert f == (cd / "C" / "IM1", "2.7.1", "2.7.1.1", "2.7.1.1.1", Patient("ROE JANE", "19800101"))
     assert told == [(0, 15, "Reading file 1 of 15")]       # a name of a file can be somebody's name
+
+
+FATHER, SON = Patient("DOE JOHN", "19550302"), Patient("DOE JOHN", "19850101")
+A, B, BLANK = Patient("ROE JANE", "19800101"), Patient("POE JIM", "19900101"), Patient("", "")
+
+
+@pytest.mark.parametrize("said, whose", [
+    ([A, BLANK], {A: 4}),
+    ([BLANK, A, BLANK], {A: 6}),
+    ([A, B, BLANK], {A: 2, B: 2, Patient("", "", "5.1"): 2}),
+    ([BLANK, BLANK], {BLANK: 4}),
+    ([SON, Patient("DOE JOHN", "")], {SON: 4}),                         # else the name alone would make it his father's
+    ([SON, Patient("DOE JOHN", ""), BLANK], {SON: 6}),
+    ([SON, Patient("", "19850101")], {SON: 4}),
+    ([FATHER, SON, Patient("DOE JOHN", "")], {FATHER: 2, SON: 2, Patient("DOE JOHN", "", "5.1"): 2}),
+    ([A, Patient("DOE JOHN", "")], {A: 2, Patient("DOE JOHN", ""): 2}),
+    ([Patient("ROE JANE", ""), Patient("", "19900101"), BLANK],
+     {Patient("ROE JANE", ""): 2, Patient("", "19900101"): 2, Patient("", "", "5.1"): 2}),
+], ids=lambda v: "-".join(f"{p.name[:3]}{p.birth[:4]}" for p in v) if isinstance(v, list) else "")
+def test_what_an_image_leaves_out_the_others_of_its_study_say(cd, said, whose):
+    for n, (name, birth, _) in enumerate(said):
+        burn(cd / str(n), study="5.1", series=f"5.1.{n}", images=2, name=name or None, birth=birth or None)
+    burn(cd / "other", **NOBODY, study="5.2", series="5.2.1", images=1)        # says nothing about 5.1, nor that about it
+    found = {p: len(files) for p, files in importer.read_folder(cd).items()}
+    assert found == {**whose, BLANK: whose.get(BLANK, 0) + 1}
+
+
+def test_an_image_that_is_there_with_and_without_a_name_counts_once(cd):
+    burn(cd / "a", **JANE)
+    burn(cd / "b", **JANE | NOBODY)
+    assert {p: len(files) for p, files in importer.read_folder(cd).items()} == {A: 3}
 
 
 # ---- our own keys and folders -----------------------------------------------------------------------------
@@ -721,6 +754,7 @@ def test_the_images_nobody_points_to_are_never_more_than_a_moment_there(mv, cd, 
 
 JOHN_ID, JANE_ID = Patient("DOE JOHN", "19550302"), Patient("ROE JANE", "19800101")
 UNNAMED = "The disc doesn't say whose scans these are."
+HERE = Viewer(None, everyone=True)          # whoever is at this PC, with login off
 
 
 def take():
@@ -729,7 +763,7 @@ def take():
 
 
 def start(folder, pid=1, auto=False, cleanup=False):
-    jid = jobs.enqueue_import(pid, folder, "Disc", auto, cleanup)
+    jid = jobs.enqueue_import(pid, folder, "Disc", auto, cleanup, HERE)
     take()
     return jid
 
@@ -780,6 +814,9 @@ def both(cd):
     return cd / "both"
 
 
+TWO_PEOPLE = [("DOE JOHN", "19550302"), ("ROE JANE", "19800101")]
+
+
 @pytest.mark.parametrize("dob, scans, twin, patient, verdict", [
     ("1955-03-02", [], None, ("DOE^JOHN", "19550302"), "ok"),
     ("1955-03-02", [("ROE JANE", "19800101")], None, ("DOE^JOHN", "19550302"), "ok"),
@@ -799,6 +836,12 @@ def both(cd):
     ("1955-03-02", [("DOE JOHN", "19550302")], "1955-03-02", ("DOE^JOHN", "19550302"), "ok"),
     ("1955-03-02", [("DOE JOHN", "19550302")], "1955-03-02", ("DOE^JIM", "19550302"), "ask"),
     ("1955-03-02", [], "1955-03-02", ("DOE^JOHN", "19550302"), "ask"),
+    ("", TWO_PEOPLE, None, ("DOE^JOHN", "19850101"), "ask"),               # a son of the same name
+    ("", TWO_PEOPLE, None, ("DOE^JOHN", "19550302"), "ask"),
+    ("", TWO_PEOPLE, None, ("ROE^JANE", None), "ask"),
+    ("", TWO_PEOPLE, None, (None, None), "unnamed"),
+    ("1955-03-02", TWO_PEOPLE, None, ("DOE^JOHN", "19550302"), "ok"),
+    ("1955-03-02", TWO_PEOPLE, None, ("DOE^JOHN", "19850101"), "ask"),
 ])
 def test_every_verdict_in_a_real_import(mv, cd, dob, scans, twin, patient, verdict):
     profile_store.set_info(1, {"dob": dob})
@@ -811,7 +854,7 @@ def test_every_verdict_in_a_real_import(mv, cd, dob, scans, twin, patient, verdi
     if verdict == "ask":
         [asked] = question(jid)
         assert asked == {"key": "p1", "name": (patient[0] or "").replace("^", " "), "images": 3,
-                         "birth": "19550302" if patient[1] == "19550302" else ""}
+                         "birth": patient[1] if patient[1] and patient[1] != "19551399" else ""}
         assert state() == before
         answer(jid, p1=1)
     text = "Imported 3 images in 1 study"
@@ -823,6 +866,70 @@ def test_disc_without_a_name_says_so(dad, cd):
     jid = start(burn(cd / "a", name=None, birth=None))
     assert job(jid)["status"] == "done" and job(jid)["message"].endswith(". " + UNNAMED)
     assert whose() == [(dad, "1.2.3")]
+
+
+@pytest.mark.parametrize("series", ["2.7.1.1", "2.7.1.2"], ids=["in the same series", "in another series"])
+@pytest.mark.parametrize("first", ["named", "unnamed"])
+@pytest.mark.parametrize("who", ["anna", "dad", None])
+def test_images_without_a_name_go_with_the_others_of_their_study(dad, anna, cd, series, first, who):
+    burn(cd / ("1" if first == "named" else "2"), **JANE)
+    burn(cd / ("2" if first == "named" else "1"), **JANE | NOBODY | {"series": series}, first=4)
+    before = state()
+    jid = start(cd)
+    assert question(jid) == [{"key": "p1", "name": "ROE JANE", "birth": "19800101", "images": 6}]
+    pid = {"anna": anna, "dad": dad, None: None}[who]
+    answer(jid, p1=pid)
+    assert images() == ({(pid, "2.7.1"): 6} if who else {})
+    assert job(jid)["message"] == ("Imported 6 images in 1 study" if who else "Nothing was imported. Left out 6 images.")
+    assert who or state() == before
+
+
+@pytest.mark.parametrize("who", ["anna", None])
+def test_a_study_that_names_nobody_still_goes_to_the_open_person(dad, anna, cd, who):
+    """Whatever is said about the others in the folder."""
+    burn(cd / "a", **JANE)
+    burn(cd / "a", **JANE | NOBODY, first=4)
+    burn(cd / "b", **NOBODY, study="3.1", series="3.1.1", images=2)
+    jid = start(cd)
+    assert [(q["name"], q["images"]) for q in question(jid)] == [("ROE JANE", 6)]
+    answer(jid, p1=anna if who else None)
+    assert images() == {(dad, "3.1"): 2} | ({(anna, "2.7.1"): 6} if who else {})
+    assert job(jid)["message"] == (f"Imported 8 images in 2 studies. {UNNAMED}" if who else
+                                   f"Imported 2 images in 1 study. Left out 6 images. {UNNAMED}")
+
+
+def test_images_without_a_name_in_a_study_of_two_patients_are_asked_about(dad, anna, cd):
+    """John's needn't be asked about, but these could just as well be Jane's."""
+    db.upsert_study("earlier", profile_id=dad, patient_name="DOE JOHN", patient_birth="19550302")
+    for study in ("2.7.1", "2.8.1"):
+        burn(cd / study / "0", **NOBODY, study=study, series=f"{study}.3", images=1)      # read first, asked about last
+        burn(cd / study / "1", **JANE | {"study": study, "series": f"{study}.1"}, images=3)
+        burn(cd / study / "2", **JOHN, study=study, series=f"{study}.2", images=2)
+    jid = start(cd)
+    assert question(jid) == [{"key": "p1", "name": "ROE JANE", "birth": "19800101", "images": 6},
+                             {"key": "p2", "name": "", "birth": "", "images": 1}, {"key": "p3", "name": "", "birth": "", "images": 1}]
+    answer(jid, p1=anna, p2=anna, p3=None)
+    assert images() == {(dad, "2.7.1"): 2, (dad, "2.8.1"): 2, (anna, "2.7.1"): 4, (anna, "2.8.1"): 3}
+    assert job(jid)["message"] == "Imported 11 images in 4 studies. Left out 1 image."
+
+
+def test_images_without_a_name_go_along_when_nobody_has_to_be_asked(dad, cd):
+    profile_store.set_info(dad, {"dob": "1980-01-01"})
+    burn(cd / "a", **JANE)
+    burn(cd / "a", **JANE | NOBODY, first=4)
+    assert job(start(cd)) == {"status": "done", "message": "Imported 6 images in 1 study", "question": None}
+    assert images() == {(dad, "2.7.1"): 6}
+
+
+def test_a_son_of_the_same_name_gets_all_of_his_study(dad, anna, cd):
+    """Some of its images only have the name, which is on his father's earlier scans as well."""
+    db.upsert_study("earlier", profile_id=dad, patient_name="DOE JOHN", patient_birth="19550302")
+    burn(cd / "a", **JOHN | {"birth": "19850101"})
+    burn(cd / "a", **JOHN | {"birth": None}, first=4)
+    jid = start(cd)
+    assert question(jid) == [{"key": "p1", "name": "DOE JOHN", "birth": "19850101", "images": 6}]
+    answer(jid, p1=anna)
+    assert images() == {(anna, "1.2.3"): 6}
 
 
 def test_nothing_is_stored_before_the_answer(dad, anna, both):
@@ -863,6 +970,53 @@ def test_yes_saves_the_birth_date_when_empty(dad, anna, cd):
     answer(jid, p1=dad)
     assert born(dad) == "1955-03-02" and born(anna) == ""
     assert job(start(burn(cd / "b", study="1.2.4", series="1.2.4.1")))["status"] == "done"       # and isn't asked again
+
+
+@pytest.mark.parametrize("who", ["dad", "anna"])
+def test_no_birth_date_is_saved_next_to_scans_with_another(dad, anna, cd, who):
+    """Somebody else's disc, put with theirs all the same. Else the next one of that patient would go in without a
+    question, and the AI would be told a wrong age about the scans that were there."""
+    pid = {"dad": dad, "anna": anna}[who]
+    db.upsert_study("earlier", profile_id=pid, patient_name="DOE JOHN", patient_birth="19550302")
+    answer(start(burn(cd / "a", **JANE)), p1=pid)
+    assert born(dad) == born(anna) == "" and images() == {(pid, "2.7.1"): 3}
+    question(start(burn(cd / "b", **JANE | {"study": "2.7.2", "series": "2.7.2.1"}), pid))
+
+
+def test_no_birth_date_is_saved_when_another_comes_in_at_the_same_time(dad, cd):
+    """John's scans were theirs without a question, by the name."""
+    db.upsert_study("earlier", profile_id=dad, patient_name="DOE JOHN")
+    burn(cd / "a", **JOHN)
+    burn(cd / "b", **JANE)
+    jid = start(cd)
+    assert [q["name"] for q in question(jid)] == ["ROE JANE"]
+    answer(jid, p1=dad)
+    assert born(dad) == "" and images() == {(dad, "1.2.3"): 3, (dad, "2.7.1"): 3}
+
+
+def test_the_birth_date_of_the_earlier_scans_is_saved(dad, cd):
+    db.upsert_study("earlier", profile_id=dad, patient_name="DOE JOHN", patient_birth="19550302")
+    person("Jim", "1955-03-02")
+    jid = start(burn(cd / "a", **JOHN | {"name": "DOE^JIM"}))         # which of the two is it?
+    answer(jid, p1=dad)
+    assert born(dad) == "1955-03-02"
+
+
+def test_scans_of_two_people_settle_nothing_until_somebody_sees_to_it(dad, anna, cd):
+    """A library from before profiles can be like that: everybody's scans are in one."""
+    for study, (name, birth) in zip(("e1", "e2"), TWO_PEOPLE):
+        db.upsert_study(study, profile_id=dad, patient_name=name, patient_birth=birth)
+    n = iter(range(9))
+    disc = lambda: start(burn(cd / str(k := next(n)), **JOHN, study=f"5.{k}", series=f"5.{k}.1"))
+    answer(jid := disc(), p1=dad)
+    assert job(jid)["status"] == "done" and born(dad) == ""
+    assert question(disc())                                        # yes doesn't end it
+    db.execute("UPDATE studies SET profile_id=? WHERE study_uid='e2'", (anna,))
+    assert job(disc())["status"] == "done"
+    db.execute("UPDATE studies SET profile_id=? WHERE study_uid='e2'", (dad,))
+    assert question(disc())
+    profile_store.set_info(dad, {"dob": "1955-03-02"})
+    assert job(disc())["status"] == "done"
 
 
 def test_yes_keeps_an_existing_birth_date(mv, cd):
@@ -991,6 +1145,59 @@ def test_two_answers_at_the_same_moment(dad, anna, cd, monkeypatch):
 
 # ---- what others may learn from it -------------------------------------------------------------------------------------
 
+FOLDER = "ROE_JANE_2024"        # folders are often called after the patient
+
+
+@pytest.mark.parametrize("uploaded", [False, True], ids=["a folder", "an upload"])
+@pytest.mark.parametrize("john, jane", [("dad", "dad"), ("dad", "anna"), ("anna", "anna"), ("dad", None), (None, "dad"), (None, None)])
+def test_the_folders_name_goes_when_somebody_else_is_involved(dad, anna, cd, caplog, uploaded, john, jane):
+    caplog.set_level(logging.DEBUG)
+    burn(cd / FOLDER / "1", **JOHN)
+    burn(cd / FOLDER / "2", **JANE, images=2)
+    if uploaded:
+        jid = upload(cd / FOLDER, label=FOLDER)[1]
+    else:
+        jid = api_client(dad).post("/api/import", json={"path": str(cd / FOLDER), "auto_analyze": True}).json()["job"]
+    take()
+    listed = lambda: api_client(dad).get("/api/jobs").json()
+    assert [q["name"] for q in question(jid)] == ["DOE JOHN", "ROE JANE"] and FOLDER in listed()[0]["target"]
+    who = {"dad": dad, "anna": anna, None: None}
+    jobs.answer_import(jid, {"p1": who[john], "p2": who[jane]})
+    stays = john == jane == "dad"
+    row = lambda: str(db.one("SELECT * FROM jobs WHERE id=?", (jid,)))
+    assert (FOLDER in row()) is stays          # at once: a restart would end the job here
+    take()
+    assert job(jid)["status"] == "done" and FOLDER not in job(jid)["message"]
+    assert (FOLDER in row()) is (FOLDER in json.dumps(listed())) is stays
+    sources = [r["source"] for r in rows("studies")]
+    assert len(sources) == len([p for p in (john, jane) if p])
+    if stays:
+        assert all(FOLDER in s for s in sources)
+    else:
+        assert FOLDER not in str(dump_all_tables()) and all(s == db.OTHER_FOLDER for s in sources)
+        assert [j["target"] for j in listed() if j["kind"] == "import"] == [db.OTHER_FOLDER]
+        assert not [w for w in ("ROE", "JANE", "Anna", "1980") if w in json.dumps(listed()) + str(sources)]
+    logged = [r for r in caplog.records if r.name.startswith("medvault")]
+    assert logged and not [r for r in logged if FOLDER in r.getMessage() + str(r.exc_text)]
+
+
+@pytest.mark.parametrize("fault", ["swapped", "broken"])
+def test_the_folders_name_goes_also_when_the_import_fails(dad, anna, cd, monkeypatch, caplog, fault):
+    caplog.set_level(logging.DEBUG)
+    disc = burn(cd / FOLDER, **JANE)
+    jid = jobs.enqueue_import(dad, disc, FOLDER, False)
+    take()
+    if fault == "swapped":
+        shutil.rmtree(disc)
+    else:
+        def copyfile(source, target):
+            raise OSError(5, "Input/output error", str(source), None, str(target))
+        monkeypatch.setattr(importer.shutil, "copyfile", copyfile)
+    answer(jid, p1=anna)
+    assert job(jid)["status"] == "error" and FOLDER not in str(dump_all_tables())
+    assert not [r for r in caplog.records if FOLDER in r.getMessage() + str(r.exc_text)]
+
+
 def test_activity_tells_nobody_where_the_rest_went(dad, anna, both, caplog):
     """Whoever shares the open person reads their Activity, and may not know of Anna at all."""
     caplog.set_level(logging.DEBUG)
@@ -1025,14 +1232,14 @@ def test_a_file_that_cannot_be_read_is_not_named(dad, anna, both, monkeypatch):
 
 # ---- the worker, and an import that waits ---------------------------------------------------------------------------------
 
-def upload(folder, pid=1, client=None):
+def upload(folder, pid=1, client=None, label=None):
     """What the browser does with "Choose folder...". Returns (batch, job)."""
     c = client or api_client(pid)
     bid = c.post("/api/uploads").json()["id"]
     for p in (p for p in folder.rglob("*") if p.is_file()):
         path = p.relative_to(folder).as_posix()
         assert c.put(f"/api/uploads/{bid}/files", params={"path": path}, content=p.read_bytes()).status_code == 200
-    r = c.post(f"/api/uploads/{bid}/import", json={"auto_analyze": False})
+    r = c.post(f"/api/uploads/{bid}/import", json={"auto_analyze": False, "label": label})
     assert r.status_code == 200, r.text
     return bid, r.json()["job"]
 
@@ -1181,12 +1388,13 @@ def test_what_waited_for_somebody_deleted_is_not_kept_in_memory(dad, anna, cd):
 
 
 def test_restart_while_asking(dad, anna, cd):
-    bid, jid = upload(burn(cd / "a", **JOHN))
+    bid, jid = upload(burn(cd / "a", **JOHN), label=FOLDER)
     other = api_client(anna).post("/api/uploads").json()["id"]        # one that is still being sent
     take()
     assert question(jid)
     db.init()
     assert job(jid) == {"status": "error", "message": "MedVault restarted. Import this folder again.", "question": None}
+    assert FOLDER not in str(dump_all_tables())
     r = api_client().post(f"/api/imports/{jid}/answer", json={"answers": {"p1": dad}})
     assert r.status_code == 409 and jobs._import_q.empty()
     assert uploads.clean_stale() == 1 and staged() == {other}
@@ -1258,6 +1466,41 @@ def test_an_answer_can_name_everybody_the_login_can_open(two_logins):
         r = c.post(f"/api/imports/{victim['job']}/answer", json={"answers": {"p1": victim["profile"], "p2": extra}})
         assert r.status_code == 200, r.text
     assert db.profile_of_study(own["study"]) == own["profile"]
+
+
+@pytest.mark.parametrize("login", ["creator", "shared", "shared with a twin of their own", "both shared", "off"])
+def test_only_who_may_open_the_twin_is_asked(mv, cd, monkeypatch, login):
+    """Somebody the person is shared with could else find out, date by date, when somebody they can't see was born."""
+    creator, shared = add_login("creator"), add_login("shared")
+    dad, jim = person("Dad", "1955-03-02", creator), person("Jim", "1955-03-02", creator)
+    share(dad, shared)
+    if login == "shared with a twin of their own":
+        person("Bob", "1955-03-02", shared)
+    elif login == "both shared":
+        share(jim, shared)
+    monkeypatch.setattr(config, "LOGIN", login != "off")
+    client = api_client(dad) if login == "off" else login_client(creator if login == "creator" else shared, dad)
+    jid = upload(burn(cd / "a", **JOHN), client=client)[1]
+    take()
+    assert job(jid)["status"] == ("done" if login == "shared" else "asking")
+    if login != "off":          # the other way in, for who may use the server's own folders
+        db.execute("UPDATE logins SET is_owner=1")
+        r = client.post("/api/import", json={"path": str(burn(cd / "b", **JOHN, study="1.2.4", series="1.2.4.1")), "auto_analyze": False})
+        take()
+        assert job(r.json()["job"])["status"] == ("done" if login == "shared" else "asking")
+
+
+def test_a_share_that_has_ended_meanwhile(mv, cd, monkeypatch):
+    """Who may open whom is looked up when the disc is compared."""
+    creator, shared = add_login("creator"), add_login("shared")
+    dad, jim = person("Dad", "1955-03-02", creator), person("Jim", "1955-03-02", creator)
+    share(dad, shared)
+    share(jim, shared)
+    monkeypatch.setattr(config, "LOGIN", True)
+    jid = upload(burn(cd / "a", **JOHN), client=login_client(shared, dad))[1]
+    db.execute("DELETE FROM profile_shares WHERE profile_id=?", (jim,))
+    take()
+    assert job(jid)["status"] == "done"
 
 
 def test_somebody_elses_numbers_on_a_disc_reveal_and_change_nothing(two_logins, cd):

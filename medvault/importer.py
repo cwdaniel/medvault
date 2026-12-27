@@ -152,7 +152,7 @@ class FolderChanged(Exception):
 # ---- what is on a disc ----------------------------------------------------------------------
 
 class ScanFile(NamedTuple):
-    """An image on a disc, with the disc's own identifiers."""
+    """An image on a disc, with the disc's own identifiers, and the patient as it says itself."""
     path: Path
     study: str
     series: str
@@ -168,22 +168,46 @@ def _identity(ds):
 
 
 def read_folder(root, progress=None) -> dict[Patient, list[ScanFile]]:
-    """The images under `root`, by patient. Only reads their headers, and stores nothing. An image that is
-    there twice counts once. `progress(done, total, message)` is called as it goes."""
+    """The images under `root`, by patient (see _by_patient). Only reads their headers, and stores nothing.
+    `progress(done, total, message)` is called as it goes."""
     files = list(candidate_files(root))
     log.info("Reading %d files", len(files))      # not from where: folders are often called after the patient
-    found, seen = {}, set()
+    scans = []
     for i, path in enumerate(files):
         if progress and i % 25 == 0:     # without the file's name, which can be a patient's
             progress(i, len(files), f"Reading file {i + 1} of {len(files)}")
         ds = read_header(path)
-        if ds is None:
-            continue
-        f = ScanFile(path, *_identity(ds))
-        if f[1:] not in seen:
-            seen.add(f[1:])
-            found.setdefault(f.patient, []).append(f)
-    return found
+        if ds is not None:
+            scans.append(ScanFile(path, *_identity(ds)))
+    return _by_patient(scans)
+
+
+def _by_patient(scans):
+    """{Patient: [ScanFile]}. An image that is there twice counts once.
+
+    Some images leave out the name, the birth date or both. Those are the patient's whom the others of their
+    study name, so that no study is torn apart. If that could be several, somebody has to say it: they are a
+    group of their own, with the study's number. Patient("", "") is left for studies that name nobody."""
+    named, whose, found = {}, {}, {}
+    for f in scans:
+        named.setdefault(f.study, set()).add(f.patient)
+
+    def patient(f):
+        key = f.study, f.patient
+        if key not in whose:
+            more = {p for p in named[f.study] if _says_more(p, f.patient)}
+            more = [p for p in more if not any(_says_more(other, p) for other in more)]
+            whose[key] = more[0] if len(more) == 1 else f.patient._replace(study=f.study) if more else f.patient
+        return whose[key]
+    # those who are named first: that is easier to answer
+    for f in sorted(scans, key=lambda f: not any(f.patient)):
+        found.setdefault(patient(f), {}).setdefault(f[1:4], f)
+    return {p: list(images.values()) for p, images in found.items()}
+
+
+def _says_more(p, about):
+    """Could p be the patient that `about` is a part of?"""
+    return p != about and about.name in ("", p.name) and about.birth in ("", p.birth)
 
 
 # ---- storing it -----------------------------------------------------------------------------
