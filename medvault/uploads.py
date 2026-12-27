@@ -22,9 +22,10 @@ import uuid
 from pathlib import Path
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Request
+from starlette.concurrency import run_in_threadpool
 
-from . import config, db, importer, jobs
-from .profiles.guard import current_profile
+from . import config, db, importer, jobs, removal
+from .profiles.guard import NotFound, current_profile, found
 
 log = logging.getLogger("medvault.uploads")
 router = APIRouter()
@@ -112,9 +113,21 @@ def create(pid: int = Depends(current_profile)):
     clean_stale()
     bid = uuid.uuid4().hex
     (incoming() / bid).mkdir(parents=True)     # before its row: clean_stale drops rows without a folder
-    db.execute("INSERT INTO upload_batches (id, profile_id, created_at) VALUES (?,?,?)",
-               (bid, pid, time.time()))
+    row = {"id": bid, "profile_id": pid, "created_at": time.time()}
+    if db.insert_for_profile("upload_batches", row) is None:
+        (incoming() / bid).rmdir()             # the person was deleted just now
+        raise NotFound()
     return {"id": bid}
+
+
+def _is_over(bid, d):
+    """The upload was cancelled, or its person deleted, while a file of it was still arriving. That
+    file goes too, with the folder that was made again for it."""
+    if db.one("SELECT 1 x FROM upload_batches WHERE id=?", (bid,)):
+        return False
+    with removal.delete() as (_, files):
+        files.append(d)
+    return True
 
 
 @router.put("/api/uploads/{bid}/files")
@@ -123,12 +136,19 @@ async def put_file(bid: str, request: Request, path: str = ""):
     if _queued(d):
         raise HTTPException(409, "This upload is already being imported")
     t = _target(d, path)
-    t.parent.mkdir(parents=True, exist_ok=True)
-    n = 0
-    with open(t, "wb") as f:
-        async for chunk in request.stream():
-            f.write(chunk)
-            n += len(chunk)
+    n, failed = 0, None
+    try:
+        t.parent.mkdir(parents=True, exist_ok=True)
+        with open(t, "wb") as f:
+            async for chunk in request.stream():
+                f.write(chunk)
+                n += len(chunk)
+    except Exception as e:
+        failed = e
+    if await run_in_threadpool(_is_over, bid, d):
+        raise NotFound()
+    if failed:
+        raise failed
     _mark_active(d)
     return {"ok": True, "bytes": n}
 
@@ -143,7 +163,7 @@ def start_import(bid: str, body: dict = Body(default={}), pid: int = Depends(cur
     (d / QUEUED).touch()
     job = jobs.enqueue_import(pid, d, body.get("label") or "Uploaded folder", body.get("auto_analyze"),
                               cleanup=True)
-    return {"job": job}
+    return {"job": found(job)}
 
 
 @router.delete("/api/uploads/{bid}")

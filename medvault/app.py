@@ -7,16 +7,16 @@ from fastapi import Body, Depends, FastAPI, HTTPException
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import (analysis, config, db, folders, imaging, jobs, ollama_client, removal, synthseg, uploads,
-               volume3d, volume3d_api)
+from . import (analysis, config, db, folders, imaging, jobs, ollama_client, synthseg, uploads, volume3d,
+               volume3d_api)
 from .assistant import agent as assistant_agent, api as assistant_api
 from .assistant.api import chat_refused
-from .compare import api as compare_api, store as compare_store
-from .measure import api as measure_api, store as measure_store
-from .profiles import guard, store as profile_store
+from .compare import api as compare_api
+from .measure import api as measure_api
+from .profiles import api as profiles_api, guard, move, store as profile_store
 from .profiles.guard import current_profile
-from .tags import api as tags_api, store as tags_store
-from .views import api as views_api, store as views_store
+from .tags import api as tags_api
+from .views import api as views_api
 
 log = logging.getLogger("medvault.app")
 
@@ -125,7 +125,8 @@ def get_profile(pid: int = Depends(current_profile)):
 
 @app.put("/api/profile")
 def put_profile(body: dict = Body(...), pid: int = Depends(current_profile)):
-    profile_store.set_info(pid, body)
+    if not profile_store.set_info(pid, body):
+        raise guard.NotFound()
     return {"ok": True}
 
 
@@ -172,21 +173,7 @@ def chat(body: dict = Body(...), pid: int = Depends(current_profile)):
 
 @app.delete("/api/studies/{uid}")
 def delete_study(uid: str):
-    # Every row goes in one transaction, so a failure leaves the scan as it was. Its files go
-    # afterwards.
-    with removal.delete() as (c, files):
-        for sid in compare_store.sets_for_study(c, uid):
-            compare_store.delete_set_rows(c, sid)
-            files.append(compare_store.set_folder(sid))
-        tags_store.delete_tags_for_study(uid, c)
-        files += measure_store.delete_for_study(c, uid)
-        views_store.delete_views_for_study(c, uid)
-        files += views_store.delete_captures_for_study(c, uid)
-        for (path,) in c.execute("SELECT path FROM series WHERE study_uid=?", (uid,)).fetchall():
-            if path:
-                files += [path, config.RESULTS_DIR / Path(path).name]
-        for table in ("findings", "series", "studies"):
-            c.execute(f"DELETE FROM {table} WHERE study_uid=?", (uid,))
+    move.delete_study(uid)
     return {"ok": True}
 
 
@@ -287,7 +274,8 @@ def do_import(body: dict = Body(...), pid: int = Depends(current_profile)):
     path = body.get("path", "").strip().strip('"')
     if not path or not Path(path).exists():
         raise HTTPException(400, "That folder doesn't exist")
-    return {"job": jobs.enqueue_import(pid, path, body.get("label") or path, body.get("auto_analyze"))}
+    return {"job": guard.found(jobs.enqueue_import(pid, path, body.get("label") or path,
+                                                   body.get("auto_analyze")))}
 
 
 @app.post("/api/analyze")
@@ -298,7 +286,16 @@ def do_analyze(body: dict = Body(...)):
     steps = body.get("steps") or list(jobs.DEFAULT_STEPS)
     if "totalseg_mr" in steps and any(jobs.segment_pending(u) for u in body.get("series_uids") or []):
         raise HTTPException(409, "Structure mapping is already queued or running for this series")
-    return {"job": jobs.enqueue_analysis(uid, body.get("series_uids"), steps)}
+    return {"job": guard.found(jobs.enqueue_analysis(uid, body.get("series_uids"), steps))}
+
+
+def _queued(jid, study_uid, busy):
+    """The answer for a job there can be only one of."""
+    if jid is None:
+        if not db.study_exists(study_uid):     # deleted just now
+            raise guard.NotFound()
+        raise HTTPException(409, busy)
+    return {"job": jid}
 
 
 @app.post("/api/series/{uid}/segment")
@@ -311,10 +308,8 @@ def segment(uid: str):
         raise HTTPException(400, reason)
     if reason:
         raise HTTPException(400, f"Can't map structures on this series: {reason}")
-    jid = jobs.enqueue_segment(s["study_uid"], uid)
-    if jid is None:
-        raise HTTPException(409, "Structure mapping is already queued or running for this series")
-    return {"job": jid}
+    return _queued(jobs.enqueue_segment(s["study_uid"], uid), s["study_uid"],
+                   "Structure mapping is already queued or running for this series")
 
 
 @app.post("/api/series/{uid}/brain-detail")
@@ -327,10 +322,8 @@ def brain_detail(uid: str):
         raise HTTPException(400, f"Can't map brain detail on this series: {reason}")
     if not synthseg.available():
         raise HTTPException(503, synthseg.START_MSG)
-    jid = jobs.enqueue_brain_detail(s["study_uid"], uid)
-    if jid is None:
-        raise HTTPException(409, "Brain detail is already queued or running for this series")
-    return {"job": jid}
+    return _queued(jobs.enqueue_brain_detail(s["study_uid"], uid), s["study_uid"],
+                   "Brain detail is already queued or running for this series")
 
 
 @app.post("/api/ask")
@@ -360,6 +353,8 @@ app.include_router(tags_api.router)
 app.include_router(measure_api.router)
 app.include_router(views_api.router)
 app.include_router(uploads.router)
+app.include_router(profiles_api.router)
+app.include_router(profiles_api.sharing)
 
 
 class Page(StaticFiles):

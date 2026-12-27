@@ -18,7 +18,7 @@ from pathlib import Path
 import numpy as np
 import SimpleITK as sitk
 
-from .. import config, db, imaging
+from .. import config, db, imaging, removal
 from ..importer import _safe
 from . import pairing, store
 from .register import canonical_grid, coverage, edge_quality, map_slices, register, resample
@@ -300,11 +300,13 @@ def prepare_set(set_id, progress=None) -> None:
             except SetDeleted:
                 raise
             except _EXPECTED as e:
+                _alive(set_id)      # reading scans that are going fails as well
                 msg = str(e) if desc in str(e) else f"{desc}: {e}"
                 log.warning("compare member %s failed: %s", uid, msg)
                 store.update_member(set_id, uid, status="error", message=msg)
                 errors.append(msg)
             except Exception as e:  # anything unexpected must still not escape
+                _alive(set_id)
                 log.exception("compare member %s crashed", uid)
                 msg = f"{desc}: unexpected error ({e})"
                 store.update_member(set_id, uid, status="error", message=msg)
@@ -315,10 +317,12 @@ def prepare_set(set_id, progress=None) -> None:
         else:
             store.update_set(set_id, status="error",
                              message="; ".join(errors)[:500] or "Nothing to compare")
-    except SetDeleted:
-        log.info("comparison %s was deleted while it was being prepared", set_id)
-        shutil.rmtree(config.RESULTS_DIR / "compare" / str(set_id), ignore_errors=True)
     except Exception as e:
+        if store.get_set(set_id) is None:
+            log.info("comparison %s was deleted while it was being prepared", set_id)
+            with removal.delete() as (_, files):
+                files.append(store.set_folder(set_id))
+            return
         log.exception("prepare_set failed")
         try:
             store.update_set(set_id, status="error", message=f"Preparation failed: {e}")

@@ -7,7 +7,7 @@ from fastapi.responses import JSONResponse, Response
 
 from .. import db, imaging, jobs, ollama_client
 from ..measure import api as measure_api, store as measure_store
-from ..profiles.guard import current_profile
+from ..profiles.guard import current_profile, found
 from ..tags import store as tag_store
 from ..views import api as views_api, store as views_store
 from . import ai, pairing, render, report_pdf, store
@@ -137,10 +137,10 @@ def create_set(body: dict = Body(...)):
     region = body.get("region") or rinfo.region or "other"
     seq = body.get("seq") or ref.get("description") or ref_uid
     try:
-        sid = store.create_set(region, ref_uid, earlier, kind, seq)  # set and members start "queued"
+        sid = found(store.create_set(region, ref_uid, earlier, kind, seq))  # set and members start "queued"
     except ValueError as e:
         return _err(str(e))
-    return {"id": sid, "job": jobs.enqueue_compare(sid)}
+    return {"id": sid, "job": found(jobs.enqueue_compare(sid))}
 
 
 @router.get("/compare/sets/{set_id}")
@@ -171,7 +171,7 @@ def prepare_again(set_id: int):
     if s["status"] in store.BUSY:  # one preparation per set at a time
         return _err("This comparison is already being prepared", 409)
     store.mark_queued(set_id)
-    return {"job": jobs.enqueue_compare(set_id)}
+    return {"job": found(jobs.enqueue_compare(set_id))}
 
 
 @router.post("/compare/sets/{set_id}/members/{uid}/quality")
@@ -261,7 +261,7 @@ def create_report(body: dict = Body(...), pid: int = Depends(current_profile)):
     title = body.get("title")
     if not isinstance(title, str) or not title.strip():
         return _err("A report needs a title")
-    return {"id": store.create_report(pid, title.strip())}
+    return {"id": found(store.create_report(pid, title.strip()))}
 
 
 def _live(item):
@@ -423,10 +423,10 @@ def add_item(rid: int, body: dict = Body(...)):
                 if i.get("kind") == kind and i.get(key) == f[key]:
                     return {"id": i["id"], "already": True}
             keep = ("note", "position", *ALLOWED_IDS[kind])
-            return {"id": store.add_item(rid, kind=kind, **{k: f[k] for k in keep if k in f})}
+            return {"id": found(store.add_item(rid, kind=kind, **{k: f[k] for k in keep if k in f}))}
         if "set_id" not in f or "earlier_series_uids" not in f:
             raise ValueError("set_id and earlier_series_uids are required")
-        return {"id": store.add_item(rid, **f)}
+        return {"id": found(store.add_item(rid, **f))}
     except _NotFound as e:
         return _err(str(e), 404)
     except ValueError as e:
@@ -447,7 +447,7 @@ def add_open_questions(rid: int, body: dict = Body(default={})):
     added = []
     for t in tag_store.list_tags(r["profile_id"], study_uid=study, status="open"):
         if (t.get("question") or "").strip() and t["id"] not in have:
-            added.append(store.add_item(rid, kind="tag", tag_id=t["id"]))
+            added.append(found(store.add_item(rid, kind="tag", tag_id=t["id"])))
     return {"added": len(added), "ids": added}
 
 

@@ -9,7 +9,6 @@ pixel: {image_index, x, y}, measurement_id} - all optional.
 import json
 import logging
 import re
-import shutil
 
 import nibabel as nib
 import numpy as np
@@ -370,6 +369,8 @@ def t_map_structures(args, ctx):
             return err(f"Can't map structures on {scan_name(ctx['profile_id'], uid)}: {reason}")
         jid = jobs.enqueue_segment(row["study_uid"], uid)
         what = "structure map (TotalSegmentator total_mr)"
+    if jid is None and not db.study_exists(row["study_uid"]):
+        return err(jobs.SCAN_DELETED)
     if jid is None:
         return ok(f"The {what} for {scan_name(ctx['profile_id'], uid)} is already being made; ask again in a few minutes.")
     return ok(f"Started the {what} for {scan_name(ctx['profile_id'], uid)} (job {jid}). It usually takes a few minutes; "
@@ -409,7 +410,7 @@ def _nothing_if_deleted(fn):
         else:
             if db.study_exists(study_uid):
                 return out
-        shutil.rmtree(volume3d._dir(uid), ignore_errors=True)
+        volume3d.discard([uid])
         return err(jobs.SCAN_DELETED)
     return tool
 

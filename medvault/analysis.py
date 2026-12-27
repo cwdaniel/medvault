@@ -324,7 +324,12 @@ def totalseg_series(series_uid, progress=None):
         with volume3d.lock(series_uid):
             volume3d.build_labels(series_uid)
     except Exception:
-        log.exception("couldn't build 3D labels for %s", series_uid)
+        _labels_failed(series)
+
+
+def _labels_failed(series):
+    if db.study_exists(series["study_uid"]):      # else it was deleted, which the job sees for itself
+        log.exception("couldn't build 3D labels for %s", series["series_uid"])
 
 
 # ---------------------------------------------------------------------------
@@ -481,7 +486,7 @@ def totalseg_mr_series(series_uid, progress=None):
         with volume3d.lock(series_uid):
             mapping = volume3d.build_labels(series_uid)
     except Exception:
-        log.exception("couldn't build 3D labels for %s", series_uid)
+        _labels_failed(series)
     if mapping:
         # found, but cut off by the edge of the scan: TotalSegmentator reports volume 0 for
         # those (a partial volume would mislead), so they are in 3D but not in "structures"
@@ -595,7 +600,7 @@ _overlay_cache = {}
 
 
 def _overlay(series_uid):
-    p = _results_dir(series_uid) / "overlay.npz"
+    p = volume3d._dir(series_uid) / "overlay.npz"      # looking for it makes no folder
     if not p.exists():
         return None
     if series_uid not in _overlay_cache:

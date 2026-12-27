@@ -55,12 +55,20 @@ def finish(noted=None):
             log.exception("couldn't remove %s", path)
 
 
+def _where(path):
+    """Where it really is, ".." and links followed. If it goes while Windows is being asked, the answer
+    starts with \\\\?\\ and matches nothing; asked again, it is the plain one."""
+    target = path.resolve()
+    return path.resolve() if str(target).startswith("\\\\?\\") else target
+
+
 def _finish_one(noted, created_at, places):
     if not db.one("SELECT 1 x FROM removals WHERE path=? AND created_at=?", (noted, created_at)):
         return   # done already, or noted again by a later delete, which sees to it itself
     path = Path(noted)
-    target = path.resolve()   # ".." and links followed, so neither can lead out of our folders
-    folders = [d.resolve() for d in (config.DATA_DIR, config.LIBRARY_DIR, config.RESULTS_DIR)]
+    target = _where(path)     # so neither ".." nor a link can lead out of our folders
+    library = config.LIBRARY_DIR.resolve()
+    folders = [library, config.DATA_DIR.resolve(), config.RESULTS_DIR.resolve()]
     if target in folders or not any(d in target.parents for d in folders):
         log.warning("not removing %s: it is not inside MedVault's folders", noted)
         return
@@ -75,7 +83,18 @@ def _finish_one(noted, created_at, places):
                 return   # something in it is still locked: next time
     else:
         path.unlink(missing_ok=True)
+    if target.parent.parent == library:
+        _drop_if_empty(target.parent)
     db.execute("DELETE FROM removals WHERE path=? AND created_at=?", (noted, created_at))
+
+
+def _drop_if_empty(study_folder):
+    """A scan's images are in library/<study>/<series>. With the last series gone the study's folder is
+    empty, but its name still says that there was one."""
+    try:
+        study_folder.rmdir()      # which only works on an empty one
+    except OSError:
+        pass
 
 
 def _in_use(target, places):
@@ -88,7 +107,7 @@ def _in_use(target, places):
     for row in db.rows("SELECT path FROM series WHERE path <> ''"):
         if row["path"] not in places:
             folder = Path(row["path"])
-            both = {folder.resolve(), (config.RESULTS_DIR / folder.name).resolve()}
+            both = {_where(folder), _where(config.RESULTS_DIR / folder.name)}
             places[row["path"]] = both, {p for f in both for p in f.parents}
         both, above = places[row["path"]]
         in_use = in_use or target in both

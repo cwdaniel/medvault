@@ -43,7 +43,7 @@ def phantom(shape=(40, 96, 96), spacing=(4.0, 1.0, 1.0), seed=0):
 def write_series(mv, *, study_uid, series_uid, study_date, study_desc, series_desc, volume,
                  spacing, origin=(0, 0, 0), direction=None, modality="MR",
                  manufacturer="Siemens", model="Aera", field=1.5, tr=None, te=None,
-                 contrast=None, extra=None):
+                 contrast=None, extra=None, profile_id=1):
     """Write one single-frame DICOM per z slice into the library and register it in the db.
 
     volume is (z, y, x) (a 2D array is treated as one slice); spacing is (sz, sy, sx) in mm;
@@ -113,9 +113,16 @@ def write_series(mv, *, study_uid, series_uid, study_date, study_desc, series_de
                 setattr(ds, key, val)
         ds.save_as(str(path), enforce_file_format=True)
 
-    db.upsert_study(study_uid, profile_id=1, patient_name="Test Phantom", patient_id="PH001",
+    db.upsert_study(study_uid, profile_id=profile_id, patient_name="Test Phantom", patient_id="PH001",
                     study_date=study_date, description=study_desc, modalities=modality)
     db.upsert_series(series_uid, study_uid, sdir, modality=modality, description=series_desc,
                      series_number=1)
     db.set_series_count(series_uid, nz)
     return series_uid
+
+
+def add_scans(*series_uids):
+    """Scans without images, a study each: a comparison is only stored for scans that are there."""
+    for uid in series_uids:
+        db.upsert_study(f"study of {uid}", profile_id=1)
+        db.upsert_series(uid, f"study of {uid}", "")

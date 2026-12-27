@@ -63,6 +63,38 @@ def test_checking_what_is_in_use_stays_cheap(mv, monkeypatch):
     assert len(asked) < 2 * 80 + 10 * 40
 
 
+def test_the_folder_of_a_study_goes_with_its_last_scan(mv):
+    """It is named after the study. But not while there is anything in it."""
+    first, second = _scan("S", "S.1", "S.2")
+    [other] = _scan("T", "T.1")
+    (other.parent / "notes").write_bytes(b"x")
+    db.execute("DELETE FROM series WHERE series_uid='S.1'")
+    removal.finish(_note(first))
+    assert not first.exists() and (second / "a.dcm").exists()
+    _delete_study("S")
+    _delete_study("T")
+    assert [p.relative_to(config.LIBRARY_DIR).as_posix() for p in config.LIBRARY_DIR.rglob("*")] == ["T", "T/notes"]
+    assert _noted() == set()
+
+
+def test_a_folder_that_goes_while_we_look_is_just_gone(mv, monkeypatch, caplog):
+    """A job cleans up what the delete is removing as well. Windows then says where the folder was in
+    its own way (\\\\?\\C:\\...), which is not inside ours."""
+    [folder] = _scan("S", "S.1")
+    db.execute("DELETE FROM series")
+    real, asked = Path.resolve, []
+
+    def resolve(p, *a, **k):
+        if p == folder and not asked:
+            asked.append(p)
+            removal.shutil.rmtree(folder)
+            return Path("\\\\?\\" + str(folder))
+        return real(p, *a, **k)
+    monkeypatch.setattr(Path, "resolve", resolve)
+    removal.finish(_note(folder))
+    assert asked and _noted() == set() and caplog.records == [] and not folder.parent.exists()
+
+
 def test_a_scan_that_comes_back_during_a_removal_is_seen(mv, monkeypatch):
     first, second = _scan("S", "S.1", "S.2")
     db.execute("DELETE FROM series")

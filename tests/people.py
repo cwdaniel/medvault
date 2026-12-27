@@ -49,7 +49,7 @@ def number_from(first):
     """Every kind of record gets numbers of its own from here on (reports from first + 100, items
     from first + 200 ...), so a number looked up as the wrong kind of record finds nothing."""
     tables = ("profiles", "reports", "report_items", "compare_sets", "tags", "measurements",
-              "saved_views", "captures", "chats", "jobs")
+              "saved_views", "captures", "chats", "jobs", "profile_shares")
     with db.conn() as c:
         for n, table in enumerate(tables):
             c.execute("DELETE FROM sqlite_sequence WHERE name=?", (table,))
@@ -82,25 +82,28 @@ def _structures(series):
         meshes.build(series, label_map)
 
 
-def seed_profile(login_id, word):
+def seed_profile(login_id, word, shared_with=None):
     """A new person of this login with one of every kind of record, `word` in every text. Returns
-    their ids. The scans are real files, so every page and picture of them can be asked for."""
+    their ids, and their name. The scans are real files, so every page and picture of them can be
+    asked for. Without a login to share them with, the share waits for one."""
     pid = profile_store.create_profile(word, login_id, {k: f"{word} {k}" for k in db.PROFILE_KEYS})
-    v = {"profile": pid, "study": f"1.2.{pid}.1", "series": f"1.2.{pid}.1.1",
+    v = {"profile": pid, "name": word, "share": share(pid, shared_with, f"{word} friend"),
+         "study": f"1.2.{pid}.1", "series": f"1.2.{pid}.1.1",
          "old_study": f"1.2.{pid}.2", "old_series": f"1.2.{pid}.2.1"}
     for study, series, date in ((v["study"], v["series"], "20250101"),
                                 (v["old_study"], v["old_series"], "20240101")):
         write_series(config.DATA_DIR, study_uid=study, series_uid=series, study_date=date,
                      study_desc=f"MRI BRAIN {word}", series_desc=f"T1 MPRAGE 3D {word}",
-                     volume=phantom(shape=(20, 24, 24), spacing=(2, 2, 2)), spacing=(2, 2, 2))
-        db.execute("UPDATE studies SET profile_id=?, patient_name=?, reason=?, clinical_notes=?, "
-                   "summary=? WHERE study_uid=?", (pid, word, word, word, f"{word} summary", study))
+                     volume=phantom(shape=(20, 24, 24), spacing=(2, 2, 2)), spacing=(2, 2, 2), profile_id=pid)
+        db.execute("UPDATE studies SET patient_name=?, reason=?, clinical_notes=?, summary=? WHERE study_uid=?",
+                   (word, word, word, f"{word} summary", study))
     study, series = v["study"], v["series"]
     db.add_finding(study, series, "vision", f"{word} finding", title="flag", image_index=0)
     db.add_finding(study, series, "totalseg", {"flags": [{"structure": "brain", "note": word}]})
     _structures(series)
     v["compare_set"] = compare_store.create_set("brain", series, [v["old_series"]], "t1_3d", word)
     prepare.prepare_set(v["compare_set"])
+    compare_store.add_compare_finding(v["compare_set"], v["old_series"], "axial", 0, f"{word} comparison")
     at = [20.0, 20.0, 20.0]
     v["tag"] = tag_store.create_tag(study_uid=study, series_uid=series, title=word, note=word,
                                     question=f"{word}?", color="#ef4444", point_lps=at,

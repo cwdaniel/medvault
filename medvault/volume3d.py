@@ -47,7 +47,7 @@ from pathlib import Path
 import numpy as np
 import pydicom
 
-from . import config, db, imaging
+from . import config, db, imaging, removal
 from .importer import _safe
 
 log = logging.getLogger("medvault.volume3d")
@@ -295,6 +295,24 @@ def ensure_volume(uid) -> Path:
     reason = why_not(row)
     if reason:
         raise VolumeUnavailable(reason)
+    try:
+        path = _ensure_volume(uid, row)
+        if _row(uid):
+            return path
+    except Exception:
+        if _row(uid):
+            raise
+    discard([uid])     # deleted while its volume was being made, so that has to go as well
+    raise VolumeUnavailable("the scan was deleted")
+
+
+def discard(uids):
+    """Remove what was made for scans that were deleted meanwhile."""
+    with removal.delete() as (_, files):
+        files += [_dir(uid) for uid in uids]
+
+
+def _ensure_volume(uid, row):
     _dir(uid).mkdir(parents=True, exist_ok=True)
     with lock(uid):
         if _is_ct(row):

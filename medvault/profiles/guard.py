@@ -16,10 +16,11 @@ from .access import Viewer
 
 # Anybody may ask these, signed in or not.
 PUBLIC_ROUTES = {("GET", "/"), ("GET", "/api/health")}
-# These say nothing about any person, so they need a login but no profile, and nothing in the request
-# is checked. /api/folders shows folders on the server.
+# These need a login but no profile, and nothing in the request is checked: they say nothing about any
+# person, or (/api/me) only about those the login may open. /api/folders shows folders on the server.
 SIGNED_IN_ONLY = {("GET", "/api/status"), ("GET", "/api/assistant/status"),
-                  ("GET", "/api/uploads/rules"), ("GET", "/api/folders")}
+                  ("GET", "/api/uploads/rules"), ("GET", "/api/folders"),
+                  ("GET", "/api/me"), ("POST", "/api/profiles")}
 # These may name records of several people at once; each of those people is still checked.
 MULTI_PROFILE = set()
 # The body is a file, which goes to disk piece by piece and is never read here.
@@ -29,13 +30,13 @@ FILE_BODIES = {("PUT", "/api/uploads/{bid}/files"), ("POST", "/api/captures")}
 # study under /api/studies/ and a series everywhere else:
 PATH = {"conv_id": "chat", "set_id": "compare_set", "rid": "report", "iid": "report_item",
         "mid": "measurement", "tag_id": "tag", "vid": "view", "cid": "capture", "bid": "upload",
-        "job_id": "job", "pid": "profile"}
+        "job_id": "job", "pid": "profile", "share_id": "share"}
 # In the query, at the top of a JSON body, and in the body's "context" (what is on screen):
 FIELDS = {"study_uid": "study", "series_uid": "series", "series": "series", "earlier": "series",
           "reference_series_uid": "series", "target_series_uid": "series", "series_uids": "series",
           "earlier_series_uids": "series", "set_id": "compare_set", "tag_id": "tag",
           "measurement_id": "measurement", "view_id": "view", "capture_id": "capture",
-          "conv_id": "chat", "item_ids": "report_item"}
+          "conv_id": "chat", "item_ids": "report_item", "share_id": "share"}
 # Names that mean something at one address only.
 ROUTE_FIELDS = {"/api/tags/order": {"ids": "tag"}}
 
@@ -53,6 +54,13 @@ def not_found(*_):
     """The one answer for "it doesn't exist" and "it isn't yours" (also the app's handler for
     NotFound)."""
     return JSONResponse({"detail": "Not found", "error": "Not found"}, 404)
+
+
+def found(x):
+    """x, or the same answer if it is None: what this was about has been deleted since the check."""
+    if x is None:
+        raise NotFound()
+    return x
 
 
 async def check(request: Request) -> None:
@@ -83,6 +91,15 @@ def viewer(request: Request) -> Viewer:
     if v is None:
         raise HTTPException(401, "Sign in first")
     return v
+
+
+def creator_only(v: Viewer, pid: int, c) -> None:
+    """For what somebody the person is only shared with may not do. Ask on the connection that makes
+    the change, inside its transaction: they may have been handed over or deleted since the check."""
+    if not access.can_open(v, pid, c):
+        raise NotFound()
+    if not access.is_creator(v, pid, c):
+        raise HTTPException(403, "Only the person who added this profile can do that")
 
 
 def current_profile(request: Request) -> int:

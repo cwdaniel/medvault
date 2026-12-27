@@ -13,7 +13,7 @@ from pathlib import Path
 import pydicom
 from pydicom.errors import InvalidDicomError
 
-from . import config, db
+from . import config, db, removal
 
 log = logging.getLogger("medvault.import")
 
@@ -100,20 +100,39 @@ def backfill_demographics():
                    (d["patient_age"], d["patient_sex"], d["patient_birth"], s["study_uid"]))
 
 
+class PersonDeleted(Exception):
+    """The person the scans were for has been deleted."""
+
+
 def import_folder(root, source_label=None, progress=None, *, profile_id):
     """Import every DICOM under `root` into that person's records. Returns {study_uid: n_files}.
 
-    `progress(done, total, message)` is called as it goes."""
+    `progress(done, total, message)` is called as it goes. PersonDeleted if they are deleted
+    meanwhile: then nothing of it stays."""
+    folders = {}      # series -> where its images go
+    try:
+        return _import(root, source_label, progress, profile_id, folders)
+    except Exception:       # whatever it says: copying into a folder that is going fails as well
+        if db.profile_exists(profile_id):
+            raise
+        with removal.delete() as (_, files):     # what was copied since, and is in no table
+            files += folders.values()
+        raise PersonDeleted() from None
+
+
+def _import(root, source_label, progress, profile_id, folders):
     root = Path(root)
     source_label = source_label or str(root)
     files = list(candidate_files(root))
     total = len(files)
     log.info("Scanning %s: %d candidate files", root, total)
     imported = {}
-    series_counts = {}
     for i, f in enumerate(files):
-        if progress and (i % 25 == 0):
-            progress(i, total, f"Scanning {f.name}")
+        if i % 25 == 0:
+            if not db.profile_exists(profile_id):
+                raise PersonDeleted()
+            if progress:
+                progress(i, total, f"Scanning {f.name}")
         ds = read_header(f)
         if ds is None:
             continue
@@ -124,11 +143,12 @@ def import_folder(root, source_label=None, progress=None, *, profile_id):
 
         dest_dir = config.LIBRARY_DIR / _safe(study_uid) / _safe(series_uid)
         dest = dest_dir / (_safe(sop_uid) + ".dcm")
+        folders[series_uid] = dest_dir
         if not dest.exists():
             dest_dir.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(f, dest)
 
-        db.upsert_study(
+        stored = db.upsert_study(
             study_uid,
             profile_id=profile_id,
             patient_name=_str(ds, "PatientName").replace("^", " ").strip(),
@@ -140,17 +160,18 @@ def import_folder(root, source_label=None, progress=None, *, profile_id):
             **_demographics(ds),
         )
         sn = ds.get("SeriesNumber")
-        db.upsert_series(
+        stored = stored and db.upsert_series(
             series_uid, study_uid, dest_dir,
             modality=modality,
             description=_str(ds, "SeriesDescription") or f"Series {sn or ''}".strip(),
             body_part=_str(ds, "BodyPartExamined"),
             series_number=int(sn) if sn not in (None, "") else None,
         )
-        series_counts[series_uid] = dest_dir
+        if not stored and not db.profile_exists(profile_id):
+            raise PersonDeleted()
         imported[study_uid] = imported.get(study_uid, 0) + 1
 
-    for series_uid, d in series_counts.items():
+    for series_uid, d in folders.items():
         db.set_series_count(series_uid, len(list(Path(d).glob("*.dcm"))))
     if progress:
         progress(total, total, f"Imported {sum(imported.values())} images "

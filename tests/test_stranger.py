@@ -39,8 +39,8 @@ def _ask(names, **parts):
 
 
 IDS = ("profile", "study", "series", "old_study", "old_series", "compare_set", "tag", "measurement",
-       "view", "capture", "report", "report_item", "chat", "job", "upload")
-SERIES, STUDY, SET = {"uid": "series"}, {"uid": "study"}, {"set_id": "compare_set"}
+       "view", "capture", "report", "report_item", "chat", "job", "upload", "share")
+SERIES, STUDY, SET, PERSON = {"uid": "series"}, {"uid": "study"}, {"set_id": "compare_set"}, {"pid": "profile"}
 EARLIER = {"params": lambda v: {"earlier": v["old_series"], "i": 5}}
 PNG = {"content": lambda v: PICTURE, "headers": lambda v: {"content-type": "image/png"}}
 PICTURE = b"\x89PNG\r\n\x1a\n" + b"\0\0\0\rIHDR" + b"\0\0\0\x08\0\0\0\x08" + b"\0" * 40
@@ -167,7 +167,17 @@ CASES = {
         _ask({"bid": "upload"}, params=lambda v: {"path": "IM2"}, content=lambda v: b"x" * 300),
     ("POST", "/api/uploads/{bid}/import"): _ask({"bid": "upload"}, json=lambda v: {"auto_analyze": False}),
     ("DELETE", "/api/uploads/{bid}"): _path(bid="upload"),
+    # the person themselves
+    ("PUT", "/api/profiles/{pid}"): _ask(PERSON, json=lambda v: {"name": "x"}),
+    ("DELETE", "/api/profiles/{pid}"): _ask(PERSON, json=lambda v: {"name": v.get("name")}),
+    ("GET", "/api/profiles/{pid}/shares"): _path(**PERSON),
+    ("POST", "/api/profiles/{pid}/shares"): _ask(PERSON, json=lambda v: {"username": "somebody"}),
+    ("DELETE", "/api/profiles/{pid}/shares/{share_id}"): _path(**PERSON, share_id="share"),
+    ("POST", "/api/profiles/{pid}/hand-over"): _ask(PERSON, json=lambda v: {"share_id": v["share"]}),
+    ("POST", "/api/profiles/{pid}/leave"): _path(**PERSON),
 }
+LEAVE = ("POST", "/api/profiles/{pid}/leave")
+CREATOR_ONLY = {(m, p) for m, p in CASES if p.startswith("/api/profiles/")} - {("PUT", "/api/profiles/{pid}"), LEAVE}
 
 ITEMS = ("POST", "/api/reports/{rid}/items")
 ITEM = ("PUT", "/api/reports/{rid}/items/{iid}")
@@ -216,7 +226,6 @@ about_a_record = pytest.mark.parametrize(
     "route, make", [c for c in ALL if ids_in(c[1])], ids=[n for n, c in zip(NAMES, ALL) if ids_in(c[1])])
 only_names_a_person = pytest.mark.parametrize(
     "route, make", [c for c in ALL if not ids_in(c[1])], ids=[n for n, c in zip(NAMES, ALL) if not ids_in(c[1])])
-every_case = pytest.mark.parametrize("route, make", ALL, ids=NAMES)
 
 
 def call(client, route, args, profile=None):
@@ -240,9 +249,9 @@ def prepared(tmp_path_factory):
         mp.setattr(prepare, "edge_quality", lambda *a, **k: (1.0, 1.0))
         imaging._index_cache.clear()
         db.init()
-        logins = {name: add_login(name) for name in ("victim", *STRANGERS)}
+        logins = {name: add_login(name) for name in ("victim", "shared", *STRANGERS)}
         number_from(100)
-        victim = seed_profile(logins["victim"], SECRET)
+        victim = seed_profile(logins["victim"], SECRET, logins["shared"])
         own = seed_profile(logins["never"], OTHER)
         db.execute("DELETE FROM profile_shares WHERE id=?", (share(victim["profile"], logins["taken away"]),))
         share(own["profile"], logins["taken away"])         # somebody else's records they may see
@@ -419,17 +428,28 @@ def test_signed_out_gets_401(two_logins, route, make):
 
 # ---- and the people who may ------------------------------------------------------------------------
 
-@every_case
-def test_own_records_still_work(two_logins, route, make):
-    """Also what makes the tests above worth something: these are requests that get an answer."""
+@pytest.mark.parametrize("route, make, who", [
+    pytest.param(route, make, who, id=f"{label} {who}") for label, (route, make) in zip(NAMES, ALL)
+    for who in ("victim", "shared") if not (route in CREATOR_ONLY if who == "shared" else route == LEAVE)])
+def test_own_records_still_work(two_logins, route, make, who):
+    """Also what makes the tests above worth something: these are requests that get an answer. Whoever
+    a person is shared with can do the same, except for what only the creator may."""
     victim = two_logins.victim
-    c = login_client(two_logins.logins["victim"])
+    c = login_client(two_logins.logins[who])
     if route[0] == "GET" and ids_in(make):   # a picture on a page can't send the header
         plain = call(c, route, make(victim))
         assert plain.status_code == 200, plain.text
     r = call(c, route, make(victim), victim["profile"])
     assert r.status_code == 200, r.text
     assert OTHER not in r.text
+
+
+@pytest.mark.parametrize("route", sorted(CREATOR_ONLY), ids=[f"{m} {p}" for m, p in sorted(CREATOR_ONLY)])
+def test_a_shared_login_may_not_do_what_only_the_creator_may(two_logins, route):
+    for profile in (two_logins.victim["profile"], None):
+        r = ask_as_stranger(two_logins, "shared", route, CASES[route](two_logins.victim), profile)
+        assert r.status_code == 403
+        assert r.json() == {"detail": "Only the person who added this profile can do that"}
 
 
 @pytest.mark.parametrize("route", ["/api/studies", "/api/profile", "/api/chats", "/api/jobs", "/api/reports",
@@ -488,6 +508,6 @@ def test_an_uploaded_folder_becomes_the_second_persons(two_logins):
 def test_the_made_up_ids_are_made_up(two_logins):
     assert uuid.UUID(MADE_UP["upload"])
     for kind in ("study", "series", "compare_set", "tag", "measurement", "view", "capture", "report",
-                 "report_item", "chat", "job", "upload", "profile"):
+                 "report_item", "chat", "job", "upload", "share", "profile"):
         assert guard.access.profile_of(kind, MADE_UP[kind]) is None
         assert guard.access.profile_of(kind, two_logins.victim[kind]) == two_logins.victim["profile"]

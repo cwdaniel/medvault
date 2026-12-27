@@ -49,17 +49,21 @@ def _update(table, where_sql, where_args, fields):
 
 def create_set(region, reference_uid, earlier_uids, kind, seq):
     """The comparison belongs to the reference series' person; ValueError if another series
-    in it is somebody else's."""
-    pid = db.profile_of_series(reference_uid)
-    if {db.profile_of_series(u) for u in earlier_uids} - {None, pid}:
-        raise ValueError("These scans belong to different people, so they can't be compared")
-    sid = db.execute(
-        "INSERT INTO compare_sets (region, seq, kind, reference_series_uid, status, created_at, "
-        "profile_id) VALUES (?,?,?,?,?,?,?)",
-        (region, seq, kind, reference_uid, "queued", time.time(), pid))
-    for uid in earlier_uids:
-        db.execute("INSERT INTO compare_members (set_id, series_uid, status) VALUES (?,?,?)",
-                   (sid, uid, "queued"))
+    in it is somebody else's. None (nothing stored) if one of the scans has been deleted."""
+    with db.conn() as c:
+        c.execute("BEGIN IMMEDIATE")     # so a delete can't slip in between the check and the rows
+        pid, *others = (db.profile_of_series(u, c) for u in (reference_uid, *earlier_uids))
+        if None in (pid, *others):
+            return None
+        if set(others) - {pid}:
+            raise ValueError("These scans belong to different people, so they can't be compared")
+        sid = db.insert_for_profile("compare_sets", {
+            "region": region, "seq": seq, "kind": kind, "reference_series_uid": reference_uid,
+            "status": "queued", "created_at": time.time(), "profile_id": pid}, c)
+        if sid is None:
+            return None
+        c.executemany("INSERT INTO compare_members (set_id, series_uid, status) VALUES (?,?,'queued')",
+                      [(sid, uid) for uid in earlier_uids])
     return sid
 
 
@@ -148,9 +152,10 @@ def add_compare_finding(set_id, earlier_uid, plane, index, text):
 # ---- reports ----------------------------------------------------------------
 
 def create_report(pid, title):
+    """None (nothing stored) if the person has been deleted."""
     now = time.time()
-    return db.execute("INSERT INTO reports (title, created_at, updated_at, profile_id) "
-                      "VALUES (?,?,?,?)", (title, now, now, pid))
+    return db.insert_for_profile("reports", {"title": title, "created_at": now, "updated_at": now,
+                                             "profile_id": pid})
 
 
 def _items(report_id):
@@ -211,6 +216,7 @@ def _check_owner(report_id, fields):
 
 
 def add_item(report_id, **fields):
+    """None (nothing stored) if the report has been deleted."""
     _check(fields, ITEM_FIELDS)
     _check_owner(report_id, fields)
     f = _enc(fields)
@@ -218,9 +224,7 @@ def add_item(report_id, **fields):
         f["position"] = (db.one("SELECT COALESCE(MAX(position), -1) + 1 AS p FROM report_items "
                                 "WHERE report_id=?", (report_id,)) or {"p": 0})["p"]
     f["report_id"] = report_id
-    cols = list(f)
-    iid = db.execute(f"INSERT INTO report_items ({', '.join(cols)}) "
-                     f"VALUES ({', '.join('?' * len(cols))})", [f[c] for c in cols])
+    iid = db.insert_while("reports", "id", report_id, "report_items", f)
     _touch(report_id)
     return iid
 

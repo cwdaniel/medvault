@@ -1,8 +1,10 @@
+from helpers import add_scans
 from medvault import db
 from medvault.compare import store
 
 
 def test_set_roundtrip(mv):
+    add_scans("R", "E1")
     sid = store.create_set("brain", "R", ["E1"], "same", "flair")
     s = store.get_set(sid)
     assert s["reference_series_uid"] == "R"

@@ -7,7 +7,7 @@ import pytest
 
 from medvault import config, imaging
 from medvault.compare import store
-from helpers import phantom, write_series
+from helpers import add_scans, phantom, write_series
 
 
 @pytest.fixture(autouse=True)
@@ -95,6 +95,7 @@ def test_extra_sets_and_deletes_tags(mv):
 
 
 def test_store_json_update_and_delete(mv):
+    add_scans("R", "E1", "E2")
     sid = store.create_set("brain", "R", ["E1", "E2"], "same", "t1")
     store.update_member(sid, "E1", info={"a": [1, 2]}, status="done", auto_quality=0.8)
     m = store.get_set(sid)["members"]

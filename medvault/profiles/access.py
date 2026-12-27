@@ -28,6 +28,7 @@ _PROFILE_OF = {
     "chat": "SELECT profile_id FROM chats WHERE id=?",
     "job": "SELECT profile_id FROM jobs WHERE id=?",
     "upload": "SELECT profile_id FROM upload_batches WHERE id=?",
+    "share": "SELECT profile_id FROM profile_shares WHERE id=?",
     "profile": "SELECT id FROM profiles WHERE id=?",
 }
 _TEXT = ("study", "series", "upload")     # the rest are numbered
@@ -76,7 +77,7 @@ def can_open(v: Viewer, pid: int, c=None) -> bool:
 
 
 def is_creator(v: Viewer, pid: int, c=None) -> bool:
-    """May rename, share, hand over and delete them. With login off that is whoever is at this PC."""
+    """May share, hand over and delete them. With login off that is whoever is at this PC."""
     with db.using(c) as c:
         return bool(c.execute("SELECT 1 FROM profiles WHERE id=? AND (? OR creator_login_id=?)",
                               (pid, v.everyone, v.login_id)).fetchone())

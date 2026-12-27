@@ -347,51 +347,72 @@ def execute(sql, args=()):
 # ---- studies / series -------------------------------------------------------
 
 def upsert_study(study_uid, *, profile_id, dicom_uid=None, **f):
-    """A study that is already there keeps its owner."""
-    existing = one("SELECT study_uid, modalities FROM studies WHERE study_uid=?", (study_uid,))
-    if existing:
-        mods = set(filter(None, (existing["modalities"] or "").split(",")))
-        if f.get("modalities"):
-            mods |= set(f["modalities"].split(","))
-        execute("UPDATE studies SET modalities=?, patient_age=COALESCE(patient_age, ?), "
-                "patient_sex=COALESCE(patient_sex, ?), patient_birth=COALESCE(patient_birth, ?) "
-                "WHERE study_uid=?", (",".join(sorted(mods)), f.get("patient_age"),
-                                      f.get("patient_sex"), f.get("patient_birth"), study_uid))
-        return
-    execute(
-        "INSERT INTO studies (study_uid, patient_name, patient_id, study_date, description, "
-        "modalities, source, imported_at, patient_age, patient_sex, patient_birth, profile_id, "
-        "dicom_uid) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        (study_uid, f.get("patient_name"), f.get("patient_id"), f.get("study_date"),
-         f.get("description"), f.get("modalities"), f.get("source"), time.time(),
-         f.get("patient_age"), f.get("patient_sex"), f.get("patient_birth"), profile_id,
-         dicom_uid or study_uid),
-    )
+    """A study that is already there keeps its owner. False (nothing stored) if the person has been
+    deleted."""
+    with conn() as c:
+        c.execute("BEGIN IMMEDIATE")     # so a delete can't slip in between the check and the row
+        if not profile_exists(profile_id, c):
+            return False
+        existing = c.execute("SELECT modalities FROM studies WHERE study_uid=?", (study_uid,)).fetchone()
+        if existing:
+            mods = set(filter(None, (existing["modalities"] or "").split(",")))
+            if f.get("modalities"):
+                mods |= set(f["modalities"].split(","))
+            c.execute("UPDATE studies SET modalities=?, patient_age=COALESCE(patient_age, ?), "
+                      "patient_sex=COALESCE(patient_sex, ?), patient_birth=COALESCE(patient_birth, ?) "
+                      "WHERE study_uid=?", (",".join(sorted(mods)), f.get("patient_age"),
+                                            f.get("patient_sex"), f.get("patient_birth"), study_uid))
+            return True
+        c.execute(
+            "INSERT INTO studies (study_uid, patient_name, patient_id, study_date, description, "
+            "modalities, source, imported_at, patient_age, patient_sex, patient_birth, profile_id, "
+            "dicom_uid) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (study_uid, f.get("patient_name"), f.get("patient_id"), f.get("study_date"),
+             f.get("description"), f.get("modalities"), f.get("source"), time.time(),
+             f.get("patient_age"), f.get("patient_sex"), f.get("patient_birth"), profile_id,
+             dicom_uid or study_uid),
+        )
+        return True
+
+
+def insert_while(owners, key, value, table, fields, c=None):
+    """Insert a row about something in the table `owners`; returns its id, or None (nothing stored)
+    if that has been deleted. One statement, so a delete can't slip in between the check and the
+    insert."""
+    cols = list(fields)
+    with using(c) as c:
+        cur = c.execute(
+            f"INSERT INTO {table} ({', '.join(cols)}) SELECT {', '.join('?' * len(cols))} "
+            f"WHERE EXISTS (SELECT 1 FROM {owners} WHERE {key}=?)", [*fields.values(), value])
+        return cur.lastrowid if cur.rowcount else None
 
 
 def insert_for_study(table, fields):
-    """Insert a row about a study; returns its id, or None (nothing stored) if the study has been
-    deleted. One statement, so a delete can't slip in between the check and the insert."""
-    cols = list(fields)
-    with conn() as c:
-        cur = c.execute(
-            f"INSERT INTO {table} ({', '.join(cols)}) SELECT {', '.join('?' * len(cols))} "
-            "WHERE EXISTS (SELECT 1 FROM studies WHERE study_uid=?)",
-            [*[fields[k] for k in cols], fields.get("study_uid")])
-        return cur.lastrowid if cur.rowcount else None
+    return insert_while("studies", "study_uid", fields.get("study_uid"), table, fields)
+
+
+def insert_for_profile(table, fields, c=None):
+    return insert_while("profiles", "id", fields.get("profile_id"), table, fields, c)
 
 
 def study_exists(study_uid):
     return bool(one("SELECT 1 x FROM studies WHERE study_uid=?", (study_uid,)))
 
 
+def profile_exists(pid, c=None):
+    with using(c) as c:
+        return bool(c.execute("SELECT 1 FROM profiles WHERE id=?", (pid,)).fetchone())
+
+
 def profile_of_study(study_uid):
     return (one("SELECT profile_id FROM studies WHERE study_uid=?", (study_uid,)) or {}).get("profile_id")
 
 
-def profile_of_series(series_uid):
-    return (one("SELECT st.profile_id FROM series s JOIN studies st ON st.study_uid = s.study_uid "
-                "WHERE s.series_uid=?", (series_uid,)) or {}).get("profile_id")
+def profile_of_series(series_uid, c=None):
+    with using(c) as c:
+        row = c.execute("SELECT st.profile_id FROM series s JOIN studies st ON st.study_uid = s.study_uid "
+                        "WHERE s.series_uid=?", (series_uid,)).fetchone()
+    return row and row[0]
 
 
 # ---- patient profile ----------------------------------------------------------
@@ -400,14 +421,15 @@ PROFILE_KEYS = ("dob", "sex", "conditions", "medications", "allergies", "surgeri
 
 
 def upsert_series(series_uid, study_uid, path, **f):
-    if one("SELECT series_uid FROM series WHERE series_uid=?", (series_uid,)):
-        return
-    execute(
-        "INSERT INTO series (series_uid, study_uid, modality, description, body_part, "
-        "series_number, path, dicom_uid) VALUES (?,?,?,?,?,?,?,?)",
-        (series_uid, study_uid, f.get("modality"), f.get("description"), f.get("body_part"),
-         f.get("series_number"), str(path), f.get("dicom_uid") or series_uid),
-    )
+    """False (nothing stored) if the study, or the person it is of, has been deleted."""
+    if one("SELECT 1 x FROM series WHERE series_uid=?", (series_uid,)):
+        return True
+    of_somebody = "studies st JOIN profiles p ON p.id = st.profile_id"
+    return insert_while(of_somebody, "st.study_uid", study_uid, "series", {
+        "series_uid": series_uid, "study_uid": study_uid, "modality": f.get("modality"),
+        "description": f.get("description"), "body_part": f.get("body_part"),
+        "series_number": f.get("series_number"), "path": str(path),
+        "dicom_uid": f.get("dicom_uid") or series_uid}) is not None
 
 
 def set_series_count(series_uid, n):
@@ -437,11 +459,11 @@ def clear_findings(series_uid, kinds):
 # ---- jobs -------------------------------------------------------------------
 
 def new_job(kind, target, message="Queued", *, profile_id, study_uid=None):
+    """None (nothing stored) if the person has been deleted."""
     now = time.time()
-    return execute(
-        "INSERT INTO jobs (kind, target, status, message, created_at, updated_at, profile_id, "
-        "study_uid) VALUES (?,?,?,?,?,?,?,?)",
-        (kind, target, "queued", message, now, now, profile_id, study_uid))
+    return insert_for_profile("jobs", {
+        "kind": kind, "target": target, "status": "queued", "message": message, "created_at": now,
+        "updated_at": now, "profile_id": profile_id, "study_uid": study_uid})
 
 
 def update_job(job_id, status=None, message=None, progress=None):
@@ -458,8 +480,9 @@ def update_job(job_id, status=None, message=None, progress=None):
 
 # ---- chats ------------------------------------------------------------------
 
-def new_chat(pid):
-    return execute("INSERT INTO chats (profile_id, created_at) VALUES (?,?)", (pid, time.time()))
+def new_chat(pid, c=None):
+    """None (nothing stored) if the person has been deleted."""
+    return insert_for_profile("chats", {"profile_id": pid, "created_at": time.time()}, c)
 
 
 def chat(conv_id):
@@ -468,13 +491,14 @@ def chat(conv_id):
 
 def save_turn(pid, conv_id, messages):
     """Store one question and answer, as (role, content, created_at, meta) rows, and return the
-    conversation's number (a new one when conv_id is None). Nothing is stored if the chat was
-    deleted while the AI was answering."""
-    if conv_id is None:
-        conv_id = new_chat(pid)
+    conversation's number (a new one when conv_id is None). Nothing is stored if the chat, or the
+    person, was deleted while the AI was answering."""
     with conn() as c:
         c.execute("BEGIN IMMEDIATE")  # so a delete can't slip in between the check and the rows
-        if c.execute("SELECT 1 FROM chats WHERE id=? AND profile_id=?", (conv_id, pid)).fetchone():
+        if conv_id is None:
+            conv_id = new_chat(pid, c)
+        if c.execute("SELECT 1 FROM chats JOIN profiles p ON p.id = profile_id WHERE chats.id=? AND p.id=?",
+                     (conv_id, pid)).fetchone():
             c.executemany("INSERT INTO chat_messages(conv_id, role, content, created_at, meta) "
                           "VALUES (?,?,?,?,?)", [(conv_id, *m) for m in messages])
     return conv_id
