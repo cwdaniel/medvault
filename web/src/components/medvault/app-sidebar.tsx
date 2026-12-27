@@ -9,8 +9,10 @@ import {
   SidebarHeader, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarRail, useSidebar,
 } from "@/components/ui/sidebar"
 import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
 import { fmtDate } from "@/lib/api"
 import { cn } from "@/lib/utils"
+import { Account, PersonSwitcher } from "./people"
 import { useMV } from "./store"
 
 export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
@@ -29,6 +31,7 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
               <span className="text-base font-semibold">Med<span className="text-info">Vault</span></span>
             </SidebarMenuButton>
           </SidebarMenuItem>
+          <SidebarMenuItem><PersonSwitcher /></SidebarMenuItem>
         </SidebarMenu>
       </SidebarHeader>
 
@@ -61,7 +64,7 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
               </SidebarMenuItem>
               <SidebarMenuItem>
                 <SidebarMenuButton onClick={go(() => setDialog("profile"))}>
-                  <HeartPulseIcon /> <span>My health info</span>
+                  <HeartPulseIcon /> <span>Health info</span>
                 </SidebarMenuButton>
               </SidebarMenuItem>
               <SidebarMenuItem>
@@ -116,12 +119,14 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
               <div className="flex items-center gap-1.5">
                 {j.status === "running" || j.status === "queued" ? <LoaderIcon className="size-3 animate-spin text-info" />
                   : j.status === "error" ? <CircleAlertIcon className="size-3 text-destructive" />
+                  : j.status === "asking" ? <CircleAlertIcon className="size-3 text-flag" />
                   : <CheckIcon className="size-3 text-ok" />}
                 <span className="truncate font-medium">{j.kind === "import" ? "Import" : j.kind === "compare" ? "Compare" : "AI"}: {j.target}</span>
               </div>
               <div className={cn("mt-0.5 line-clamp-2 break-words text-muted-foreground", j.status === "error" && "text-destructive")} title={j.message}>
                 {j.message}
               </div>
+              {j.status === "asking" && <Button size="sm" variant="outline" className="mt-1 h-7" onClick={go(() => setDialog("whose"))}>Say whose scans these are</Button>}
               {(j.status === "running" || j.status === "queued") && (
                 <div className="mt-1 h-1 overflow-hidden rounded bg-muted">
                   <div className="h-full bg-info transition-all" style={{ width: `${Math.round(j.progress * 100)}%` }} />
@@ -131,6 +136,7 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
           ))}
           {!jobs.length && <div className="text-xs text-muted-foreground">Nothing yet</div>}
         </div>
+        <Account />
       </SidebarFooter>
       <SidebarRail />
     </Sidebar>

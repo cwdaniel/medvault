@@ -4,6 +4,7 @@
 // scanner, coloured older = blue / newer = amber) above a black stage of stacked images.
 // Scrolling and right-drag are handled by the parent so every pane moves together.
 
+import { request } from "@/lib/api"
 import * as React from "react"
 import { cn } from "@/lib/utils"
 
@@ -45,7 +46,7 @@ export function ComparePane({ labels, layers, corner, footer, className }: {
   const [failed, setFailed] = React.useState<{ src: string; msg: string } | null>(null)
   const broken = failed && layers.some((l) => l.src === failed.src) ? failed.msg : null
   const onError = (src: string) => {
-    fetch(src)
+    request(src)
       .then(async (r) => {
         if (r.ok) return "This image didn't load. Scroll to try again."
         if (r.status === 409) return "Still preparing… this image appears when the alignment has finished."

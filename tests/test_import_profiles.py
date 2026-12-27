@@ -2042,3 +2042,15 @@ def test_server_folders_are_for_the_server_owner(two_logins, cd):
 def test_without_login_whoever_is_here_may_use_folders(dad, cd):
     assert api_client().get("/api/folders", params={"path": str(cd)}).status_code == 200
     assert api_client().post("/api/import", json={"path": str(cd)}).status_code == 200
+
+
+def test_an_import_that_asks_stays_in_the_list(mv):
+    """The page shows the latest jobs only, but nobody could answer a question that isn't there."""
+    asking = db.execute("INSERT INTO jobs (profile_id, kind, target, status, message, progress, created_at) "
+                        "VALUES (1, 'import', 'Disc', 'asking', '', 0, 0)")
+    for n in range(20):
+        db.execute("INSERT INTO jobs (profile_id, kind, target, status, message, progress, created_at) "
+                   "VALUES (1, 'analyze', 'x', 'done', '', 1, ?)", (n,))
+    listed = [j["id"] for j in jobs.recent(1, 15)]
+    assert len(listed) == 15 and listed[1:] == sorted(listed[1:], reverse=True)
+    assert db.one("SELECT status FROM jobs WHERE id=?", (listed[0],))["status"] == "asking", asking

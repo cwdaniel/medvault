@@ -583,8 +583,8 @@ def _mesh_worker():
 
 def recent(pid, limit):
     """That person's latest jobs. A queued one stuck behind somebody else's (each kind has its
-    own worker) says so, and nothing more about theirs."""
-    jobs = db.rows("SELECT * FROM jobs WHERE profile_id=? ORDER BY id DESC LIMIT ?", (pid, limit))
+    own worker) says so, and nothing more about theirs. One that asks something comes first."""
+    jobs = db.rows("SELECT * FROM jobs WHERE profile_id=? ORDER BY status='asking' DESC, id DESC LIMIT ?", (pid, limit))
     ahead = {r["kind"] for r in db.rows(
         "SELECT kind FROM jobs WHERE status='running' AND profile_id IS NOT ?", (pid,))}
     for j in jobs:

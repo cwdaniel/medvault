@@ -7,7 +7,7 @@
 // winding the backend wrote stays outward.
 
 import * as THREE from "three"
-import { seriesUrl } from "@/lib/api"
+import { seriesUrl, request } from "@/lib/api"
 import { fadeGain, type OnlyMode } from "../show-only"
 import type { MapKind } from "./state"
 import { taubin } from "./surface-nets"
@@ -40,7 +40,7 @@ export async function fetchMeshes(uid: string, map: MapKind, signal: AbortSignal
   for (let attempt = 0; attempt < 4; attempt++) {
     let index: MeshIndex | null = null
     while (!index) {
-      const r = await fetch(`${base}.json`, { signal, cache: "no-store" })
+      const r = await request(`${base}.json`, { signal, cache: "no-store" })
       if (r.status === 202) {
         const j = await r.json().catch(() => ({}))
         if (typeof j?.job_id === "number") onBuilding?.(j.job_id)
@@ -50,7 +50,7 @@ export async function fetchMeshes(uid: string, map: MapKind, signal: AbortSignal
       if (!r.ok) throw new MeshesUnavailable(await errorText(r))
       index = await r.json() as MeshIndex
     }
-    const b = await fetch(`${base}.bin?v=${encodeURIComponent(index.build_id)}`, { signal })
+    const b = await request(`${base}.bin?v=${encodeURIComponent(index.build_id)}`, { signal })
     if (b.status === 409) continue
     if (!b.ok) throw new MeshesUnavailable(await errorText(b))
     return { index, bin: await b.arrayBuffer() }

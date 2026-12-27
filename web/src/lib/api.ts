@@ -106,9 +106,11 @@ export type Job = {
   id: number
   kind: "import" | "analyze" | "compare"
   target: string
-  status: "queued" | "running" | "done" | "error"
+  status: "queued" | "running" | "done" | "error" | "asking"
   message: string
   progress: number
+  /** an import that asks whose scans these are (status asking): everybody it found and isn't sure about */
+  question: { key: string; name?: string; birth?: string; images: number }[] | null
 }
 
 export type Profile = Record<"dob" | "sex" | "conditions" | "medications" | "allergies" | "surgeries" | "family" | "other", string> & {
@@ -137,8 +139,23 @@ export class ApiError extends Error {
 /** true only when the server said the thing is gone (404) — not for a network or server error */
 export const isNotFound = (e: unknown) => e instanceof ApiError && e.status === 404
 
+let person: number | null = null
+/** from now on every request is about this person's records (people.tsx) */
+export const setPerson = (id: number | null) => { person = id }
+
+/** fetch() for everything under /api: says whose records it is about, and goes to the sign-in page
+ * when nobody is signed in (any more). */
+export async function request(url: string, opts: RequestInit = {}): Promise<Response> {
+  const headers = new Headers(opts.headers)
+  // the list of people, and what is done to one of them, isn't about whoever is open
+  if (person != null && !/^\/api\/(me|profiles|sign-out)\b/.test(url)) headers.set("X-Profile", String(person))
+  const r = await fetch(url, { ...opts, headers })
+  if (r.status === 401) location.assign(new URL(`/login?next=${encodeURIComponent(location.pathname + location.search + location.hash)}`, location.origin))
+  return r
+}
+
 export async function api<T = unknown>(url: string, opts: RequestInit = {}): Promise<T> {
-  const r = await fetch(url, { headers: { "Content-Type": "application/json" }, ...opts })
+  const r = await request(url, { headers: { "Content-Type": "application/json" }, ...opts })
   const j = await r.json().catch(() => ({}))
   if (!r.ok) throw new ApiError(j.detail || j.error || r.statusText || `HTTP ${r.status}`, r.status)
   return j as T

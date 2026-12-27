@@ -2,7 +2,7 @@
 // as tools start and finish, then {"done": …} (or {"error": …}). The reply's `ops` are view
 // commands the store executes (store.tsx runOps).
 
-import { ApiError } from "@/lib/api"
+import { ApiError, request } from "@/lib/api"
 
 export type AssistantStep = {
   tool: string
@@ -53,7 +53,7 @@ export async function sendAssistant(
   onStep: (s: AssistantStep) => void,
   signal?: AbortSignal,
 ): Promise<AssistantReply> {
-  const r = await fetch("/api/assistant/chat", {
+  const r = await request("/api/assistant/chat", {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal,
   })
   if (!r.ok) {

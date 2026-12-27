@@ -23,7 +23,7 @@ export type View =
   | { kind: "appointment"; reportId: number }
   /** the three.js fly-through view of one series (#fly/<series uid>) */
   | { kind: "fly"; seriesUid: string }
-export type Dialogs = "profile" | "details" | "import" | null
+export type Dialogs = "profile" | "details" | "import" | "whose" | null
 export type Tab = "assistant" | "notes" | "organs" | "ask" | "tags" | "measure" | "info"
 
 /** the point the user last clicked on the scan (3D: the picked / crosshair point in LPS mm;
@@ -132,6 +132,9 @@ type MV = {
   reloadStudies: () => Promise<void>
   closeStudy: () => void
 }
+
+/** what the page asks by itself doesn't count as using MedVault, or nobody would ever be signed out */
+const UNASKED = { headers: { "X-Background": "1" } }
 
 const Ctx = React.createContext<MV | null>(null)
 export const useMV = () => {
@@ -398,12 +401,13 @@ export function MVProvider({ children }: { children: React.ReactNode }) {
 
   // ---- polling ----------------------------------------------------------------
   const lastSig = React.useRef("")
+  const asked = React.useRef(new Set<number>())   // imports whose question was shown already
   React.useEffect(() => {
     let alive = true
-    const loadStatus = async () => { try { const s = await api<Status>("/api/status"); if (alive) setStatus(s) } catch {} }
+    const loadStatus = async () => { try { const s = await api<Status>("/api/status", UNASKED); if (alive) setStatus(s) } catch {} }
     const loadJobs = async () => {
       let js: Job[]
-      try { js = await api<Job[]>("/api/jobs") } catch { return }
+      try { js = await api<Job[]>("/api/jobs", UNASKED) } catch { return }
       if (!alive) return
       const sig = JSON.stringify(js.map((j) => [j.id, j.status, j.message, Math.round(j.progress * 100)]))
       if (sig === lastSig.current) return
@@ -411,6 +415,8 @@ export function MVProvider({ children }: { children: React.ReactNode }) {
       const finished = before && js.some((j) => j.status === "done" && !before.includes(`[${j.id},"done"`))
       lastSig.current = sig
       setJobs(js)
+      const asking = js.find((j) => j.status === "asking" && !asked.current.has(j.id))
+      if (asking) { asked.current.add(asking.id); setDialog((d) => d ?? "whose") }
       if (js.some((j) => j.kind === "compare")) setCompareTick((t) => t + 1)
       reloadStudies()
       // (not out of the Fly view: its own surface-building job finishing must not switch views)

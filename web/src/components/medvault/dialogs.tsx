@@ -8,8 +8,9 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
 import { Checkbox } from "@/components/ui/checkbox"
-import { api, enc, post, type Profile } from "@/lib/api"
+import { api, enc, post, type Job, type Profile } from "@/lib/api"
 import { filterFiles, uploadFolder, type UploadRules } from "@/lib/upload"
+import { usePeople } from "./people"
 import { useMV } from "./store"
 
 function Field({ label, hint, children }: { label: string; hint?: React.ReactNode; children: React.ReactNode }) {
@@ -26,6 +27,7 @@ type Key = (typeof KEYS)[number]
 
 export function ProfileDialog() {
   const { dialog, setDialog, study, openStudy } = useMV()
+  const { person } = usePeople()
   const open = dialog === "profile"
   const [p, setP] = React.useState<Profile | null>(null)
   const [v, setV] = React.useState<Record<Key, string>>(Object.fromEntries(KEYS.map((k) => [k, ""])) as Record<Key, string>)
@@ -45,7 +47,7 @@ export function ProfileDialog() {
     <Dialog open={open} onOpenChange={(o) => !o && setDialog(null)}>
       <DialogContent className="max-h-[90vh] overflow-auto sm:max-w-2xl">
         <DialogHeader>
-          <DialogTitle>My health info</DialogTitle>
+          <DialogTitle>Health info: {person.name}</DialogTitle>
           <DialogDescription>
             Given to the AI as background when it reads your images, writes summaries and answers questions. Leave anything blank.
             Stays on this PC, in <b>{p?.data_dir}</b>.
@@ -128,7 +130,9 @@ const LAST_FOLDER_KEY = "mv-import-folder"
  *  and sub-folders, or type a path; folders that look like they hold DICOM files are marked. */
 export function ImportDialog() {
   const { dialog, setDialog } = useMV()
+  const { me, person } = usePeople()
   const open = dialog === "import"
+  const browse = me.server_owner   // folders on the server: only for whoever runs it
   const [auto, setAuto] = React.useState(true)
   const [cur, setCur] = React.useState("")          // folder being shown ("" = drives)
   const [typed, setTyped] = React.useState("")      // the path box (follows cur, user can edit)
@@ -158,12 +162,12 @@ export function ImportDialog() {
 
   // on open: start where the last import came from (per browser), else the drives
   React.useEffect(() => {
-    if (!open) return
+    if (!open || !browse) return
     let start = ""
     try { start = localStorage.getItem(LAST_FOLDER_KEY) || "" } catch { /* private window etc. */ }
     const t = setTimeout(() => { void show(start) }, 0)   // after this render, not during the effect
     return () => clearTimeout(t)
-  }, [open, show])
+  }, [open, browse, show])
 
   // a remembered folder that this server can't see (e.g. a Windows path, now running in Docker):
   // fall back to the top level instead of showing an error
@@ -252,7 +256,7 @@ export function ImportDialog() {
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>Import a folder of scans</DialogTitle>
-          <DialogDescription>Pick the folder that holds the images (a copied CD, a USB stick, a download). Everything inside it is imported, sub-folders included.</DialogDescription>
+          <DialogDescription>Pick the folder that holds the images (a copied CD, a USB stick, a download). Everything inside it is imported, sub-folders included. The scans go to <b>{person.name}</b>.</DialogDescription>
         </DialogHeader>
         <div className="grid gap-2">
           <Label className="text-[13px]">Upload a folder from this computer</Label>
@@ -281,6 +285,7 @@ export function ImportDialog() {
               <p className="text-[12.5px] text-muted-foreground">{sent.done.toLocaleString()} / {sent.total.toLocaleString()} files</p>
             </div>
           )}
+          {browse && <>
           <div className="my-1 flex items-center gap-2 text-[12px] text-muted-foreground">
             <div className="h-px flex-1 bg-border" />or browse folders MedVault can see<div className="h-px flex-1 bg-border" />
           </div>
@@ -304,6 +309,7 @@ export function ImportDialog() {
             {!listing && <p className="p-3 text-muted-foreground">Loading…</p>}
           </div>
           {here && <p className="text-[12.5px] text-muted-foreground">{here}</p>}
+          </>}
           <div className="flex items-center gap-2">
             <Checkbox id="auto" checked={auto} disabled={uploading} onCheckedChange={(v) => setAuto(!!v)} />
             <Label htmlFor="auto" className="text-[13px] font-normal">Run AI automatically after import</Label>
@@ -321,5 +327,74 @@ export function ImportDialog() {
         </DialogFooter>
       </DialogContent>
     </Dialog>
+  )
+}
+
+/** An import found scans that may not be the open person's: whose are they? */
+export function WhoseScansDialog() {
+  const { dialog, setDialog, jobs } = useMV()
+  const job = jobs.find((j) => j.status === "asking" && j.question)
+  return (
+    <Dialog open={dialog === "whose" && !!job} onOpenChange={(o) => !o && setDialog(null)}>
+      {job && <WhoseScans key={job.id} id={job.id} asked={job.question!} />}
+    </Dialog>
+  )
+}
+
+const LEAVE_OUT = "leave", NEW = "new"
+const isoDate = (d?: string) => (d?.length === 8 ? `${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6)}` : "")
+
+function WhoseScans({ id, asked }: { id: number; asked: NonNullable<Job["question"]> }) {
+  const { setDialog } = useMV()
+  const { me, reload } = usePeople()
+  const [busy, setBusy] = React.useState(false)
+  // somebody born that day is a good first guess
+  const [who, setWho] = React.useState<Record<string, string>>(() => Object.fromEntries(asked.map((a) => {
+    const same = me.profiles.filter((p) => p.dob && p.dob === isoDate(a.birth))
+    return [a.key, same.length === 1 ? String(same[0].id) : ""]
+  })))
+  const save = async () => {
+    setBusy(true)
+    try {
+      const answers: Record<string, number | null> = {}
+      for (const a of asked) {
+        const w = who[a.key]
+        answers[a.key] = w === LEAVE_OUT ? null
+          : w === NEW ? (await post<{ id: number }>("/api/profiles", { name: a.name || "New person", dob: isoDate(a.birth) })).id : Number(w)
+        if (w === NEW) { setWho((o) => ({ ...o, [a.key]: String(answers[a.key]) })); await reload() }   // not twice if a later step fails
+      }
+      await post(`/api/imports/${id}/answer`, { answers })
+      setDialog(null); toast.success("Importing now, see Activity")
+    } catch (e) { toast.error((e as Error).message) }
+    finally { setBusy(false) }
+  }
+  return (
+    <DialogContent className="max-h-[90vh] overflow-auto sm:max-w-lg">
+      <DialogHeader>
+        <DialogTitle>Whose scans are these?</DialogTitle>
+        <DialogDescription>The name or date of birth on the disc doesn&apos;t match. Nothing is imported until you choose.</DialogDescription>
+      </DialogHeader>
+      <div className="grid gap-4">
+        {asked.map((a) => (
+          <div key={a.key} className="grid gap-1.5">
+            <Label htmlFor={`whose-${a.key}`} className="flex-wrap">
+              {a.name || "No name on the disc"}
+              <span className="font-normal text-muted-foreground">{a.birth ? `born ${isoDate(a.birth) || a.birth}, ` : ""}{a.images.toLocaleString()} {a.images === 1 ? "image" : "images"}</span>
+            </Label>
+            <select id={`whose-${a.key}`} value={who[a.key]} disabled={busy} onChange={(e) => setWho((o) => ({ ...o, [a.key]: e.target.value }))}
+              className="h-9 w-full rounded-md border border-input bg-background px-2 text-sm">
+              <option value="" disabled>Choose…</option>
+              {me.profiles.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+              <option value={NEW}>Add {a.name || "a new person"} to MedVault</option>
+              <option value={LEAVE_OUT}>Leave these scans out</option>
+            </select>
+          </div>
+        ))}
+      </div>
+      <DialogFooter>
+        <Button variant="outline" onClick={() => setDialog(null)}>Later</Button>
+        <Button disabled={busy || asked.some((a) => !who[a.key])} onClick={save}>{busy ? "Saving…" : "Import"}</Button>
+      </DialogFooter>
+    </DialogContent>
   )
 }

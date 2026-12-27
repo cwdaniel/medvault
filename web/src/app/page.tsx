@@ -14,7 +14,8 @@ import { ReportView } from "@/components/medvault/report-view"
 import { CompareView } from "@/components/medvault/compare-view"
 import { QuestionsView } from "@/components/medvault/questions-view"
 import { AppointmentView } from "@/components/medvault/appointment-view"
-import { DetailsDialog, ImportDialog, ProfileDialog } from "@/components/medvault/dialogs"
+import { DetailsDialog, ImportDialog, ProfileDialog, WhoseScansDialog } from "@/components/medvault/dialogs"
+import { PeopleProvider } from "@/components/medvault/people"
 import { MVProvider, useMV } from "@/components/medvault/store"
 
 // three.js + NiiVue's NIfTI loader only load in the browser, and only once someone opens Fly
@@ -44,6 +45,7 @@ function Main() {
 
 export default function Page() {
   return (
+    <PeopleProvider>
     <MVProvider>
       <SidebarProvider
         className="h-full"
@@ -60,6 +62,8 @@ export default function Page() {
       <ProfileDialog />
       <DetailsDialog />
       <ImportDialog />
+      <WhoseScansDialog />
     </MVProvider>
+    </PeopleProvider>
   )
 }

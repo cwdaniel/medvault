@@ -47,7 +47,7 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { Separator } from "@/components/ui/separator"
 import { Slider } from "@/components/ui/slider"
-import { api, fmtDate, seriesUrl, type SeriesDetail } from "@/lib/api"
+import { api, fmtDate, seriesUrl, type SeriesDetail, request } from "@/lib/api"
 import { tags3d } from "@/lib/tags-api"
 import { deleteMeasurement, listMeasurements, measureName, shortValueLine, valueLine, type Measurement } from "@/lib/measure-api"
 import {
@@ -225,7 +225,7 @@ async function loadNifti<T>(url: string, signal: AbortSignal, make: (img: NiftiL
   const kept = keep?.current
   if (kept && kept.url === url && kept.buf.byteLength) buf = kept.buf.slice(0) // NiiVue gets its own copy
   if (!buf) {
-    const r = await fetch(url, { signal })
+    const r = await request(url, { signal })
     if (!r.ok) throw new Error(await errText(r))
     buf = await r.arrayBuffer()
     if (keep) keep.current = { url, buf: buf.slice(0) }

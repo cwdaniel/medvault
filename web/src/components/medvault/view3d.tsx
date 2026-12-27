@@ -24,7 +24,7 @@ import { BoxIcon, BrainIcon, LayoutGridIcon, LayersIcon, ListFilterIcon, Loader2
 import { Button } from "@/components/ui/button"
 import { Separator } from "@/components/ui/separator"
 import { Slider } from "@/components/ui/slider"
-import { post, seriesUrl, type SeriesDetail } from "@/lib/api"
+import { post, seriesUrl, type SeriesDetail, request } from "@/lib/api"
 import { MAX_OUTLINE_POINTS, centroid, draftKey, is2D, tags3d, type Pt, type Vec3 as V3 } from "@/lib/tags-api"
 import { ExploreBar } from "./explore-bar"
 import {
@@ -171,7 +171,7 @@ const TAG_HIT_PX = 12 // CSS px from a marker on the 3D render that counts as "o
 const TAG_HIT_MM = 5 // mm from a tag point on a slice tile
 
 async function fetchOk(url: string, signal: AbortSignal): Promise<Response> {
-  const r = await fetch(url, { signal })
+  const r = await request(url, { signal })
   if (!r.ok) {
     const j = await r.json().catch(() => ({}))
     throw new Error(j.error || j.detail || `${r.status} ${r.statusText}`)
