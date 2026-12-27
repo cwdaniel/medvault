@@ -1,6 +1,9 @@
 """Imports: every person gets a copy of a scan of their own, and what is on a disc goes to the right one.
 
 "It's there" and "it's gone" are read from the tables and the folders themselves."""
+import json
+import logging
+import os
 import re
 import shutil
 import threading
@@ -12,13 +15,14 @@ from unittest.mock import ANY
 import pytest
 
 from helpers import burn, import_disc as store
-from medvault import analysis, config, db, imaging, importer, jobs, removal, volume3d
+from medvault import analysis, config, db, imaging, importer, jobs, removal, uploads, volume3d
 from medvault.assistant import tools
 from medvault.compare import pairing, prepare, volume
 from medvault.profiles import move, store as profile_store
 from medvault.profiles.disc import Patient
 from medvault.tags import store as tag_store
-from people import api_client, dump_all_tables
+from people import api_client, dump_all_tables, login_client, stored_files
+from test_stranger import prepared, two_logins  # noqa: F401  (two people with everything, and their logins)
 
 JOHN = {"name": "DOE^JOHN", "birth": "19550302"}
 JANE = {"name": "ROE^JANE", "birth": "19800101", "study": "2.7.1", "series": "2.7.1.1"}
@@ -28,6 +32,7 @@ JANE = {"name": "ROE^JANE", "birth": "19800101", "study": "2.7.1", "series": "2.
 def queues(monkeypatch):
     for name in ("_import_q", "_ai_q", "_compare_q", "_mesh_q"):
         monkeypatch.setattr(jobs, name, jobs.queue.Queue())
+    monkeypatch.setattr(jobs, "_asking", {}, raising=False)
 
 
 @pytest.fixture
@@ -545,3 +550,576 @@ def test_the_images_nobody_points_to_are_never_more_than_a_moment_there(mv, cd, 
     _call(monkeypatch, importer, "_take_in", 1, look)
     store(cd / "a")
     assert seen == [(True, [])] and rows("removals") == [] and len(rows("series")) == 1
+
+
+# ---- whose scans are these? ------------------------------------------------------------------------------------------
+
+JOHN_ID, JANE_ID = Patient("DOE JOHN", "19550302"), Patient("ROE JANE", "19800101")
+UNNAMED = "The disc doesn't say whose scans these are."
+
+
+def take():
+    """The import worker takes the next one."""
+    jobs._run_import(*jobs._import_q.get_nowait())
+
+
+def start(folder, pid=1, auto=False, cleanup=False):
+    jid = jobs.enqueue_import(pid, folder, "Disc", auto, cleanup)
+    take()
+    return jid
+
+
+def answer(jid, **people):
+    jobs.answer_import(jid, people)
+    take()
+
+
+def job(jid):
+    return db.one("SELECT status, message, question FROM jobs WHERE id=?", (jid,))
+
+
+def question(jid):
+    assert job(jid)["status"] == "asking"
+    return json.loads(job(jid)["question"])
+
+
+def whose():
+    """Who has which studies, by the disc's identifiers."""
+    return sorted((r["profile_id"], r["dicom_uid"]) for r in rows("studies"))
+
+
+def person(name, dob="", creator=None):
+    return profile_store.create_profile(name, creator, {"dob": dob})
+
+
+def born(pid):
+    return profile_store.get_info(pid)["dob"]
+
+
+@pytest.fixture
+def dad(mv):
+    """The person that is open: number 1, without a birth date."""
+    return 1
+
+
+@pytest.fixture
+def anna(mv):
+    return person("Anna")
+
+
+@pytest.fixture
+def both(cd):
+    """A folder with John's scan (3 images), and Jane's (2)."""
+    burn(cd / "both" / "1", **JOHN)
+    burn(cd / "both" / "2", **JANE, images=2)
+    return cd / "both"
+
+
+@pytest.mark.parametrize("dob, scans, twin, patient, verdict", [
+    ("1955-03-02", [], None, ("DOE^JOHN", "19550302"), "ok"),
+    ("1955-03-02", [("ROE JANE", "19800101")], None, ("DOE^JOHN", "19550302"), "ok"),
+    ("1955-03-03", [], None, ("DOE^JOHN", "19550302"), "ask"),
+    ("1955-03-03", [("DOE JOHN", "19550302")], None, ("DOE^JOHN", "19550302"), "ask"),
+    ("", [("Doe, John", "19550302")], None, ("ROE^JANE", "19550302"), "ok"),
+    ("", [("DOE JOHN", "19550303")], None, ("DOE^JOHN", "19550302"), "ask"),
+    ("", [("Doe, John", None)], None, ("DOE^JOHN^A", "19550302"), "ok"),
+    ("", [("Doe, John", None)], None, ("DOE^JANE", "19550302"), "ask"),
+    ("1955-03-02", [("Doe, John", None)], None, ("DOE^JOHN", None), "ok"),
+    ("1955-03-02", [("Doe, John", None)], None, ("DOE^JANE", "19551399"), "ask"),
+    ("1955-03-02", [], None, ("DOE^JOHN", None), "ask"),
+    ("", [], None, ("DOE^JOHN", "19550302"), "ask"),
+    ("", [], None, (None, "19550302"), "ask"),
+    ("", [], None, (None, None), "unnamed"),
+    ("1955-03-02", [("DOE JOHN", "19550302")], None, ("^^^", "00000000"), "unnamed"),
+    ("1955-03-02", [("DOE JOHN", "19550302")], "1955-03-02", ("DOE^JOHN", "19550302"), "ok"),
+    ("1955-03-02", [("DOE JOHN", "19550302")], "1955-03-02", ("DOE^JIM", "19550302"), "ask"),
+    ("1955-03-02", [], "1955-03-02", ("DOE^JOHN", "19550302"), "ask"),
+])
+def test_every_verdict_in_a_real_import(mv, cd, dob, scans, twin, patient, verdict):
+    profile_store.set_info(1, {"dob": dob})
+    for n, (name, birth) in enumerate(scans):
+        db.upsert_study(f"earlier {n}", profile_id=1, patient_name=name, patient_birth=birth)
+    if twin:
+        person("Jim", twin)
+    before = state()
+    jid = start(burn(cd / "a", name=patient[0], birth=patient[1]))
+    if verdict == "ask":
+        [asked] = question(jid)
+        assert asked == {"key": "p1", "name": (patient[0] or "").replace("^", " "), "images": 3,
+                         "birth": "19550302" if patient[1] == "19550302" else ""}
+        assert state() == before
+        answer(jid, p1=1)
+    text = "Imported 3 images in 1 study"
+    assert job(jid) == {"status": "done", "question": None, "message": text + (f". {UNNAMED}" if verdict == "unnamed" else "")}
+    assert (1, "1.2.3") in whose() and sum(library().values()) == 3
+
+
+def test_disc_without_a_name_says_so(dad, cd):
+    jid = start(burn(cd / "a", name=None, birth=None))
+    assert job(jid)["status"] == "done" and job(jid)["message"].endswith(". " + UNNAMED)
+    assert whose() == [(dad, "1.2.3")]
+
+
+def test_nothing_is_stored_before_the_answer(dad, anna, both):
+    burn(both / "3", name=None, birth=None, study="3.1", series="3.1.1")
+    db.upsert_study("earlier", profile_id=dad, patient_name="ROE JANE", patient_birth="19800101")
+    before = state()
+    jid = start(both)
+    assert question(jid) == [{"key": "p1", "name": "DOE JOHN", "birth": "19550302", "images": 3}]
+    assert job(jid)["message"] == "Whose scans are these?"
+    assert state() == before                 # not the ones it needn't ask about either
+    answer(jid, p1=anna)
+    assert whose() == [(dad, "2.7.1"), (dad, "3.1"), (dad, "earlier"), (anna, "1.2.3")]
+    assert job(jid)["message"] == f"Imported 8 images in 3 studies. {UNNAMED}"
+
+
+def test_answer_can_split_a_mixed_folder(dad, anna, both):
+    burn(both / "3", study="3.1", series="3.1.1", name="POE^JIM", birth="19900101", images=4)
+    jid = start(both)
+    assert [(q["key"], q["name"], q["images"]) for q in question(jid)] == [
+        ("p1", "DOE JOHN", 3), ("p2", "ROE JANE", 2), ("p3", "POE JIM", 4)]
+    answer(jid, p1=dad, p2=anna, p3=None)
+    assert whose() == [(dad, "1.2.3"), (anna, "2.7.1")]
+    assert job(jid) == {"status": "done", "message": "Imported 5 images in 2 studies. Left out 4 images.", "question": None}
+    assert (born(dad), born(anna)) == ("1955-03-02", "1980-01-01")
+
+
+def test_two_patients_can_be_one_person(dad, both):
+    """The disc of somebody who has changed names. Two birth dates can't both be right, so neither is saved."""
+    jid = start(both)
+    answer(jid, p1=dad, p2=dad)
+    assert whose() == [(dad, "1.2.3"), (dad, "2.7.1")] and born(dad) == ""
+
+
+# ---- the birth date --------------------------------------------------------------------------------------------------
+
+def test_yes_saves_the_birth_date_when_empty(dad, anna, cd):
+    jid = start(burn(cd / "a", **JOHN))
+    answer(jid, p1=dad)
+    assert born(dad) == "1955-03-02" and born(anna) == ""
+    assert job(start(burn(cd / "b", study="1.2.4", series="1.2.4.1")))["status"] == "done"       # and isn't asked again
+
+
+def test_yes_keeps_an_existing_birth_date(mv, cd):
+    profile_store.set_info(1, {"dob": "1955-03-03", "sex": "male"})
+    jid = start(burn(cd / "a", **JOHN))
+    answer(jid, p1=1)
+    assert whose() == [(1, "1.2.3")] and born(1) == "1955-03-03" and profile_store.get_info(1)["sex"] == "male"
+
+
+def test_yes_keeps_one_typed_in_meanwhile(dad, cd):
+    jid = start(burn(cd / "a", **JOHN))
+    jobs.answer_import(jid, {"p1": dad})
+    profile_store.set_info(dad, {"dob": "1955-03-03"})
+    take()
+    assert born(dad) == "1955-03-03"
+
+
+@pytest.mark.parametrize("birth, who", [(None, "dad"), ("19551399", "dad"), ("19550302", None)],
+                         ids=["the disc has none", "an impossible one", "left out"])
+def test_when_no_birth_date_is_saved(dad, anna, cd, birth, who):
+    jid = start(burn(cd / "a", birth=birth))
+    answer(jid, p1=dad if who else None)
+    assert job(jid)["status"] == "done" and born(dad) == born(anna) == ""
+
+
+def test_no_birth_date_is_saved_without_a_question(dad, cd):
+    """Nobody has said yes to it: the name was the same."""
+    db.upsert_study("earlier", profile_id=dad, patient_name="DOE JOHN")
+    assert job(start(burn(cd / "a", **JOHN)))["status"] == "done" and born(dad) == ""
+
+
+# ---- answers ---------------------------------------------------------------------------------------------------------
+
+NO_ANSWER = [None, {}, [], "p1", {"p1": 1}, {"p2": 1}, {"p1": 1, "p2": None, "p3": 1}, {"p1": 1, "p3": None}, {"p1": 1, "p2": True},
+             {"p1": 1, "p2": "1"}, {"p1": 1, "p2": 1.0}, {"p1": 1, "p2": [1]}, {"p1": 1, "p2": {"p2": 1}}, {"P1": 1, "p2": 1}]
+
+
+@pytest.mark.parametrize("answers", NO_ANSWER, ids=str)
+def test_an_answer_that_is_not_one(dad, both, answers):
+    jid = start(both)
+    asked = job(jid)
+    r = api_client().post(f"/api/imports/{jid}/answer", json={"answers": answers})
+    assert r.status_code == 400 and r.json() == {"detail": "Say for each of them whose scans they are, or leave them out"}
+    assert job(jid) == asked and jobs._import_q.empty()
+    assert api_client().post(f"/api/imports/{jid}/answer", json={}).status_code == 400
+    r = api_client().post(f"/api/imports/{jid}/answer", json={"answers": {"p1": dad, "p2": None}})
+    assert r.status_code == 200 and r.json() == {"ok": True}
+    take()
+    assert whose() == [(dad, "1.2.3")]
+
+
+def test_an_answer_naming_nobody_there_is(dad, both):
+    jid = start(both)
+    for nobody in (0, -1, 99, 10 ** 30):
+        r = api_client().post(f"/api/imports/{jid}/answer", json={"answers": {"p1": dad, "p2": nobody}})
+        assert r.status_code == 404 and question(jid)
+
+
+def test_answering_what_is_not_asking(dad, cd):
+    asked = lambda jid: api_client().post(f"/api/imports/{jid}/answer", json={"answers": {"p1": dad}})
+    not_asking = {"detail": "This import isn't waiting for an answer"}
+    jid = start(burn(cd / "a", **JOHN))
+    assert asked(jid).status_code == 200
+    r = asked(jid)                                     # twice, before the worker comes to it
+    assert r.status_code == 409 and r.json() == not_asking and jobs._import_q.qsize() == 1
+    take()
+    assert asked(jid).status_code == 409 and whose() == [(dad, "1.2.3")]
+    other_kind = db.new_job("compare", "x", profile_id=dad)
+    assert asked(other_kind).status_code == 409 and asked(99).status_code == 404
+
+
+def test_two_answers_at_the_same_moment(dad, anna, cd, monkeypatch):
+    """Two tabs. Both have seen that it is asking before either has answered."""
+    jid = start(burn(cd / "a", **JOHN))
+    at_once, real, codes = threading.Barrier(6), db.answered, {}
+
+    def answered(*a):
+        at_once.wait(20)
+        return real(*a)
+    monkeypatch.setattr(db, "answered", answered)
+
+    def say(n):
+        r = api_client().post(f"/api/imports/{jid}/answer", json={"answers": {"p1": (dad, anna)[n % 2]}})
+        codes[n] = r.status_code
+    threads = [threading.Thread(target=say, args=(n,)) for n in range(6)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(30)
+    [won] = [n for n, code in codes.items() if code == 200]
+    assert sorted(codes.values()) == [200, 409, 409, 409, 409, 409] and jobs._import_q.qsize() == 1
+    take()
+    assert whose() == [((dad, anna)[won % 2], "1.2.3")]
+
+
+# ---- what others may learn from it -------------------------------------------------------------------------------------
+
+def test_activity_tells_nobody_where_the_rest_went(dad, anna, both, caplog):
+    """Whoever shares the open person reads their Activity, and may not know of Anna at all."""
+    caplog.set_level(logging.DEBUG)
+    jid = start(both, auto=True)
+    listed = api_client(dad).get("/api/jobs").json()
+    assert [(j["id"], j["status"], [q["name"] for q in j["question"]]) for j in listed] == [(jid, "asking", ["DOE JOHN", "ROE JANE"])]
+    answer(jid, p1=dad, p2=anna)
+    [study] = [r for r in rows("studies") if r["profile_id"] == anna]
+    [ours] = [j for j in api_client(dad).get("/api/jobs").json() if j["kind"] == "import"]
+    assert ours["question"] is None and ours["message"] == "Imported 5 images in 2 studies"
+    text = json.dumps(api_client(dad).get("/api/jobs").json())
+    for word in ("Anna", "JANE", "ROE", "2.7.1", study["study_uid"], "19800101", "1980"):
+        assert word not in text
+    # and each has their own scan looked at
+    assert {(r["profile_id"], db.profile_of_study(r["study_uid"])) for r in rows("jobs") if r["kind"] == "analyze"} == {
+        (dad, dad), (anna, anna)}
+    logged = " ".join(r.getMessage() + str(r.exc_text) for r in caplog.records)
+    assert not [w for w in ("JANE", "JOHN", "19550302", "19800101") if w in logged]
+
+
+def test_a_file_that_cannot_be_read_is_not_named(dad, anna, both, monkeypatch):
+    """Its name, and the folder it was going to, can say whose it is."""
+    jid = start(both)
+
+    def copyfile(source, target):
+        raise OSError(5, "Input/output error", str(source), None, str(target))
+    monkeypatch.setattr(importer.shutil, "copyfile", copyfile)
+    answer(jid, p1=None, p2=anna)
+    assert job(jid) == {"status": "error", "message": "Import failed: Input/output error", "question": None}
+    assert whose() == [] and born(anna) == "" and rows("removals") == [] and library() == {}
+
+
+# ---- the worker, and an import that waits ---------------------------------------------------------------------------------
+
+def upload(folder, pid=1, client=None):
+    """What the browser does with "Choose folder...". Returns (batch, job)."""
+    c = client or api_client(pid)
+    bid = c.post("/api/uploads").json()["id"]
+    for p in (p for p in folder.rglob("*") if p.is_file()):
+        path = p.relative_to(folder).as_posix()
+        assert c.put(f"/api/uploads/{bid}/files", params={"path": path}, content=p.read_bytes()).status_code == 200
+    r = c.post(f"/api/uploads/{bid}/import", json={"auto_analyze": False})
+    assert r.status_code == 200, r.text
+    return bid, r.json()["job"]
+
+
+def staged():
+    root = uploads.incoming()
+    return ({p.name for p in root.iterdir()} if root.is_dir() else set()) | {r["id"] for r in rows("upload_batches")}
+
+
+def test_the_worker_takes_the_next_job_while_one_is_asking(dad, anna, cd):
+    first = jobs.enqueue_import(dad, burn(cd / "a", **JOHN), "Disc", False)
+    second = jobs.enqueue_import(anna, burn(cd / "b", name=None, birth=None, study="3.1"), "Disc", False)
+    threading.Thread(target=jobs._import_worker, daemon=True).start()
+
+    def until(jid, status):
+        for _ in range(200):
+            if job(jid)["status"] == status:
+                return True
+            time.sleep(0.05)
+    assert until(second, "done") and job(first)["status"] == "asking"
+    jobs.answer_import(first, {"p1": anna})
+    assert until(first, "done") and whose() == [(anna, "1.2.3"), (anna, "3.1")]
+
+
+def test_the_uploaded_folder_stays_until_the_answer(dad, cd):
+    bid, jid = upload(burn(cd / "a", **JOHN))
+    take()
+    assert question(jid) and staged() == {bid} and len(list((uploads.incoming() / bid).glob("IM*"))) == 3
+    c = api_client()
+    assert c.put(f"/api/uploads/{bid}/files", params={"path": "IM9"}, content=b"x" * 300).status_code == 409
+    assert c.delete(f"/api/uploads/{bid}").status_code == c.post(f"/api/uploads/{bid}/import", json={}).status_code == 409
+    answer(jid, p1=dad)
+    assert staged() == set() and whose() == [(dad, "1.2.3")]
+
+
+@pytest.mark.parametrize("known", [False, True])
+def test_everything_left_out(dad, both, known):
+    """Said in plain words, and the folder goes."""
+    if known:
+        db.upsert_study("earlier", profile_id=dad, patient_name="DOE JOHN", patient_birth="19550302")
+        store(both / "1")
+    uploads.incoming().mkdir()
+    before = state()
+    bid, jid = upload(both)
+    take()
+    asked = question(jid)
+    answer(jid, **{q["key"]: None for q in asked})
+    assert job(jid) == {"status": "done", "question": None, "message": f"{jobs.NOTHING_NEW}. Left out 2 images." if known
+                        else "Nothing was imported. Left out 5 images."}
+    assert staged() == set() and state() == before
+
+
+def test_importing_again_says_there_was_nothing_new(dad, cd):
+    profile_store.set_info(dad, {"dob": "1955-03-02"})
+    disc = burn(cd / "a", **JOHN)
+    first, second = job(start(disc, auto=True)), job(start(disc, auto=True))
+    assert first["message"] == "Imported 3 images in 1 study"
+    assert second == {"status": "done", "message": "Nothing new: these scans were imported before", "question": None}
+    assert jobs._ai_q.qsize() == 1             # nothing to look at again
+    burn(cd / "a", **JOHN, first=4, images=1)
+    assert job(start(disc, auto=True))["message"] == "Imported 1 image in 1 study" and jobs._ai_q.qsize() == 2
+
+
+def test_a_folder_without_scans_says_so(dad, cd):
+    (cd / "readme.bin").write_bytes(b"not a scan" * 100)
+    assert job(start(cd)) == {"status": "error", "message": "No DICOM images found on this disc/folder", "question": None}
+    assert job(start(cd / "gone"))["message"] == "That folder isn't there any more"
+
+
+@changes
+def test_a_disc_swapped_while_it_waits(dad, anna, cd, change):
+    burn(cd / "a" / "john", **JOHN)
+    burn(cd / "a" / "jane", **JANE)
+    before = state()
+    jid = start(cd / "a")
+    change(cd / "a" / "john")
+    answer(jid, p1=dad, p2=anna)
+    assert job(jid) == {"status": "error", "message": SWAPPED, "question": None}
+    assert state() == before                   # Jane's isn't there either, and no birth date
+
+
+# ---- somebody is deleted, or MedVault is closed, meanwhile ----------------------------------------------------------------------
+
+@pytest.mark.parametrize("uploaded", [False, True], ids=["a folder", "an upload"])
+@pytest.mark.parametrize("when", ["queued", "about to ask", "asking", "answered", "copying", "taken in"])
+def test_import_into_a_deleted_profile_stores_nothing(anna, both, monkeypatch, caplog, when, uploaded):
+    """Also not what was for somebody else: it was this person's import."""
+    uploads.incoming().mkdir()
+    before = state()
+    dad = person("Dad")
+    jid = upload(both, dad)[1] if uploaded else jobs.enqueue_import(dad, both, "Disc", True)
+    gone = lambda: move.delete_profile(dad)
+    if when not in ("queued", "about to ask"):
+        take()
+        assert question(jid)
+        if when != "asking":
+            jobs.answer_import(jid, {"p1": dad, "p2": anna})
+    if when == "about to ask":
+        _call(monkeypatch, db, "ask", 1, gone)
+    elif when == "copying":
+        _call(monkeypatch, importer.shutil, "copyfile", 4, gone)
+    elif when == "taken in":
+        _call(monkeypatch, importer, "_take_in", 1, gone)
+    else:
+        gone()
+    if when == "asking":
+        with pytest.raises(jobs.NotAsking):
+            jobs.answer_import(jid, {"p1": dad, "p2": anna})
+    while not jobs._import_q.empty():
+        take()
+    assert state() == before
+    assert job(jid) is None and staged() == set() and jobs._ai_q.empty()
+    assert when == "asking" or jobs._asking == {}
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING and r.name.startswith("medvault")]
+
+
+@pytest.mark.parametrize("copying", [False, True])
+def test_somebody_chosen_who_is_deleted_meanwhile_is_left_out(dad, anna, both, monkeypatch, copying):
+    jid = start(both)
+    jobs.answer_import(jid, {"p1": dad, "p2": anna})
+    if copying:
+        _call(monkeypatch, importer.shutil, "copyfile", 5, lambda: move.delete_profile(anna))
+    else:
+        move.delete_profile(anna)
+    take()
+    assert job(jid)["message"] == "Imported 3 images in 1 study. Left out 2 images."
+    assert whose() == [(dad, "1.2.3")] and list(library().values()) == [3] and rows("removals") == []
+    assert db.rows("SELECT * FROM profile_info WHERE profile_id=?", (anna,)) == []
+
+
+def test_everybody_chosen_is_deleted_meanwhile(dad, anna, cd):
+    bid, jid = upload(burn(cd / "a", **JOHN))
+    take()
+    jobs.answer_import(jid, {"p1": anna})
+    move.delete_profile(anna)
+    take()
+    assert job(jid) == {"status": "done", "message": "Nothing was imported. Left out 3 images.", "question": None}
+    assert staged() == set() and whose() == [] and library() == {}
+
+
+def test_what_waited_for_somebody_deleted_is_not_kept_in_memory(dad, anna, cd):
+    jid = start(burn(cd / "a", **JOHN), person("Gone"))
+    move.delete_profile(db.one("SELECT profile_id FROM jobs WHERE id=?", (jid,))["profile_id"])
+    second = start(burn(cd / "b", **JANE))
+    assert set(jobs._asking) == {second}
+
+
+def test_restart_while_asking(dad, anna, cd):
+    bid, jid = upload(burn(cd / "a", **JOHN))
+    other = api_client(anna).post("/api/uploads").json()["id"]        # one that is still being sent
+    take()
+    assert question(jid)
+    db.init()
+    assert job(jid) == {"status": "error", "message": "MedVault restarted. Import this folder again.", "question": None}
+    r = api_client().post(f"/api/imports/{jid}/answer", json={"answers": {"p1": dad}})
+    assert r.status_code == 409 and jobs._import_q.empty()
+    assert uploads.clean_stale() == 1 and staged() == {other}
+    assert whose() == [] and library() == {}
+
+
+@pytest.mark.parametrize("status", ["queued", "running"])
+def test_restart_during_an_import(dad, cd, status):
+    bid, jid = upload(burn(cd / "a", **JOHN))
+    db.update_job(jid, status)
+    db.init()
+    assert job(jid)["message"] == "Interrupted (app was closed)" and uploads.clean_stale() == 1 and staged() == set()
+
+
+def test_only_a_start_of_medvault_ends_a_question(dad, cd, monkeypatch):
+    """Not a helper program that opens the same database."""
+    jid = start(burn(cd / "a", **JOHN))
+    monkeypatch.setattr(volume3d, "backfill", lambda: {"built": [], "failed": [], "needs_reanalysis": []})
+    assert volume3d.main(["backfill"]) == 0
+    assert question(jid)
+    answer(jid, p1=dad)
+    assert whose() == [(dad, "1.2.3")]
+
+
+def test_a_folder_is_not_stale_while_its_import_is_not_over(dad, cd):
+    """Somebody can take a day to answer."""
+    bid, jid = upload(burn(cd / "a", **JOHN))
+
+    def cleaned():
+        two_days = time.time() - 2 * 86400
+        os.utime(uploads.incoming() / bid, (two_days, two_days))
+        uploads.clean_stale()
+        return staged() == set()
+    assert not cleaned()                       # queued
+    db.update_job(jid, "running")
+    assert not cleaned()
+    take()
+    assert question(jid) and not cleaned()
+    jobs.answer_import(jid, {"p1": dad})
+    assert not cleaned()                       # queued again
+    db.update_job(jid, "error")
+    assert cleaned()
+
+
+# ---- logins ------------------------------------------------------------------------------------------------------------
+
+def test_answer_cannot_name_a_strangers_profile(two_logins):
+    victim, own = two_logins.victim, two_logins.own
+    c = login_client(two_logins.logins["never"], own["profile"])
+    before = dump_all_tables(), stored_files()
+    for answers in ({"p1": own["profile"], "p2": victim["profile"]}, {"p1": victim["profile"], "p2": own["profile"]},
+                    {"p1": None, "p2": victim["profile"]}, {str(victim["profile"]): own["profile"]}):
+        r = c.post(f"/api/imports/{own['job']}/answer", json={"answers": answers})
+        assert r.status_code == 404 and r.json() == {"detail": "Not found", "error": "Not found"}
+    r = c.post(f"/api/imports/{victim['job']}/answer", json={"answers": {"p1": own["profile"], "p2": None}})
+    assert r.status_code == 404 and (dump_all_tables(), stored_files()) == before
+    assert job(own["job"])["status"] == "asking" and jobs._import_q.empty()
+    assert c.post(f"/api/imports/{own['job']}/answer", json={"answers": {"p1": own["profile"], "p2": None}}).status_code == 200
+
+
+def test_an_answer_can_name_everybody_the_login_can_open(two_logins):
+    """Their own people and those shared with them, in one answer, whoever is open in that tab."""
+    own, victim = two_logins.own, two_logins.victim
+    extra = profile_store.create_profile("Extra", two_logins.logins["shared"])
+    for open_now in (victim["profile"], extra, None):
+        db.ask(victim["job"], [{"key": "p1"}, {"key": "p2"}], "Whose scans are these?")
+        jobs._asking.setdefault(victim["job"], jobs._Waiting((victim["job"], "x", "x", False, False), {}, {"p1": JOHN_ID, "p2": JANE_ID}))
+        c = login_client(two_logins.logins["shared"], open_now)
+        r = c.post(f"/api/imports/{victim['job']}/answer", json={"answers": {"p1": victim["profile"], "p2": extra}})
+        assert r.status_code == 200, r.text
+    assert db.profile_of_study(own["study"]) == own["profile"]
+
+
+def test_somebody_elses_numbers_on_a_disc_reveal_and_change_nothing(two_logins, cd):
+    """The attack: send a file that carries the numbers of a scan you know somebody else has."""
+    victim, own = two_logins.victim, two_logins.own
+    image = importer.read_header(next((config.LIBRARY_DIR / victim["study"]).rglob("*.dcm"))).SOPInstanceUID
+    c = login_client(two_logins.logins["never"], own["profile"])
+
+    def theirs():
+        tables, files = dump_all_tables(leave_out=("sessions", "sqlite_sequence", "jobs", "upload_batches")), stored_files()
+        mine = {r["study_uid"] for r in db.rows("SELECT study_uid FROM studies WHERE profile_id<>?", (victim["profile"],))}
+        return ({t: [r for r in rs if not any(k in r for k in mine)] for t, rs in tables.items()},
+                {f: config.DATA_DIR.joinpath(f).read_bytes() for f in files if victim["study"] in f and "-" not in f})
+    before, seen = theirs(), []
+    assert before[1]
+    for study, series, sop in ((victim["study"], victim["series"], image), ("8.8.1", "8.8.1.1", "8.8.1.1.1")):
+        disc = burn(cd / study, study=study, series=series, images=1, name=None, birth=None, SOPInstanceUID=sop)
+        bid, jid = upload(disc, client=c)
+        take()
+        [listed] = [j for j in c.get("/api/jobs").json() if j["id"] == jid]
+        [scan] = [s for s in c.get("/api/studies").json() if s["dicom_uid"] == study]
+        seen.append({k: v for k, v in listed.items() if k not in ("id", "created_at", "updated_at")})
+        assert scan["series_count"] == 1 and c.get(f"/api/studies/{scan['study_uid']}").status_code == 200
+        assert c.get(f"/api/studies/{study}").status_code == 404
+    assert seen[0] == seen[1] and seen[0]["message"] == f"Imported 1 image in 1 study. {UNNAMED}"
+    assert theirs() == before
+
+
+def test_upload_batch_belongs_to_a_profile(two_logins):
+    victim, own = two_logins.victim, two_logins.own
+    for profile in (own["profile"], victim["profile"], None):
+        c = login_client(two_logins.logins["never"], profile)
+        for r in (c.put(f"/api/uploads/{victim['upload']}/files", params={"path": "IM2"}, content=b"x" * 300),
+                  c.post(f"/api/uploads/{victim['upload']}/import", json={}), c.delete(f"/api/uploads/{victim['upload']}")):
+            assert r.status_code == 404 and r.json() == {"detail": "Not found", "error": "Not found"}
+    assert [p.name for p in (uploads.incoming() / victim["upload"]).iterdir()] == ["IM1"] and jobs._import_q.empty()
+
+
+NOT_THE_OWNER = {"detail": 'Only whoever runs this server can import from its folders. Use "Choose folder…" instead.'}
+
+
+def test_server_folders_are_for_the_server_owner(two_logins, cd):
+    own = two_logins.own
+    login = two_logins.logins["never"]
+    c = login_client(login, own["profile"])
+    for path in (str(cd), str(cd / "nowhere"), ""):
+        for r in (c.get("/api/folders", params={"path": path}), c.post("/api/import", json={"path": path})):
+            assert r.status_code == 403 and r.json() == NOT_THE_OWNER
+    assert login_client(login).get("/api/folders").status_code == 403         # no person needed to be told that
+    r = c.post("/api/import", json={"path": str(cd)}, headers={"X-Profile": str(two_logins.victim["profile"])})
+    assert r.status_code == 404 and jobs._import_q.empty()
+    db.execute("UPDATE logins SET is_owner=1 WHERE id=?", (login,))
+    assert c.get("/api/folders", params={"path": str(cd)}).status_code == 200
+    assert c.post("/api/import", json={"path": str(cd)}).status_code == 200
+    r = c.post("/api/import", json={"path": str(cd)}, headers={"X-Profile": str(two_logins.victim["profile"])})
+    assert r.status_code == 404 and jobs._import_q.qsize() == 1               # nor everybody's records for them
+
+
+def test_without_login_whoever_is_here_may_use_folders(dad, cd):
+    assert api_client().get("/api/folders", params={"path": str(cd)}).status_code == 200
+    assert api_client().post("/api/import", json={"path": str(cd)}).status_code == 200

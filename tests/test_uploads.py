@@ -191,7 +191,8 @@ def test_clean_stale_without_incoming_folder(mv):
 def test_import_worker_deletes_staging_folder(mv):
     # a phantom series written to the library, copied out as an "uploaded disc", then forgotten
     write_series(mv, study_uid="SUP", series_uid="UUP", study_date="20260101",
-                 study_desc="CT", series_desc="AX", volume=phantom(shape=(4, 16, 16)), spacing=(1, 1, 1))
+                 study_desc="CT", series_desc="AX", volume=phantom(shape=(4, 16, 16)), spacing=(1, 1, 1),
+                 extra={"PatientName": None})      # so nobody is asked whose it is
     staging = mv / "incoming" / ("a" * 32)
     shutil.copytree(mv / "library", staging)
     shutil.rmtree(mv / "library")

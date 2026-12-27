@@ -154,7 +154,7 @@ def read_folder(root, progress=None) -> dict[Patient, list[ScanFile]]:
     """The images under `root`, by patient. Only reads their headers, and stores nothing. An image that is
     there twice counts once. `progress(done, total, message)` is called as it goes."""
     files = list(candidate_files(root))
-    log.info("Scanning %s: %d candidate files", root, len(files))
+    log.info("Reading %d files", len(files))      # not from where: folders are often called after the patient
     found, seen = {}, set()
     for i, path in enumerate(files):
         if progress and i % 25 == 0:     # without the file's name, which can be a patient's

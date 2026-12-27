@@ -16,6 +16,7 @@ from conftest import phantom, write_series
 from medvault import analysis, app as medapp, config, db, imaging, jobs, ollama_client, synthseg
 from medvault.compare import prepare
 from medvault.profiles import guard
+from medvault.profiles.disc import Patient
 from medvault.profiles.guard import MULTI_PROFILE, PUBLIC_ROUTES, SIGNED_IN_ONLY
 from people import (CAMERA, add_login, api_client, dump_all_tables, login_client, number_from, seed_profile,
                     share, stored_files)
@@ -58,6 +59,8 @@ CASES = {
     ("POST", "/api/chat"): lambda v: {"json": {"conv_id": v["chat"], "message": "hi"}},
     ("GET", "/api/jobs"): lambda v: {},
     ("POST", "/api/import"): lambda v: {"json": {"path": str(config.DATA_DIR), "auto_analyze": False}},
+    ("POST", "/api/imports/{job_id}/answer"):
+        _ask({"job_id": "job"}, json=lambda v: {"answers": {"p1": v["profile"], "p2": None}}),
     ("POST", "/api/analyze"): lambda v: {"json": {"study_uid": v["study"], "series_uids": [v["series"]],
                                                   "steps": ["vision"]}},
     ("POST", "/api/ask"): lambda v: {"json": {"series_uid": v["series"], "index": 1, "question": "what?"}},
@@ -178,6 +181,7 @@ CASES = {
 }
 LEAVE = ("POST", "/api/profiles/{pid}/leave")
 CREATOR_ONLY = {(m, p) for m, p in CASES if p.startswith("/api/profiles/")} - {("PUT", "/api/profiles/{pid}"), LEAVE}
+SERVER_OWNER_ONLY = {("POST", "/api/import")}
 
 ITEMS = ("POST", "/api/reports/{rid}/items")
 ITEM = ("PUT", "/api/reports/{rid}/items/{iid}")
@@ -249,13 +253,16 @@ def prepared(tmp_path_factory):
         mp.setattr(prepare, "edge_quality", lambda *a, **k: (1.0, 1.0))
         imaging._index_cache.clear()
         db.init()
-        logins = {name: add_login(name) for name in ("victim", "shared", *STRANGERS)}
+        logins = {name: add_login(name, owner=name == "victim") for name in ("victim", "shared", *STRANGERS)}
         number_from(100)
         victim = seed_profile(logins["victim"], SECRET, logins["shared"])
         own = seed_profile(logins["never"], OTHER)
         db.execute("DELETE FROM profile_shares WHERE id=?", (share(victim["profile"], logins["taken away"]),))
         share(own["profile"], logins["taken away"])         # somebody else's records they may see
         share(victim["profile"], None, "never")             # still waiting, so it opens nothing
+        for v in (victim, own):
+            db.ask(v["job"], [{"key": key, "name": f"{v['name']} {key}", "birth": "19550302", "images": 1}
+                              for key in ("p1", "p2")], "Whose scans are these?")
         shutil.copytree(work, clean)
         yield SimpleNamespace(work=work, clean=clean, logins=logins, victim=victim, own=own,
                               state=_state())
@@ -290,6 +297,10 @@ def two_logins(prepared, monkeypatch):
         monkeypatch.setattr(jobs, name, jobs.queue.Queue())
     for name in ("_mr_pending", "_ss_pending", "_mesh_pending"):
         monkeypatch.setattr(jobs, name, {})
+    monkeypatch.setattr(jobs, "_asking", {
+        v["job"]: jobs._Waiting((v["job"], "disc", "disc", False, False), {},
+                                {key: Patient(f"{v['name']} {key}", "19550302") for key in ("p1", "p2")})
+        for v in (prepared.victim, prepared.own)})
     refusals, init = [], guard.NotFound.__init__
     monkeypatch.setattr(guard.NotFound, "__init__", lambda e: refusals.append(1) or init(e))
     try:
@@ -369,9 +380,10 @@ def _otherwise(args, own_args, ids):
         for name, value in args.get(part, {}).items():
             def with_(new, part=part, name=name):
                 return {**args, part: {**args[part], name: new}}
-            if name == "context":
+            if name in ("context", "answers"):
                 for key, v in value.items():
-                    yield from (with_({**value, key: s}) for s in _spellings(v))
+                    if v in ids:
+                        yield from (with_({**value, key: s}) for s in _spellings(v))
             elif isinstance(value, list) and isinstance(value[0], (int, str)) and value[0] in ids:
                 yield from (with_([s]) for s in _spellings(value[0]))
             elif isinstance(value, (int, str)) and value in ids:
@@ -430,10 +442,11 @@ def test_signed_out_gets_401(two_logins, route, make):
 
 @pytest.mark.parametrize("route, make, who", [
     pytest.param(route, make, who, id=f"{label} {who}") for label, (route, make) in zip(NAMES, ALL)
-    for who in ("victim", "shared") if not (route in CREATOR_ONLY if who == "shared" else route == LEAVE)])
+    for who in ("victim", "shared")
+    if not (route in CREATOR_ONLY | SERVER_OWNER_ONLY if who == "shared" else route == LEAVE)])
 def test_own_records_still_work(two_logins, route, make, who):
     """Also what makes the tests above worth something: these are requests that get an answer. Whoever
-    a person is shared with can do the same, except for what only the creator may."""
+    a person is shared with can do the same, except for what only the creator may, or the server's owner."""
     victim = two_logins.victim
     c = login_client(two_logins.logins[who])
     if route[0] == "GET" and ids_in(make):   # a picture on a page can't send the header
@@ -450,6 +463,12 @@ def test_a_shared_login_may_not_do_what_only_the_creator_may(two_logins, route):
         r = ask_as_stranger(two_logins, "shared", route, CASES[route](two_logins.victim), profile)
         assert r.status_code == 403
         assert r.json() == {"detail": "Only the person who added this profile can do that"}
+
+
+@pytest.mark.parametrize("route", sorted(SERVER_OWNER_ONLY))
+def test_a_shared_login_may_not_do_what_only_the_servers_owner_may(two_logins, route):
+    r = ask_as_stranger(two_logins, "shared", route, CASES[route]({}), two_logins.victim["profile"])
+    assert r.status_code == 403 and r.json()["detail"].startswith("Only whoever runs this server")
 
 
 @pytest.mark.parametrize("route", ["/api/studies", "/api/profile", "/api/chats", "/api/jobs", "/api/reports",
@@ -476,6 +495,8 @@ def test_what_the_second_person_adds_is_theirs(two_logins, path):
     own, table = two_logins.own, STORES[path]
     make = dict(MORE).get(("POST", path)) or CASES["POST", path]      # a new conversation, not theirs carried on
     before = {tuple(r.items()) for r in db.rows(f"SELECT * FROM {table}")}
+    if ("POST", path) in SERVER_OWNER_ONLY:
+        db.execute("UPDATE logins SET is_owner=1 WHERE id=?", (two_logins.logins["never"],))
     r = call(login_client(two_logins.logins["never"]), ("POST", path), make(own), own["profile"])
     assert r.status_code == 200, r.text
     new = [dict(r) for r in {tuple(r.items()) for r in db.rows(f"SELECT * FROM {table}")} - before]
@@ -493,7 +514,8 @@ def test_an_uploaded_folder_becomes_the_second_persons(two_logins):
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(config, "LIBRARY_DIR", disc)
         write_series(disc, study_uid="7.7", series_uid="7.7.1", study_date="20260101", study_desc="CT",
-                     series_desc="AX", volume=phantom(shape=(3, 16, 16)), spacing=(1, 1, 1))
+                     series_desc="AX", volume=phantom(shape=(3, 16, 16)), spacing=(1, 1, 1),
+                     extra={"PatientName": None})
         db.execute("DELETE FROM series WHERE series_uid='7.7.1'")
         db.execute("DELETE FROM studies WHERE study_uid='7.7'")
     for f in (p for p in disc.rglob("*") if p.is_file()):

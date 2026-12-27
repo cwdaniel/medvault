@@ -164,7 +164,8 @@ def test_jobs_take_the_profile_of_what_they_work_on(two_people, monkeypatch):
 def test_import_records_the_studies_for_the_requesting_person(mv):
     profile_store.create_profile("Second", None)
     write_series(mv, study_uid="SI", series_uid="UI", study_date="20260101", study_desc="CT",
-                 series_desc="AX", volume=phantom(shape=(3, 16, 16)), spacing=(1, 1, 1))
+                 series_desc="AX", volume=phantom(shape=(3, 16, 16)), spacing=(1, 1, 1),
+                 extra={"PatientName": None})
     db.execute("DELETE FROM series")
     db.execute("DELETE FROM studies")
     jid = db.new_job("import", "x", profile_id=2)

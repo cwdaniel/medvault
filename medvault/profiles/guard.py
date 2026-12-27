@@ -17,12 +17,13 @@ from .access import Viewer
 # Anybody may ask these, signed in or not.
 PUBLIC_ROUTES = {("GET", "/"), ("GET", "/api/health")}
 # These need a login but no profile, and nothing in the request is checked: they say nothing about any
-# person, or (/api/me) only about those the login may open. /api/folders shows folders on the server.
+# person, or (/api/me) only about those the login may open. /api/folders shows folders on the server, and
+# only to its owner (app.py).
 SIGNED_IN_ONLY = {("GET", "/api/status"), ("GET", "/api/assistant/status"),
                   ("GET", "/api/uploads/rules"), ("GET", "/api/folders"),
                   ("GET", "/api/me"), ("POST", "/api/profiles")}
 # These may name records of several people at once; each of those people is still checked.
-MULTI_PROFILE = set()
+MULTI_PROFILE = {("POST", "/api/imports/{job_id}/answer")}
 # The body is a file, which goes to disk piece by piece and is never read here.
 FILE_BODIES = {("PUT", "/api/uploads/{bid}/files"), ("POST", "/api/captures")}
 
@@ -38,7 +39,7 @@ FIELDS = {"study_uid": "study", "series_uid": "series", "series": "series", "ear
           "measurement_id": "measurement", "view_id": "view", "capture_id": "capture",
           "conv_id": "chat", "item_ids": "report_item", "share_id": "share"}
 # Names that mean something at one address only.
-ROUTE_FIELDS = {"/api/tags/order": {"ids": "tag"}}
+ROUTE_FIELDS = {"/api/tags/order": {"ids": "tag"}, "/api/imports/{job_id}/answer": {"answers": "profile"}}
 
 # 18 digits is the most that still fits in the database's integers
 _ID = re.compile(r"[0-9]{1,18}")

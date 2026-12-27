@@ -20,7 +20,7 @@ from medvault import (analysis, config, db, gpu, imaging, importer, jobs, meshes
                       uploads, volume3d)
 from medvault.assistant import agent
 from medvault.compare import prepare, store as compare_store
-from medvault.profiles import move, store as profile_store
+from medvault.profiles import access, move, store as profile_store
 from people import add_login, dump_all_tables, login_client, number_from, seed_profile
 
 WORD, OTHER = "quimby", "zephyr"
@@ -295,6 +295,7 @@ def test_nothing_saved_during_the_delete_stays(two, monkeypatch):
         lambda: owner.post(f"/api/profiles/{pid}/hand-over", json={"share_id": v["share"]}),
     ]
     kept, answers, wrong = [], [], []
+    monkeypatch.setattr(access, "is_server_owner", lambda *a: True)     # or /api/import wouldn't get that far
 
     def write(w):
         try:
@@ -453,7 +454,7 @@ def crafted(two, tmp_path, monkeypatch):
             db.init()
             write_series(None, study_uid="9", series_uid="9.1", study_date="20260101", study_desc="CT",
                          series_desc="AX", volume=phantom(shape=(1, 16, 16)), spacing=(1, 1, 1),
-                         extra={"StudyInstanceUID": study, "SeriesInstanceUID": series})
+                         extra={"StudyInstanceUID": study, "SeriesInstanceUID": series, "PatientName": None})
             return shutil.move(config.LIBRARY_DIR, tmp_path / "disc")
     return make
 

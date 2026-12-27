@@ -533,7 +533,7 @@ def main(argv=None):
         print("usage: python -m medvault.volume3d backfill")
         return 2
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s: %(message)s")
-    db.init()
+    db.init(starting=False)
     r = backfill()
     print(f"3D labels built for {len(r['built'])} series"
           + (f", failed for {len(r['failed'])}" if r["failed"] else ""))

@@ -56,6 +56,13 @@ def set_info(pid, values):
     return True
 
 
+def fill_in_birth_date(pid, dob):
+    """Unless they have one. One statement, so nothing typed in at this moment is lost."""
+    db.execute("INSERT INTO profile_info(profile_id, key, value) SELECT id, 'dob', ? FROM profiles WHERE id=? "
+               "ON CONFLICT(profile_id, key) DO UPDATE SET value=excluded.value "
+               "WHERE TRIM(COALESCE(profile_info.value, ''))=''", (dob, pid))
+
+
 # ---- who may open them ---------------------------------------------------------------------------
 
 def open_to(v):

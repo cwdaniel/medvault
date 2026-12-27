@@ -13,7 +13,7 @@ from .assistant import agent as assistant_agent, api as assistant_api
 from .assistant.api import chat_refused
 from .compare import api as compare_api
 from .measure import api as measure_api
-from .profiles import api as profiles_api, guard, move, store as profile_store
+from .profiles import access, api as profiles_api, guard, move, store as profile_store
 from .profiles.guard import current_profile
 from .tags import api as tags_api
 from .views import api as views_api
@@ -263,19 +263,38 @@ def label(uid: str, i: int, x: int, y: int):
     return {"name": analysis.overlay_label_at(uid, i, x, y)}
 
 
-@app.get("/api/folders")
+def _server_owner(v: guard.Viewer = Depends(guard.viewer)):
+    """In front of what reaches into the server's own folders, which belong to no person in particular."""
+    if not access.is_server_owner(v):
+        raise HTTPException(403, 'Only whoever runs this server can import from its folders. '
+                                 'Use "Choose folder…" instead.')
+
+
+@app.get("/api/folders", dependencies=[Depends(_server_owner)])
 def list_folders(path: str = ""):
     """Browse this PC's folders for the Import dialog (empty path = drives)."""
     return folders.list_folder(path)
 
 
-@app.post("/api/import")
+@app.post("/api/import", dependencies=[Depends(_server_owner)])
 def do_import(body: dict = Body(...), pid: int = Depends(current_profile)):
     path = body.get("path", "").strip().strip('"')
     if not path or not Path(path).exists():
         raise HTTPException(400, "That folder doesn't exist")
     return {"job": guard.found(jobs.enqueue_import(pid, path, body.get("label") or path,
                                                    body.get("auto_analyze")))}
+
+
+@app.post("/api/imports/{job_id}/answer")
+def answer_import(job_id: int, body: dict = Body(...)):
+    """{answers: {"p1": a profile's number, or null to leave them out, ...}}, for everybody it asks about."""
+    try:
+        jobs.answer_import(job_id, body.get("answers"))
+    except jobs.NotAsking:
+        raise HTTPException(409, "This import isn't waiting for an answer")
+    except ValueError:
+        raise HTTPException(400, "Say for each of them whose scans they are, or leave them out")
+    return {"ok": True}
 
 
 @app.post("/api/analyze")

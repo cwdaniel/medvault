@@ -1,13 +1,16 @@
 """Background workers: one for importing discs, one for AI (so the GPU runs one
 thing at a time and a new CD can be copied while the AI is busy)."""
+import json
 import logging
 import queue
 import shutil
 import threading
 import traceback
 from pathlib import Path
+from typing import NamedTuple
 
 from . import analysis, config, db, gpu, importer, meshes, ollama_client, removal, synthseg, volume3d
+from .profiles import disc, store as profile_store
 
 log = logging.getLogger("medvault.jobs")
 
@@ -81,9 +84,54 @@ def enqueue_import(pid, path, label=None, auto_analyze=None, cleanup=False):
     jid = db.new_job("import", label or str(path), "Waiting to import", profile_id=pid)
     if jid is None:
         return None
+    if cleanup:
+        db.execute("UPDATE upload_batches SET job_id=? WHERE id=?", (jid, Path(path).name))
     _import_q.put((jid, str(path), label, config.AUTO_ANALYZE if auto_analyze is None else auto_analyze,
                    cleanup))
     return jid
+
+
+class NotAsking(Exception):
+    """The import isn't waiting for an answer, or not any more."""
+
+
+class _Waiting(NamedTuple):
+    """An import that is asking whose scans these are."""
+    job: tuple      # as it was in the queue
+    found: dict     # what is in the folder, {Patient: [ScanFile]}
+    asked: dict     # whom it asks about, {"p1": Patient}
+
+
+# job id -> _Waiting. Meanwhile the worker takes the next one. Only in memory: a restart ends them (db.init).
+_asking = {}
+
+
+def _ask(job, found, asked):
+    """Put the import aside until somebody has said whose scans these patients' are. They are called p1, p2, ...
+    there: the check in front of the answer takes every number and name in it for a person's."""
+    going_on = {r["id"] for r in db.rows("SELECT id FROM jobs WHERE status='asking'")}
+    for jid in set(_asking) - going_on:      # deleted with the person it was for
+        _asking.pop(jid, None)
+    keys = {f"p{n}": patient for n, patient in enumerate(asked, 1)}
+    _asking[job[0]] = _Waiting(job, found, keys)       # first: from the next line on somebody can answer
+    if not db.ask(job[0], [{"key": key, "name": p.name, "birth": p.birth, "images": len(found[p])}
+                           for key, p in keys.items()], "Whose scans are these?"):
+        raise importer.PersonDeleted()
+
+
+def answer_import(job_id, answers: dict[str, int | None]) -> None:
+    """Whose scans these are: a person for every patient it asked about, or None to leave theirs out. The
+    import goes on when the worker comes to it. ValueError if the answer isn't complete, or something else."""
+    waiting = _asking.get(job_id)
+    if waiting is None:
+        raise NotAsking()
+    if (not isinstance(answers, dict) or answers.keys() != waiting.asked.keys()
+            or not all(who is None or type(who) is int for who in answers.values())):
+        raise ValueError("not an answer")
+    if not db.answered(job_id, "Waiting to import"):
+        raise NotAsking()
+    _asking.pop(job_id, None)
+    _import_q.put((*waiting.job, waiting.found, {patient: answers[key] for key, patient in waiting.asked.items()}))
 
 
 # series_uid -> job id of a queued / running SynthSeg job (409 on POST .../brain-detail)
@@ -180,9 +228,13 @@ SCAN_DELETED = "The scan was deleted"
 NOTHING_NEW = "Nothing new: these scans were imported before"
 
 
-def _run_import(jid, path, label, auto, cleanup=False):
+def _run_import(jid, path, label, auto, cleanup=False, found=None, answers=None):
+    """One import (the import worker's loop body); never raises. If it has to ask whose scans these are, this
+    only reads the folder, and once somebody has answered it runs again with what it `found` and with the
+    `answers`, {Patient: a person, or None to leave theirs out}."""
+    asking = False
     try:
-        db.update_job(jid, "running", f"Reading {label or path}")
+        db.update_job(jid, "running", f"Reading {label or path}" if found is None else "Copying the images")
 
         def person():
             job = db.one("SELECT profile_id FROM jobs WHERE id=?", (jid,))
@@ -199,28 +251,80 @@ def _run_import(jid, path, label, auto, cleanup=False):
             return tell
 
         pid = person()
-        found = importer.read_folder(path, step(0, 0.2))
-        if not found:
-            db.update_job(jid, "error", "No DICOM images found on this disc/folder", 1)
-            return
-        files = [f for patient in found.values() for f in patient]
-        studies = importer.store_files(files, pid, label or str(path), step(0.2, 1))
-        n = sum(studies.values())
-        db.update_job(jid, "done", f"Imported {n} images in {len(studies)} studies" if n else NOTHING_NEW, 1)
+        if found is None:
+            found, answers = importer.read_folder(path, step(0, 0.2)), {}
+            if not found:
+                db.update_job(jid, "error", "No DICOM images found on this disc/folder" if Path(path).exists()
+                              else "That folder isn't there any more", 1)
+                return
+            known = disc.known(pid)
+            asked = [patient for patient in found if disc.verdict(patient, known) == "ask"]
+            if asked:
+                _ask((jid, path, label, auto, cleanup), found, asked)
+                asking = True
+                return
+        wanted, left_out = {}, 0
+        for patient, files in found.items():
+            who = answers.get(patient, pid)      # there was no need to ask about the others
+            if who is None:
+                left_out += len(files)
+            else:
+                wanted.setdefault(who, []).extend(files)
+        stored = importer.store(wanted, pid, label or str(path), step(0.2, 1))
+        for who, born in _births(answers).items():
+            profile_store.fill_in_birth_date(who, born)
+        db.update_job(jid, "done", _outcome(found, wanted, stored, left_out), 1)
         if auto:
-            for s in studies:
-                enqueue_analysis(s)
+            for studies in stored.added.values():
+                for s in studies:
+                    enqueue_analysis(s)
     except importer.PersonDeleted:
         log.info("import %s stopped: the person it was for has been deleted", jid)
     except importer.FolderChanged as e:
         db.update_job(jid, "error", str(e), 1)
+    except OSError as e:      # not which file: its name, or its folder's, can be a patient's
+        why = e.strerror or type(e).__name__
+        log.error("import %s failed: %s", jid, why)
+        db.update_job(jid, "error", f"Import failed: {why}")
     except Exception as e:
         log.exception("import failed")
         db.update_job(jid, "error", f"Import failed: {e}")
     finally:
-        if cleanup:
-            shutil.rmtree(path, ignore_errors=True)
-            db.execute("DELETE FROM upload_batches WHERE id=?", (Path(path).name,))
+        if not asking:
+            _asking.pop(jid, None)
+            if cleanup:
+                shutil.rmtree(path, ignore_errors=True)
+                db.execute("DELETE FROM upload_batches WHERE id=?", (Path(path).name,))
+
+
+def _births(answers):
+    """The birth dates a yes tells us, as {person: "YYYY-MM-DD"}. None for somebody who is said to be two
+    patients with different ones: they can't both be right."""
+    said = {}
+    for patient, who in answers.items():
+        if who is not None and patient.birth:
+            said.setdefault(who, set()).add(patient.birth)
+    return {who: f"{b[:4]}-{b[4:6]}-{b[6:]}" for who, births in said.items() if len(births) == 1 for b in births}
+
+
+def _outcome(found, wanted, stored, left_out):
+    """What Activity says when it is done. Everybody who may open the person that was open reads this, so it
+    only counts: not a word about who else got something."""
+    def count(n, one, many):
+        return f"{n} {one if n == 1 else many}"
+    left_out += stored.left_out
+    studies = [n for theirs in stored.added.values() for n in theirs.values()]
+    if studies:
+        says = [f"Imported {count(sum(studies), 'image', 'images')} in {count(len(studies), 'study', 'studies')}"]
+    elif sum(len(wanted[who]) for who in stored.added) > stored.left_out:
+        says = [NOTHING_NEW]
+    else:
+        says = ["Nothing was imported"]
+    if left_out:
+        says.append(f"Left out {count(left_out, 'image', 'images')}")
+    if disc.Patient("", "") in found:
+        says.append("The disc doesn't say whose scans these are")
+    return says[0] if len(says) == 1 else ". ".join(says) + "."
 
 
 def _import_worker():
@@ -477,6 +581,7 @@ def recent(pid, limit):
     ahead = {r["kind"] for r in db.rows(
         "SELECT kind FROM jobs WHERE status='running' AND profile_id IS NOT ?", (pid,))}
     for j in jobs:
+        j["question"] = json.loads(j["question"]) if j["question"] else None
         if j["status"] == "queued" and j["kind"] in ahead:
             j["message"] = "Waiting for another job"
     return jobs

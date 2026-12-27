@@ -49,14 +49,14 @@ CREATE TABLE IF NOT EXISTS jobs (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     kind          TEXT,
     target        TEXT,
-    status        TEXT,          -- queued | running | done | error
+    status        TEXT,          -- queued | running | asking (an import) | done | error
     message       TEXT,
     progress      REAL DEFAULT 0,
     created_at    REAL,
     updated_at    REAL,
     profile_id    INTEGER,
     study_uid     TEXT,
-    question      TEXT
+    question      TEXT           -- what it is asking, as JSON: [{key, name, birth, images}]
 );
 CREATE TABLE IF NOT EXISTS logins (          -- people who have signed in
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -99,7 +99,8 @@ CREATE TABLE IF NOT EXISTS removals (        -- files of deleted records, still 
 CREATE TABLE IF NOT EXISTS upload_batches (
     id            TEXT PRIMARY KEY,
     profile_id    INTEGER,
-    created_at    REAL
+    created_at    REAL,
+    job_id        INTEGER        -- the import it was handed to
 );
 CREATE TABLE IF NOT EXISTS sessions (        -- who is signed in, see auth/sessions.py
     id_hash       TEXT PRIMARY KEY,          -- of the cookie, which itself is stored nowhere
@@ -329,7 +330,8 @@ def add_columns(c):
             c.execute(f"ALTER TABLE report_items ADD COLUMN {col} {decl}")
     for table, extra in (("measurements", MEASUREMENT_EXTRA_COLS),
                          ("captures", CAPTURE_EXTRA_COLS),
-                         ("chat_messages", CHAT_EXTRA_COLS)):
+                         ("chat_messages", CHAT_EXTRA_COLS),
+                         ("upload_batches", (("job_id", "INTEGER"),))):
         have = {r[1] for r in c.execute(f"PRAGMA table_info({table})")}
         for col, decl in extra:
             if col not in have:
@@ -340,13 +342,20 @@ def add_columns(c):
                               "WHERE source_measurement_id IS NOT NULL")
 
 
-def init():
+def init(starting=True):
+    """starting: this is MedVault itself, so what it was doing when it was closed is over. A helper program
+    that opens the same database says False, or it would end what a running MedVault is doing."""
     from .profiles import migrate   # here, not at the top: it imports this module
     config.ensure_dirs()
     migrate.run()   # first: it copies the file before anything changes it
     with conn() as c:
         c.executescript(SCHEMA)
         add_columns(c)
+        if not starting:
+            return
+        # What an import had read, and is asking about, was only in memory.
+        c.execute("UPDATE jobs SET status='error', question=NULL, "
+                  "message='MedVault restarted. Import this folder again.' WHERE status='asking'")
         # A job left "running" when the app was closed will never finish.
         c.execute("UPDATE jobs SET status='error', message='Interrupted (app was closed)' "
                   "WHERE status IN ('running','queued')")
@@ -549,6 +558,21 @@ def update_job(job_id, status=None, message=None, progress=None):
         sets.append("progress=?"); args.append(progress)
     args.append(job_id)
     execute(f"UPDATE jobs SET {', '.join(sets)} WHERE id=?", args)
+
+
+def ask(job_id, question, message):
+    """From here the job waits for somebody to answer. False if it is gone."""
+    with conn() as c:
+        return c.execute("UPDATE jobs SET status='asking', question=?, message=?, updated_at=? WHERE id=?",
+                         (json.dumps(question), message, time.time(), job_id)).rowcount > 0
+
+
+def answered(job_id, message):
+    """It is in the queue again, and what it asked is forgotten. False if it wasn't asking: of two answers
+    at the same moment only one counts."""
+    with conn() as c:
+        return c.execute("UPDATE jobs SET status='queued', question=NULL, message=?, updated_at=? "
+                         "WHERE id=? AND status='asking'", (message, time.time(), job_id)).rowcount > 0
 
 
 # ---- chats ------------------------------------------------------------------

@@ -2,7 +2,8 @@
 (a CD drive, a USB stick, any folder) one file at a time, then asks for it to be imported.
 
 Files are staged under DATA_DIR/incoming/<batch id>/ keeping their relative paths, then handed
-to the normal import job, which copies them into the library and deletes the staging folder.
+to the normal import job, which copies them into the library and deletes the staging folder. If it has
+to ask whose scans these are, the folder stays until somebody has answered.
 This is how scans get in when MedVault runs in Docker (it can't see the PC's drives), and it
 works the same with start.bat.
 
@@ -73,17 +74,21 @@ def _mark_active(d):
 
 
 def clean_stale(max_age_s=86400):
-    """Remove batches nobody has touched for max_age_s (an upload abandoned mid-way, a cancel
-    that couldn't delete files still open, a queued import lost to a restart) and any stray
-    file. Runs at startup and whenever a new upload starts. Returns how many were removed."""
+    """Remove batches whose import is over (a restart ended it), those nobody has touched for
+    max_age_s (an upload abandoned mid-way, a cancel that couldn't delete files still open) and any
+    stray file. Not one whose import is still to come or going on: somebody can take days to answer it.
+    Runs at startup and whenever a new upload starts. Returns how many were removed."""
     root, n = incoming(), 0
     cutoff = time.time() - max_age_s
+    going_on = {r["id"]: r["going_on"] for r in db.rows(
+        "SELECT b.id, j.status IN ('queued','running','asking') AS going_on "
+        "FROM upload_batches b JOIN jobs j ON b.job_id = j.id")}
     for d in root.iterdir() if root.is_dir() else ():
         try:
             if not d.is_dir():
                 d.unlink()
                 n += 1
-            elif d.stat().st_mtime < cutoff:
+            elif not going_on.get(d.name, d.stat().st_mtime >= cutoff):
                 shutil.rmtree(d, ignore_errors=True)
                 forget(d.name)
                 n += 1
