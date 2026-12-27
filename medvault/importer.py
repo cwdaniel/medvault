@@ -127,6 +127,7 @@ def _import(root, source_label, progress, profile_id, folders):
     total = len(files)
     log.info("Scanning %s: %d candidate files", root, total)
     imported = {}
+    left_out = set()
     for i, f in enumerate(files):
         if i % 25 == 0:
             if not db.profile_exists(profile_id):
@@ -140,6 +141,16 @@ def _import(root, source_label, progress, profile_id, folders):
         series_uid = _str(ds, "SeriesInstanceUID")
         sop_uid = _str(ds, "SOPInstanceUID")
         modality = _str(ds, "Modality", "OT")
+
+        # A series has one line in the database and that points to one folder. Its images in a second
+        # one, under another study, would be found by nobody, and stay when both studies are deleted.
+        there = db.one("SELECT study_uid FROM series WHERE series_uid=?", (series_uid,))
+        if there and there["study_uid"] != study_uid:
+            if series_uid not in left_out:
+                left_out.add(series_uid)
+                log.warning("Leaving out series %s of study %s: there is a series with that number in study %s",
+                            series_uid, study_uid, there["study_uid"])
+            continue
 
         dest_dir = config.LIBRARY_DIR / _safe(study_uid) / _safe(series_uid)
         dest = dest_dir / (_safe(sop_uid) + ".dcm")

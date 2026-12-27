@@ -150,7 +150,8 @@ def _traces(v):
                     or names & {part.split(".")[0] for part in p.replace("\\", "/").split("/")}]
 
 
-def test_deleting_a_person_leaves_no_trace(two):
+def test_deleting_a_person_leaves_no_trace(two, twice):
+    importer.import_folder(twice, WORD, profile_id=two.pid)
     theirs = two.theirs
     without = {t: ids for t, ids in theirs["rows"].items() if t not in (*NOT_THEIRS, "removals")}
     assert [t for t, ids in without.items() if not ids] == [], "seed_profile makes nothing in these tables"
@@ -336,6 +337,49 @@ def disc(two, tmp_path, monkeypatch):
     shutil.copytree(config.LIBRARY_DIR / two.other["study"], folder / "0")      # 20 images, read first
     _forget_scans()
     return folder
+
+
+@pytest.fixture
+def twice(two, tmp_path, monkeypatch):
+    """A disc that has one series number in two studies, 3 images each. The second has a series of its own too."""
+    with monkeypatch.context() as m:
+        _use(m, tmp_path / "elsewhere")
+        db.init()
+        for study, series in (("8.1", "8.9"), ("8.2", "8.9"), ("8.2", "8.3")):
+            write_series(None, study_uid=study, series_uid=series, study_date="20260101", study_desc=WORD,
+                         series_desc="AX", volume=phantom(shape=(3, 16, 16)), spacing=(1, 1, 1))
+        return shutil.move(config.LIBRARY_DIR, tmp_path / "twice")
+
+
+def _images():
+    """The images there are, by folder in the library."""
+    folders = [p.parent.relative_to(config.LIBRARY_DIR).as_posix() for p in config.LIBRARY_DIR.rglob("*.dcm")]
+    return {f: folders.count(f) for f in folders}
+
+
+def test_a_series_is_kept_in_one_folder(two, twice, caplog):
+    """Its line in the database points to one, so images in a second one would never be deleted."""
+    before = _images()
+    counts = [importer.import_folder(twice, "Disc", profile_id=two.pid) for _ in range(2)]     # and again
+    first = db.one("SELECT study_uid FROM series WHERE series_uid='8.9'")["study_uid"]    # whichever is read first
+    kept = {f"{first}/8.9": 3, "8.2/8.3": 3}
+    assert _images() == before | kept
+    assert {f"{r['study_uid']}/{r['series_uid']}": r["num_files"]
+            for r in db.rows("SELECT * FROM series WHERE series_uid LIKE '8.%'")} == kept
+    assert counts == [{"8.1": 3, "8.2": 3} if first == "8.1" else {"8.2": 6}] * 2
+    assert [r.getMessage() for r in caplog.records if r.name == "medvault.import"] == [
+        f"Leaving out series 8.9 of study {'8.2' if first == '8.1' else '8.1'}: "
+        f"there is a series with that number in study {first}"] * 2
+
+
+def test_a_study_of_which_nothing_is_kept_is_not_there(two, twice):
+    """Its only series has a number that is somebody else's already: not a line, not a folder of it."""
+    db.execute("INSERT INTO studies (study_uid, profile_id) VALUES ('anna', ?)", (two.other["profile"],))
+    for series in ("8.9", "8.3"):
+        db.upsert_series(series, "anna", config.LIBRARY_DIR / "anna" / series)
+    before = _state()
+    assert importer.import_folder(twice, "Disc", profile_id=two.pid) == {}
+    assert _changed(before) == {}
 
 
 @pytest.fixture
