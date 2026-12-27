@@ -52,7 +52,15 @@ def _mr_done(jid):
 
 
 class _Deleted(Exception):
-    """What the job is about (a scan, a comparison) has been deleted, or the person it is of."""
+    """What the job is about (a scan, a comparison) has been deleted, or the person it is of. Or the scan
+    is somebody else's by now: imported again for them, or moved to them."""
+
+
+def _still_theirs(jid, study_uid):
+    """Does the job go on? Only while it is still in the list, and the study is the person's it was made
+    for. That the study is there says nothing: the same disc may have been imported for somebody else."""
+    return db.one("SELECT 1 x FROM jobs j JOIN studies s ON s.profile_id = j.profile_id "
+                  "WHERE j.id=? AND s.study_uid=?", (jid, study_uid)) is not None
 
 
 def _teller(jid, still_there):
@@ -217,16 +225,18 @@ def run_analysis(jid, study_uid, series_uids, steps):
     """One analysis job (the AI worker loop body); never raises. One thing at a time on the
     GPU: every step runs here, in this one worker thread.
 
-    If the study is deleted while this runs, the job stops at its next step and ends as an error
-    with nothing left behind."""
-    tell = _teller(jid, lambda: db.study_exists(study_uid))
+    If the study is deleted while this runs, or passes to somebody else, the job stops at its next
+    step and ends as an error with nothing left behind."""
+    def still_theirs():
+        return _still_theirs(jid, study_uid)
+    tell = _teller(jid, still_theirs)
     series = []
     errors = []
 
     def failed(what, e, logged=None):
         """One step didn't work: note it and go on. Unless the scan was deleted meanwhile, which
         makes any step fail in its own way."""
-        if not db.study_exists(study_uid):
+        if not still_theirs():
             raise _Deleted()
         if logged:
             log.exception(logged)
@@ -234,6 +244,7 @@ def run_analysis(jid, study_uid, series_uids, steps):
 
     try:
         tell("running", "Starting")
+        pid = (db.one("SELECT profile_id FROM jobs WHERE id=?", (jid,)) or {}).get("profile_id")
         if tuple(steps) == DEFAULT_STEPS:  # the full pipeline: brain detail too, if available
             steps = default_steps()
         series = db.rows("SELECT * FROM series WHERE study_uid=? AND hidden=0 "
@@ -273,7 +284,7 @@ def run_analysis(jid, study_uid, series_uids, steps):
 
             if "totalseg" in steps and not gpu_dead:
                 try:
-                    analysis.totalseg_series(s["series_uid"], prog)
+                    analysis.totalseg_series(s["series_uid"], prog, profile_id=pid)
                 except gpu.GpuBusy as e:
                     errors.append(str(e))
                     gpu_dead = True
@@ -281,7 +292,7 @@ def run_analysis(jid, study_uid, series_uids, steps):
                     failed(f"TotalSegmentator ({s['description']})", e, "totalseg failed")
             if s["series_uid"] in mr_targets and not gpu_dead:
                 try:
-                    analysis.totalseg_mr_series(s["series_uid"], prog)
+                    analysis.totalseg_mr_series(s["series_uid"], prog, profile_id=pid)
                 except gpu.GpuBusy as e:
                     errors.append(str(e))
                     gpu_dead = True
@@ -290,7 +301,7 @@ def run_analysis(jid, study_uid, series_uids, steps):
             if s["series_uid"] in ss_targets:
                 # after total_mr, so its "brain" label can mark a brain study
                 try:
-                    synthseg.segment_series(s["series_uid"], prog)
+                    synthseg.segment_series(s["series_uid"], prog, profile_id=pid)
                 except Exception as e:
                     failed(f"SynthSeg ({s['description']})", e, "synthseg failed")
         if gpu_dead:
@@ -307,7 +318,7 @@ def run_analysis(jid, study_uid, series_uids, steps):
 
             if not vision_dead:
                 try:
-                    analysis.vision_series(s["series_uid"], prog)
+                    analysis.vision_series(s["series_uid"], prog, profile_id=pid)
                 except (ollama_client.VisionUnsupported, gpu.GpuBusy) as e:
                     errors.append(str(e))
                     vision_dead = True
@@ -318,7 +329,7 @@ def run_analysis(jid, study_uid, series_uids, steps):
                 tell(progress=0.96, message=m)
             try:
                 gpu.room_for_model(config.TEXT_MODEL, sprog)   # same rule as the reading model
-                analysis.summarize_study(study_uid, sprog)
+                analysis.summarize_study(study_uid, sprog, profile_id=pid)
             except Exception as e:
                 failed("Summary", e)
         if errors:
@@ -326,12 +337,13 @@ def run_analysis(jid, study_uid, series_uids, steps):
         else:
             tell("done", f"Analyzed {len(series)} series", 1)
     except Exception as e:
-        if db.study_exists(study_uid):
+        if still_theirs():
             log.error(traceback.format_exc())
             db.update_job(jid, "error", f"Analysis failed: {e}")
     finally:
-        if not db.study_exists(study_uid):   # whatever happened above
+        if not still_theirs():   # whatever happened above
             log.info("analysis %s stopped: the scan was deleted", jid)
+            # only of a scan that is gone altogether: of one in use, removal leaves everything
             volume3d.discard(s["series_uid"] for s in series)
             db.update_job(jid, "error", SCAN_DELETED, 1)
         _mr_done(jid)
@@ -418,20 +430,21 @@ def enqueue_meshes(series_uid, label_map):
 
 def run_meshes(jid, series_uid, label_map):
     """One mesh job (the worker loop body); never raises. The claim is released at the end."""
-    def still_there():
-        return db.one("SELECT 1 x FROM series WHERE series_uid=?", (series_uid,)) is not None
-    tell = _teller(jid, still_there)
+    def still_theirs():
+        row = db.one("SELECT study_uid FROM series WHERE series_uid=?", (series_uid,))
+        return row is not None and _still_theirs(jid, row["study_uid"])
+    tell = _teller(jid, still_theirs)
     try:
         tell("running", "Building the 3D surfaces")
         meshes.build(series_uid, label_map, lambda frac, msg: tell(progress=frac, message=msg))
         idx = meshes.cached(series_uid, label_map) or {}
         tell("done", f"Built {len(idx.get('labels') or [])} 3D surfaces", 1)
     except Exception as e:
-        if still_there():
+        if still_theirs():
             log.exception("mesh build failed")
             db.update_job(jid, "error", f"The 3D surfaces could not be built: {e}", 1)
     finally:
-        if not still_there():
+        if not still_theirs():
             log.info("mesh job %s stopped: the scan was deleted", jid)
             volume3d.discard([series_uid])
             db.update_job(jid, "error", SCAN_DELETED, 1)

@@ -55,8 +55,8 @@ def seed_words(pid, word):
                    (pid, f"{word} reason", f"{word} notes", f"{word} summary", st))
     info = {k: f"{word} {k}" for k in db.PROFILE_KEYS}
     profile_store.set_info(pid, {**info, "dob": BORN[pid].isoformat()})
-    db.add_finding(study, series, "vision", f"{word} finding", title="flag", image_index=0)
-    db.add_finding(study, series, "totalseg", {"flags": [{"note": f"{word} asymmetry"}]})
+    db.add_finding(study, series, "vision", f"{word} finding", title="flag", image_index=0, profile_id=pid)
+    db.add_finding(study, series, "totalseg", {"flags": [{"note": f"{word} asymmetry"}]}, profile_id=pid)
     tag_store.create_tag(study_uid=study, series_uid=series, title=word, note=word, question=word)
     measurement = measure_store.create(
         study_uid=study, series_uid=series, kind="volume_grow",
@@ -123,15 +123,15 @@ def chat_reply_continued(one, rec, mp):
 
 
 def vision_series(one, rec, mp):
-    analysis.vision_series(one.series)
+    analysis.vision_series(one.series, profile_id=one.pid)
 
 
 def ask_image(one, rec, mp):
-    analysis.ask_image(one.series, 1, "what is this?")
+    analysis.ask_image(one.series, 1, "what is this?", profile_id=one.pid)
 
 
 def summarize_study(one, rec, mp):
-    analysis.summarize_study(one.study)
+    analysis.summarize_study(one.study, profile_id=one.pid)
 
 
 def compare_slice(one, rec, mp):
@@ -408,10 +408,10 @@ def test_job_for_a_deleted_study_stores_nothing(two_people, recorder, queues):
 def test_a_map_finished_after_the_delete_leaves_nothing(two_people, monkeypatch, queues, step):
     one, _ = two_people
 
-    def mapped(uid, progress=None):
+    def mapped(uid, progress=None, *, profile_id):
         _delete_study(one)
         analysis._results_dir(uid)  # a step that finishes late brings the folder back
-        db.add_finding(one.study, uid, "totalseg", {})
+        db.add_finding(one.study, uid, "totalseg", {}, profile_id=profile_id)
 
     name = {"totalseg": "totalseg_series", "totalseg_mr": "totalseg_mr_series"}.get(step)
     monkeypatch.setattr(*((analysis, name) if name else (jobs.synthseg, "segment_series")), mapped)
@@ -464,7 +464,7 @@ def test_a_comparison_deleted_while_aligning_leaves_nothing(two_people, monkeypa
 def test_an_answer_after_the_delete_is_returned_but_not_stored(two_people, recorder):
     one, _ = two_people
     recorder.during = lambda: _delete_study(one)
-    assert analysis.ask_image(one.series, 1, "?")
+    assert analysis.ask_image(one.series, 1, "?", profile_id=one.pid)
     assert db.rows("SELECT * FROM findings WHERE study_uid=?", (one.study,)) == []
 
 
@@ -476,10 +476,10 @@ def test_a_comparison_note_after_the_delete_is_returned_but_not_stored(two_peopl
 
 
 def test_add_finding_needs_the_study(mv):
-    assert db.add_finding("nope", None, "summary", "x") is None
+    assert db.add_finding("nope", None, "summary", "x", profile_id=1) is None
     assert compare_store.add_compare_finding(99, "u", "axial", 0, "x") is None
     db.upsert_study("S", profile_id=1)
-    assert db.add_finding("S", None, "summary", "x") == db.one("SELECT id FROM findings")["id"]
+    assert db.add_finding("S", None, "summary", "x", profile_id=1) == db.one("SELECT id FROM findings")["id"]
 
 
 # ---- deleted while the Assistant (or a request) is measuring ----------------------------------

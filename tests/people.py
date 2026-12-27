@@ -98,8 +98,8 @@ def seed_profile(login_id, word, shared_with=None):
         db.execute("UPDATE studies SET patient_name=?, reason=?, clinical_notes=?, summary=? WHERE study_uid=?",
                    (word, word, word, f"{word} summary", study))
     study, series = v["study"], v["series"]
-    db.add_finding(study, series, "vision", f"{word} finding", title="flag", image_index=0)
-    db.add_finding(study, series, "totalseg", {"flags": [{"structure": "brain", "note": word}]})
+    db.add_finding(study, series, "vision", f"{word} finding", title="flag", image_index=0, profile_id=pid)
+    db.add_finding(study, series, "totalseg", {"flags": [{"structure": "brain", "note": word}]}, profile_id=pid)
     _structures(series)
     v["compare_set"] = compare_store.create_set("brain", series, [v["old_series"]], "t1_3d", word)
     prepare.prepare_set(v["compare_set"])

@@ -731,7 +731,7 @@ def t_look_at_image(args, ctx):
         i = ctx.get("image_index") or 0
     q = str(args.get("question") or "What do you see on this image?")
     try:
-        text = analysis.ask_image(uid, int(i), q)
+        text = analysis.ask_image(uid, int(i), q, profile_id=ctx["profile_id"])
     except Exception as ex:
         return err(f"The picture model couldn't look: {ex}")
     return ok(f"What the picture model sees on image {int(i) + 1} of {scan_name(ctx['profile_id'], uid)} (an impression, not a measurement): {text}",

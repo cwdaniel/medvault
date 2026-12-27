@@ -63,7 +63,8 @@ def _organ_map(uid):
     row = db.one("SELECT study_uid FROM series WHERE series_uid=?", (uid,))
     db.add_finding(row["study_uid"], uid, "totalseg", {
         "structures": [{"name": "kidney_left", "volume_ml": 1.0}, {"name": "liver", "volume_ml": 1500.5}],
-        "flags": [{"structure": "kidney", "note": "kidney: left side is 2.1× the other (1.0 vs 0.5 mL)."}]})
+        "flags": [{"structure": "kidney", "note": "kidney: left side is 2.1× the other (1.0 vs 0.5 mL)."}]},
+        profile_id=db.profile_of_series(uid))
 
 
 def test_list_scans_marks_open(mv):

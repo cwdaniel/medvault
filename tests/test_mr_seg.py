@@ -95,7 +95,7 @@ def _clean_pending():
 @pytest.fixture
 def mapped(mv, fake_totalseg):
     uid = _write_head(mv, thick="1.0")
-    assert analysis.totalseg_mr_series(uid) is True
+    assert analysis.totalseg_mr_series(uid, profile_id=1) is True
     return uid
 
 
@@ -204,7 +204,7 @@ def test_mr_flags_and_routes(mv, fake_totalseg, client):
     assert s["has_3d"] is True and s["has_labels"] is False and s["can_segment"] is True
     assert s["segment_job"] is None
     assert client.get(f"/api/series/{uid}/labels.json").status_code == 404
-    analysis.totalseg_mr_series(uid)
+    analysis.totalseg_mr_series(uid, profile_id=1)
     s = client.get(f"/api/series/{uid}").json()
     assert s["has_labels"] is True and s["can_segment"] is False
     tf = [f for f in s["findings"] if f["kind"] == "totalseg"][0]["content"]
@@ -258,15 +258,15 @@ def test_stale_mr_labels_rebuilt_when_volume_changes(mapped):
 
 def test_totalseg_mr_skips_non_mr_and_ineligible(mv, fake_totalseg):
     ct = _write_ct(mv)
-    assert analysis.totalseg_mr_series(ct) is False
+    assert analysis.totalseg_mr_series(ct, profile_id=1) is False
     short = _write_plain(mv, "SHORT", "AX T2", 12, 4.0)
-    assert analysis.totalseg_mr_series(short) is False
+    assert analysis.totalseg_mr_series(short, profile_id=1) is False
     assert not (_rd(ct) / "seg").exists() and not (_rd(short) / "seg").exists()
 
 
 def test_ct_finding_gets_hu_unit_and_ct_task(mv, fake_totalseg):
     uid = _write_ct(mv)
-    analysis.totalseg_series(uid)
+    analysis.totalseg_series(uid, profile_id=1)
     r = json.loads(db.one("SELECT content FROM findings WHERE series_uid=? AND kind='totalseg'",
                           (uid,))["content"])
     assert r["intensity_unit"] == "HU" and r["modality"] == "CT" and r["overlay"] is True
@@ -397,7 +397,7 @@ def test_auto_path_skips_up_to_date_labels(mv, fake_totalseg, monkeypatch):
     calls = []
     real = analysis.totalseg_mr_series
     monkeypatch.setattr(analysis, "totalseg_mr_series",
-                        lambda uid, progress=None: calls.append(uid) or real(uid, progress))
+                        lambda uid, progress=None, **k: calls.append(uid) or real(uid, progress, **k))
 
     def auto():
         jobs.enqueue_analysis(STUDY, None, ("totalseg_mr",))

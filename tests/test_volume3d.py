@@ -112,7 +112,7 @@ def client(mv):
 @pytest.fixture
 def analysed_ct(mv, fake_totalseg):
     uid = _write_ct(mv)
-    analysis.totalseg_series(uid)
+    analysis.totalseg_series(uid, profile_id=1)
     return uid
 
 
@@ -144,7 +144,7 @@ def _read_nifti_bytes(data, tmp):
 @pytest.mark.parametrize("d", [DIRECTION, FLIPPED], ids=["sup-to-inf", "flipped-rows-cols"])
 def test_ct_labels_geometry(mv, fake_totalseg, d):
     uid = _write_ct(mv, d=d)
-    analysis.totalseg_series(uid)
+    analysis.totalseg_series(uid, profile_id=1)
     rd = _rd(uid)
     assert volume3d.volume_path(uid) == rd / "ct.nii.gz"
     assert volume3d.ensure_volume(uid) == rd / "ct.nii.gz"
@@ -262,7 +262,7 @@ def test_reanalysis_drops_old_labels_first(analysed_ct, mv, monkeypatch):
         bad.chmod(0o755)
     monkeypatch.setattr(config, "TOTALSEG_CMD", str(bad))
     with pytest.raises(RuntimeError, match="TotalSegmentator failed"):
-        analysis.totalseg_series(uid)
+        analysis.totalseg_series(uid, profile_id=1)
     rd = _rd(uid)
     assert not (rd / "labels.nii.gz").exists() and not (rd / "labels.json").exists()
     assert not (rd / "seg").exists()  # as before: a failed run leaves no masks
@@ -316,7 +316,7 @@ def test_nibabel_ras_readback(analysed_ct):
 def test_label_failure_does_not_break_totalseg(mv, fake_totalseg, monkeypatch):
     uid = _write_ct(mv)
     monkeypatch.setattr(volume3d, "build_labels", lambda u: 1 / 0)
-    analysis.totalseg_series(uid)
+    analysis.totalseg_series(uid, profile_id=1)
     f = db.one("SELECT content FROM findings WHERE series_uid=? AND kind='totalseg'", (uid,))
     assert json.loads(f["content"])["overlay"] is True
     assert not (_rd(uid) / "labels.nii.gz").exists()

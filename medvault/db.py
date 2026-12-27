@@ -415,6 +415,29 @@ def profile_of_series(series_uid, c=None):
     return row and row[0]
 
 
+class ScanGone(Exception):
+    """The scan was deleted, or belongs to somebody else by now."""
+
+    def __init__(self):
+        super().__init__("The scan was deleted")
+
+
+def study_of(pid, study_uid):
+    """That study of person pid, or ScanGone if they don't have it (any more)."""
+    study = one("SELECT * FROM studies WHERE study_uid=? AND profile_id=?", (study_uid, pid))
+    if study is None:
+        raise ScanGone()
+    return study
+
+
+def scan_of(pid, series_uid):
+    """(the series, its study) of person pid, or ScanGone if they don't have it (any more)."""
+    series = one("SELECT * FROM series WHERE series_uid=?", (series_uid,))
+    if series is None:
+        raise ScanGone()
+    return series, study_of(pid, series["study_uid"])
+
+
 # ---- patient profile ----------------------------------------------------------
 
 PROFILE_KEYS = ("dob", "sex", "conditions", "medications", "allergies", "surgeries", "family", "other")
@@ -438,22 +461,39 @@ def set_series_count(series_uid, n):
 
 # ---- findings ---------------------------------------------------------------
 
-def add_finding(study_uid, series_uid, kind, content, title=None, image_index=None):
-    """Store it and return its id, or None (nothing stored) if the study has been deleted."""
+# The AI takes minutes, and meanwhile a scan can be deleted, moved to somebody else, or imported again
+# for them under the same number. So each of these is told whose scan it was when the work began, and
+# does nothing once it isn't theirs any more.
+
+def add_finding(study_uid, series_uid, kind, content, title=None, image_index=None, *, profile_id, c=None):
+    """Store it and return its id, or None (nothing stored) if the study isn't that person's any more."""
     if not isinstance(content, str):
         content = json.dumps(content)
-    with conn() as c:   # one statement, so a delete can't slip in between check and insert
+    with using(c) as c:   # one statement, so nothing can slip in between check and insert
         cur = c.execute(
             "INSERT INTO findings (study_uid, series_uid, kind, image_index, title, content, "
             "created_at) SELECT ?,?,?,?,?,?,? WHERE EXISTS "
-            "(SELECT 1 FROM studies WHERE study_uid=?)",
-            (study_uid, series_uid, kind, image_index, title, content, time.time(), study_uid))
+            "(SELECT 1 FROM studies WHERE study_uid=? AND profile_id=?)",
+            (study_uid, series_uid, kind, image_index, title, content, time.time(), study_uid, profile_id))
         return cur.lastrowid if cur.rowcount else None
 
 
-def clear_findings(series_uid, kinds):
+def clear_findings(series_uid, kinds, *, profile_id):
     q = ",".join("?" * len(kinds))
-    execute(f"DELETE FROM findings WHERE series_uid=? AND kind IN ({q})", (series_uid, *kinds))
+    execute(f"DELETE FROM findings WHERE series_uid=? AND kind IN ({q}) AND study_uid IN "
+            "(SELECT study_uid FROM studies WHERE profile_id=?)", (series_uid, *kinds, profile_id))
+
+
+def store_summary(study_uid, text, *, profile_id):
+    """Put it in the place of the summary there was. False (nothing changed) if the study isn't that
+    person's any more."""
+    with conn() as c:
+        if not c.execute("UPDATE studies SET summary=? WHERE study_uid=? AND profile_id=?",
+                         (text, study_uid, profile_id)).rowcount:
+            return False
+        c.execute("DELETE FROM findings WHERE study_uid=? AND kind='summary'", (study_uid,))
+        add_finding(study_uid, None, "summary", text, profile_id=profile_id, c=c)
+        return True
 
 
 # ---- jobs -------------------------------------------------------------------

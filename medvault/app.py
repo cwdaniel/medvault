@@ -327,13 +327,15 @@ def brain_detail(uid: str):
 
 
 @app.post("/api/ask")
-def ask(body: dict = Body(...)):
+def ask(body: dict = Body(...), pid: int = Depends(current_profile)):
     uid = body.get("series_uid")
     _series_or_404(uid)
     q = (body.get("question") or "").strip() or "What do you see on this image? Anything abnormal?"
     try:
         text = analysis.ask_image(uid, int(body.get("index", 0)), q, body.get("preset", "auto"),
-                                  body.get("wc"), body.get("ww"))
+                                  body.get("wc"), body.get("ww"), profile_id=pid)
+    except db.ScanGone:
+        raise guard.NotFound()
     except ollama_client.VisionUnsupported as e:
         return JSONResponse({"error": str(e)}, 400)
     except Exception as e:

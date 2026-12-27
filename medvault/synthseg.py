@@ -397,12 +397,12 @@ def measure(arr, voxel_mm3):
     return structures, lobes
 
 
-def segment_series(series_uid, progress=None):
+def segment_series(series_uid, progress=None, *, profile_id):
     """Run SynthSeg on the served volume.nii.gz of one brain MR series and write the brain map
     (see the module doc). Returns False (nothing done) when the series doesn't qualify; raises
     SynthSegError when the service is down or fails."""
     import SimpleITK as sitk
-    row = db.one("SELECT * FROM series WHERE series_uid=?", (series_uid,))
+    row, _ = db.scan_of(profile_id, series_uid)
     if why_not(row) is not None:
         return False
     if not available():
@@ -457,6 +457,8 @@ def segment_series(series_uid, progress=None):
     volumes = {"structures": structures, "lobes": lobes, "csv": _parse_csv(csv_text),
                "source": SOURCE, "units": "mL (measured on SynthSeg's 1 mm map)"}
     with volume3d.lock(series_uid):
+        if progress:
+            progress(0.95, "Saving the brain map")
         if _volume_stamp(series_uid) != stamp:
             raise SynthSegError("the 3D volume changed while SynthSeg was running; run it again")
         volume3d.write_atomic(lambda t: sitk.WriteImage(out, str(t), True), labels_path(series_uid))
@@ -465,7 +467,7 @@ def segment_series(series_uid, progress=None):
             p = path.with_suffix(".partial")
             p.write_text(json.dumps(obj, indent=1))
             volume3d.replace_file(p, path)
-    db.clear_findings(series_uid, ["synthseg"])
+    db.clear_findings(series_uid, ["synthseg"], profile_id=profile_id)
     db.add_finding(row["study_uid"], series_uid, "synthseg",
-                   {"structures": structures, "lobes": lobes, "source": SOURCE})
+                   {"structures": structures, "lobes": lobes, "source": SOURCE}, profile_id=profile_id)
     return True

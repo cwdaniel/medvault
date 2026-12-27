@@ -7,6 +7,7 @@ import logging
 import shutil
 import threading
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -303,7 +304,7 @@ def quiet(caplog):
     """Being deleted isn't a fault: nothing in the log may look like one."""
     caplog.set_level(logging.INFO)
     yield
-    loud = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING or r.exc_info]
+    loud = [r.getMessage() for r in caplog.get_records("call") if r.levelno >= logging.WARNING or r.exc_info]
     assert loud == []
 
 
@@ -455,9 +456,12 @@ def _comparison(two):
 
 def _finds_structures(args, timeout=None):
     """TotalSegmentator, which writes its folder at the end whatever happened to the scan."""
-    out = config.RESULTS_DIR / args[args.index("-o") + 1]
+    scan, out = (Path(args[args.index(k) + 1]) for k in ("-i", "-o"))
     out.mkdir(parents=True)
-    (out / "brain.nii.gz").write_bytes(b"not really")
+    if scan.exists():
+        sitk.WriteImage(sitk.Cast(sitk.ReadImage(str(scan)) > 0, sitk.sitkUInt8), str(out / "brain.nii.gz"))
+    else:
+        (out / "brain.nii.gz").write_bytes(b"what it had read before")
     return SimpleNamespace(returncode=0, stdout="", stderr="")
 
 
@@ -543,6 +547,186 @@ def test_a_real_fault_is_still_in_the_log(two, monkeypatch, caplog, tools_answer
     jobs.run_analysis(*jobs._ai_q.get_nowait())
     assert {r.getMessage() for r in caplog.records if r.exc_info} >= {"vision failed", "synthseg failed"}
     assert db.one("SELECT status FROM jobs WHERE id=?", (jid,))["status"] == "error"
+
+
+# ---- when somebody else has the scan by then -------------------------------------------------------------------------------
+
+def _passes_on(two, how):
+    """The scan turns out to be the other person's while something is being made of it. Its numbers and
+    its folders stay the same, and they have everything a scan can have: it must all still be there."""
+    if how == "moved":
+        db.execute("UPDATE studies SET profile_id=? WHERE study_uid=?", (two.other["profile"], two.study))
+        return
+    findings = db.rows("SELECT * FROM findings WHERE study_uid=? ORDER BY id", (two.study,))
+    move.delete_profile(two.pid) if how == "person deleted" else move.delete_study(two.study)
+    importer.import_folder(two.clean / "library" / two.study, "Disc", profile_id=two.other["profile"])
+    # what can be made of it, as new as before, so that nothing looks out of date
+    shutil.copytree(two.clean / "library" / two.study, config.LIBRARY_DIR / two.study, dirs_exist_ok=True)
+    shutil.copytree(two.clean / "results" / two.series, volume3d._dir(two.series))
+    with db.conn() as c:
+        c.executemany("INSERT INTO findings (study_uid, series_uid, kind, content, created_at) VALUES (?,?,?,?,1)",
+                      [(two.study, f["series_uid"], f["kind"], OTHER) for f in findings]
+                      + [(two.study, two.series, kind, OTHER) for kind in ("synthseg", "question")]
+                      + [(two.study, None, "summary", OTHER)])
+        c.execute("UPDATE studies SET summary=? WHERE study_uid=?", (OTHER, two.study))
+
+
+# all the work a job does, apart from its own bookkeeping
+WORK = ((imaging, "render"), (volume3d, "ensure_volume"), (volume3d, "write_atomic"), (volume3d, "clear_labels"),
+        (volume3d, "build_labels"), (ollama_client, "chat"), (gpu, "run_reserved"), (synthseg, "_post"),
+        (meshes, "_label_mesh"), (db, "add_finding"), (db, "clear_findings"), (db, "store_summary"))
+
+
+def _pass_on_at(mp, two, how, target, name, call):
+    """It becomes the other person's just as `name` runs for the `call`th time, or right now. Returns the
+    state it is in then, and the work that was begun afterwards."""
+    at, begun, calls = [], [], []
+
+    def now():
+        _passes_on(two, how)
+        at.append(_state())
+    if not target:
+        now()
+    for place, work in WORK:
+        def noted(*a, real=getattr(place, work), work=work, **k):
+            begun.extend([work] if at else [])
+            return real(*a, **k)
+        mp.setattr(place, work, noted)
+    if target:
+        real = getattr(target, name)
+
+        def late(*a, **k):
+            calls.append(name)
+            if len(calls) == call:
+                now()
+            return real(*a, **k)
+        mp.setattr(target, name, late)
+    return at, begun
+
+
+def _changed_since(at):
+    """Apart from the lines about the jobs themselves, and from a folder with nothing in it."""
+    return {k: v for k, v in _changed(at[0]).items() if k != "jobs" and not (v == "new" and (config.DATA_DIR / k).is_dir())}
+
+
+def _organs_of_a_ct(two):
+    """There the map goes with a volume and an overlay of its own."""
+    db.execute("UPDATE series SET modality='CT' WHERE series_uid=?", (two.series,))
+    return _analysis(("totalseg",), named=True)(two)
+
+
+HOW = pytest.mark.parametrize("how", ["person deleted", "scan deleted", "moved"])
+# what is begun already when the scan passes on, and so comes to its end
+TAKEN_MOMENTS = [
+    *((_analysis(("vision", "summary")), t, n, k, begun) for t, n, k, begun in (
+        (None, "queued", 1, []), (jobs.gpu, "room_for_model", 1, []), (analysis, "vision_series", 1, []),
+        (imaging, "render", 1, ["render", "chat", "add_finding"]), (ollama_client, "chat", 1, ["chat", "add_finding"]),
+        (ollama_client, "chat", 3, ["chat", "add_finding"]), (db, "add_finding", 2, ["add_finding"]),
+        (analysis, "summarize_study", 1, []), (db, "store_summary", 1, ["store_summary"]),
+        (db, "update_job", 1, []), (db, "update_job", 3, ["render", "chat", "add_finding"]))),
+    (_analysis(("summary",)), ollama_client, "chat", 1, ["chat", "store_summary"]),
+    (_analysis(ALL_STEPS), analysis, "mr_auto_pick", 1, []),
+    *((_analysis(ALL_STEPS, named=True), t, n, 1, begun) for t, n, begun in (
+        (None, "queued", []), (analysis, "totalseg_mr_series", []), (gpu, "wait_for_room", []),
+        (gpu, "run_reserved", ["run_reserved"]), (synthseg, "segment_series", []), (synthseg, "_post", ["_post"]))),
+    (_organs_of_a_ct, gpu, "wait_for_room", 1, []), (_organs_of_a_ct, gpu, "run_reserved", 1, ["run_reserved"]),
+    (_meshes, None, "queued", 1, []), (_meshes, meshes, "build", 1, []),
+    (_meshes, meshes, "_label_mesh", 1, ["_label_mesh"]),
+]
+
+
+@HOW
+@pytest.mark.parametrize("start, target, name, call, last", TAKEN_MOMENTS, ids=[
+    f"{'analysis' if s.__name__ == 'start' else s.__name__[1:]}-{n}-{k}-{i}" for i, (s, _, n, k, _) in enumerate(TAKEN_MOMENTS)])
+def test_a_job_leaves_the_next_persons_copy_alone(two, monkeypatch, quiet, tools_answer, how, start, target, name, call, last):
+    """Imported into the wrong person, deleted, and imported again for the right one while the AI is busy."""
+    run = start(two)
+    [job] = db.rows("SELECT id FROM jobs WHERE status='queued' AND kind<>'import'")
+    at, begun = _pass_on_at(monkeypatch, two, how, target, name, call)
+    run()
+    assert at and _changed_since(at) == {}
+    assert begun == last                       # it stops there, and doesn't look at what is theirs
+    assert db.profile_of_study(two.study) == two.other["profile"]
+    left = db.rows("SELECT status, message, progress FROM jobs WHERE id=?", (job["id"],))
+    assert left == ([] if how == "person deleted" else [{"status": "error", "message": jobs.SCAN_DELETED, "progress": 1}])
+    assert not jobs._mr_pending and not jobs._ss_pending and not jobs._mesh_pending
+
+
+@HOW
+@pytest.mark.parametrize("start, target, name", [
+    (_analysis(("vision", "summary")), ollama_client, "chat"), (_analysis(ALL_STEPS, named=True), gpu, "run_reserved"),
+    (_analysis(ALL_STEPS, named=True), volume3d, "build_labels"), (_organs_of_a_ct, volume3d, "build_labels"),
+    (_analysis(ALL_STEPS, named=True), synthseg, "_post"), (_meshes, meshes, "_label_mesh")],
+    ids=["reading", "organs", "organs in 3D", "organs of a CT in 3D", "brain", "surfaces"])
+def test_a_step_that_fails_then_is_not_a_fault(two, monkeypatch, quiet, tools_answer, how, start, target, name):
+    """Its files went away under it."""
+    run = start(two)
+    at = []
+
+    def fails(*a, **k):
+        _passes_on(two, how)
+        at.append(_state())
+        raise OSError("the file is gone")
+    monkeypatch.setattr(target, name, fails)
+    run()
+    assert len(at) == 1 and _changed_since(at) == {}
+
+
+def test_a_job_without_its_line_in_the_list_does_nothing(two, monkeypatch, quiet, tools_answer):
+    """That line goes with the person, so without it nobody can say whose job it is."""
+    before = _state()
+    for start in (_analysis(ALL_STEPS, named=True), _organs_of_a_ct):
+        run = start(two)
+        db.execute("DELETE FROM jobs WHERE status='queued' AND kind<>'import'")
+        run()
+    db.execute("UPDATE series SET modality='MR' WHERE series_uid=?", (two.series,))
+    assert _changed(before) == {}
+
+
+@HOW
+@pytest.mark.parametrize("moment", ["ask_image", "chat"])
+def test_an_answer_to_ask_is_not_stored_with_somebody_else(two, monkeypatch, how, moment):
+    place = analysis if moment == "ask_image" else ollama_client
+    at, _ = _pass_on_at(monkeypatch, two, how, place, moment, 1)
+    r = login_client(two.logins["theirs"], two.pid).post("/api/ask", json={"series_uid": two.series, "index": 1})
+    assert at and _changed_since(at) == {}
+    if moment == "chat":      # it was asked while the scan was still theirs
+        assert r.status_code == 200 and r.json() == {"answer": "Fine.\nFLAG: no"}
+    else:
+        assert r.status_code == 404 and r.json() == {"detail": "Not found", "error": "Not found"}
+
+
+def test_ai_text_is_stored_with_the_person_it_was_written_for(two):
+    before, theirs, somebody = _state(), two.pid, two.other["profile"]
+    text = (two.study, two.series, "vision", "x")
+    assert db.add_finding(*text, profile_id=somebody) is None
+    assert db.add_finding(*text, profile_id=None) is None
+    db.clear_findings(two.series, ["vision", "totalseg"], profile_id=somebody)
+    assert db.store_summary(two.study, "x", profile_id=somebody) is False
+    assert _changed(before) == {}
+    assert db.add_finding(*text, profile_id=theirs)
+    db.clear_findings(two.series, ["vision"], profile_id=theirs)
+    assert [f["kind"] for f in db.rows("SELECT kind FROM findings WHERE study_uid=?", (two.study,))] == ["totalseg"]
+    for summary in ("one", "two"):
+        assert db.store_summary(two.study, summary, profile_id=theirs) is True
+        assert db.one("SELECT summary FROM studies WHERE study_uid=?", (two.study,)) == {"summary": summary}
+        assert db.rows("SELECT content FROM findings WHERE study_uid=? AND kind='summary'", (two.study,)) == [
+            {"content": summary}]
+    for store in (lambda: db.add_finding(*text), lambda: db.clear_findings(two.series, ["vision"]),
+                  lambda: db.store_summary(two.study, "x")):
+        with pytest.raises(TypeError):      # nobody may leave out whose it is
+            store()
+
+
+def test_a_summary_and_its_finding_are_stored_together(two, monkeypatch):
+    before = _state()
+
+    def fail(*a, **k):
+        raise OSError("the disk is full")
+    monkeypatch.setattr(db, "add_finding", fail)
+    with pytest.raises(OSError):
+        db.store_summary(two.study, "x", profile_id=two.pid)
+    assert _changed(before) == {}
 
 
 # ---- while a request is being answered -----------------------------------------------------------------------------------

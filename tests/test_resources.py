@@ -184,8 +184,8 @@ def test_analysis_maps_every_series_before_reading_images(mv, monkeypatch):
         db.upsert_series(uid, "ST", mv / uid, modality="CT", description=uid, series_number=num)
         db.set_series_count(uid, 10)
     order = []
-    monkeypatch.setattr(analysis, "totalseg_series", lambda u, p=None: order.append(("map", u)))
-    monkeypatch.setattr(analysis, "vision_series", lambda u, p=None: order.append(("read", u)))
+    monkeypatch.setattr(analysis, "totalseg_series", lambda u, p=None, **k: order.append(("map", u)))
+    monkeypatch.setattr(analysis, "vision_series", lambda u, p=None, **k: order.append(("read", u)))
     monkeypatch.setattr(ollama_client, "model_vram_mb", lambda m: 17000)
     monkeypatch.setattr(gpu, "wait_for_room", lambda need, progress=None: order.append(("wait", need)))
     jid = db.new_job("analyze", "ST", profile_id=1)
@@ -199,7 +199,7 @@ def test_no_gpu_wait_before_reading_when_the_model_is_already_loaded(mv, monkeyp
     db.upsert_series("S1", "ST", mv / "S1", modality="CT", description="S1", series_number=1)
     db.set_series_count("S1", 10)
     waited = []
-    monkeypatch.setattr(analysis, "vision_series", lambda u, p=None: None)
+    monkeypatch.setattr(analysis, "vision_series", lambda u, p=None, **k: None)
     monkeypatch.setattr(ollama_client, "model_vram_mb", lambda m: 0)     # 0 = already in memory
     monkeypatch.setattr(gpu, "wait_for_room", lambda need, progress=None: waited.append(need))
     jobs.run_analysis(db.new_job("analyze", "ST", profile_id=1), "ST", None, ("vision",))
@@ -276,7 +276,7 @@ def test_busy_gpu_keeps_the_existing_map(mv, monkeypatch, modality):
     monkeypatch.setattr(gpu, "wait_for_room", _busy)
     run = analysis.totalseg_series if modality == "CT" else analysis.totalseg_mr_series
     with pytest.raises(gpu.GpuBusy):
-        run("UB")
+        run("UB", profile_id=1)
     assert (seg / "liver.nii.gz").read_bytes() == b"old map"
     assert cleared == []
 
@@ -292,12 +292,12 @@ def test_busy_gpu_ends_the_jobs_gpu_work_at_once(mv, monkeypatch):
     _two_ct_series(mv)
     calls = []
 
-    def totalseg(uid, p=None):
+    def totalseg(uid, p=None, **k):
         calls.append(("map", uid))
         raise gpu.GpuBusy("The GPU stayed busy for 30 min")
 
     monkeypatch.setattr(analysis, "totalseg_series", totalseg)
-    monkeypatch.setattr(analysis, "vision_series", lambda u, p=None: calls.append(("read", u)))
+    monkeypatch.setattr(analysis, "vision_series", lambda u, p=None, **k: calls.append(("read", u)))
     monkeypatch.setattr(analysis, "summarize_study", lambda *a, **k: calls.append("summary"))
     monkeypatch.setattr(gpu, "room_for_model", lambda m, progress=None: calls.append(("room", m)))
     jid = db.new_job("analyze", "ST", profile_id=1)
