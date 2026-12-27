@@ -111,6 +111,22 @@ CREATE TABLE IF NOT EXISTS sessions (        -- who is signed in, see auth/sessi
     refresh_token TEXT,
     id_token      TEXT
 );
+CREATE TABLE IF NOT EXISTS visits (          -- preparing for a doctor's visit, see visits.py
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    profile_id    INTEGER,
+    doctor        TEXT,
+    visit_date    TEXT,
+    story         TEXT,          -- in their own words
+    concern       TEXT,          -- from here on the page for the doctor; lists have one item per line
+    details       TEXT,
+    tried         TEXT,
+    also          TEXT,
+    questions     TEXT,
+    hoping        TEXT,
+    missing       TEXT,          -- what the doctor will ask and the story doesn't say (not printed)
+    created_at    REAL,
+    updated_at    REAL
+);
 CREATE TABLE IF NOT EXISTS chat_messages (  -- general "Ask the AI" conversations
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     conv_id       INTEGER,
@@ -255,6 +271,7 @@ CREATE INDEX IF NOT EXISTS ix_compare_sets_profile ON compare_sets(profile_id);
 CREATE INDEX IF NOT EXISTS ix_jobs_profile ON jobs(profile_id);
 CREATE INDEX IF NOT EXISTS ix_shares_profile ON profile_shares(profile_id);
 CREATE INDEX IF NOT EXISTS ix_chats_profile ON chats(profile_id);
+CREATE INDEX IF NOT EXISTS ix_visits_profile ON visits(profile_id);
 CREATE INDEX IF NOT EXISTS ix_batches_profile ON upload_batches(profile_id);
 """
 

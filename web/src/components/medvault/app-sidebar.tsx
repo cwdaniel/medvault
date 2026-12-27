@@ -3,7 +3,7 @@
 // Left navigation, adapted from shadcn's dashboard-01 block (inset sidebar).
 
 import * as React from "react"
-import { Columns2Icon, FileTextIcon, FolderOpenIcon, HeartPulseIcon, MessageCircleQuestionMarkIcon, MessageSquareTextIcon, ScanLineIcon, LoaderIcon, CircleAlertIcon, CheckIcon } from "lucide-react"
+import { ClipboardListIcon, Columns2Icon, FileTextIcon, FolderOpenIcon, HeartPulseIcon, MessageCircleQuestionMarkIcon, MessageSquareTextIcon, ScanLineIcon, LoaderIcon, CircleAlertIcon, CheckIcon } from "lucide-react"
 import {
   Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupContent, SidebarGroupLabel,
   SidebarHeader, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarRail, useSidebar,
@@ -16,7 +16,7 @@ import { Account, PersonSwitcher } from "./people"
 import { useMV } from "./store"
 
 export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
-  const { studies, study, view, openStudy, openChat, openCompare, openReport, openQuestions, setDialog, jobs } = useMV()
+  const { studies, study, view, openStudy, openChat, openCompare, openReport, openQuestions, openVisits, setDialog, jobs } = useMV()
   // on a phone the sidebar is a sheet over the page: close it once something is picked, or the
   // study / view that just opened stays hidden behind it
   const { isMobile, setOpenMobile } = useSidebar()
@@ -42,6 +42,12 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
               <SidebarMenuItem>
                 <SidebarMenuButton isActive={view.kind === "chat"} onClick={go(openChat)} tooltip="Ask the medical AI anything — no image needed">
                   <MessageSquareTextIcon /> <span>Ask the AI</span>
+                </SidebarMenuButton>
+              </SidebarMenuItem>
+              <SidebarMenuItem>
+                <SidebarMenuButton isActive={view.kind === "visits"} onClick={go(() => openVisits())}
+                  tooltip="Say what's going on; the AI turns it into a page for the doctor">
+                  <ClipboardListIcon /> <span>Prepare for a visit</span>
                 </SidebarMenuButton>
               </SidebarMenuItem>
               <SidebarMenuItem>

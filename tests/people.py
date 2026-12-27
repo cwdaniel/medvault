@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 from PIL import Image
 
 from helpers import phantom, write_series
-from medvault import app as medapp, config, db, meshes, synthseg, uploads, volume3d
+from medvault import app as medapp, config, db, meshes, synthseg, uploads, visits, volume3d
 from medvault.auth import sessions
 from medvault.compare import prepare, store as compare_store
 from medvault.measure import api as measure_api
@@ -49,7 +49,7 @@ def number_from(first):
     """Every kind of record gets numbers of its own from here on (reports from first + 100, items
     from first + 200 ...), so a number looked up as the wrong kind of record finds nothing."""
     tables = ("profiles", "reports", "report_items", "compare_sets", "tags", "measurements",
-              "saved_views", "captures", "chats", "jobs", "profile_shares")
+              "saved_views", "captures", "chats", "jobs", "profile_shares", "visits")
     with db.conn() as c:
         for n, table in enumerate(tables):
             c.execute("DELETE FROM sqlite_sequence WHERE name=?", (table,))
@@ -121,6 +121,7 @@ def seed_profile(login_id, word, shared_with=None):
     v["report_item"] = compare_store.add_item(v["report"], kind="tag", tag_id=v["tag"], note=word)
     v["chat"] = db.save_turn(pid, None, [("user", f"{word} question", 1.0, None),
                                          ("assistant", f"{word} answer", 2.0, None)])
+    v["visit"] = visits.create({k: f"{word} {k}" for k in visits.TEXTS}, pid)["id"]
     v["job"] = db.new_job("import", f"{word} disc", f"Reading {word}", profile_id=pid)
     v["upload"] = f"{pid:032x}"
     (uploads.incoming() / v["upload"]).mkdir(parents=True)

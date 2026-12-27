@@ -1,4 +1,5 @@
-"""Taking a scan, or everything somebody has, out of MedVault: every row and every file.
+"""Giving a scan to somebody else, and taking a scan, or everything somebody has, out of MedVault: every
+row and every file.
 
 SQLite removes nothing by itself here (no foreign keys), so each table with something of a person in
 it is named below. test_delete_person.py goes through all tables there are and fails for a new one."""
@@ -20,6 +21,28 @@ def delete_study(uid):
     db.rewrite()
 
 
+def move_study(uid, pid):
+    """The scan is `pid`'s from now on, with its tags, measurements and organ maps. What the AI wrote about
+    it goes, because it had the other person's health info in mind, and so do comparisons with the other
+    person's scans, and its places in their reports. False if they have this scan already."""
+    with removal.delete() as (c, files):
+        if c.execute("SELECT 1 FROM studies a JOIN studies b ON a.dicom_uid = b.dicom_uid "
+                     "WHERE a.study_uid=? AND b.study_uid<>? AND b.profile_id=?", (uid, uid, pid)).fetchone():
+            return False
+        for sid in compare_store.sets_for_study(c, uid):
+            c.execute("DELETE FROM report_items WHERE set_id=?", (sid,))
+            files += _delete_set(c, sid)
+        for column, table in (("tag_id", "tags"), ("measurement_id", "measurements"), ("view_id", "saved_views"),
+                              ("capture_id", "captures")):
+            c.execute(f"DELETE FROM report_items WHERE {column} IN (SELECT id FROM {table} WHERE study_uid=?)", (uid,))
+        # a measurement followed over time: from here on on its own
+        c.execute("UPDATE measurements SET source_measurement_id=NULL WHERE study_uid=? OR source_measurement_id IN "
+                  "(SELECT id FROM measurements WHERE study_uid=?)", (uid, uid))
+        c.execute("DELETE FROM findings WHERE study_uid=? AND kind IN ('vision', 'summary', 'question')", (uid,))
+        c.execute("UPDATE studies SET profile_id=?, summary=NULL WHERE study_uid=?", (pid, uid))
+    return True
+
+
 def delete_profile(pid, check=None):
     """The person and everything of theirs. check(c) is asked first, in the same transaction; if it
     raises, nothing has happened. A job that is still busy with them notices, and stops."""
@@ -36,7 +59,7 @@ def delete_profile(pid, check=None):
         for table, column, owners in (("report_items", "report_id", "reports"), ("chat_messages", "conv_id", "chats")):
             c.execute(f"DELETE FROM {table} WHERE {column} IN (SELECT id FROM {owners} WHERE profile_id=?)", (pid,))
         files += [uploads.incoming() / bid for bid in theirs("id", "upload_batches")]
-        for table in ("reports", "chats", "profile_info", "profile_shares", "jobs", "upload_batches"):
+        for table in ("reports", "chats", "visits", "profile_info", "profile_shares", "jobs", "upload_batches"):
             c.execute(f"DELETE FROM {table} WHERE profile_id=?", (pid,))
         c.execute("DELETE FROM profiles WHERE id=?", (pid,))
     db.rewrite()

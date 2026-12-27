@@ -26,6 +26,7 @@ _PROFILE_OF = {
     "report_item": "SELECT r.profile_id FROM report_items i JOIN reports r ON r.id = i.report_id WHERE i.id=?",
     "compare_set": "SELECT profile_id FROM compare_sets WHERE id=?",
     "chat": "SELECT profile_id FROM chats WHERE id=?",
+    "visit": "SELECT profile_id FROM visits WHERE id=?",
     "job": "SELECT profile_id FROM jobs WHERE id=?",
     "upload": "SELECT profile_id FROM upload_batches WHERE id=?",
     "share": "SELECT profile_id FROM profile_shares WHERE id=?",

@@ -35,7 +35,7 @@ function Chip({ tone, label, tip }: { tone: "ok" | "warn" | "bad" | "plain"; lab
 export function SiteHeader() {
   const { view, study, status, apptReturn, openAppointment } = useMV()
   const title = view.kind === "chat" ? "Ask the AI" : view.kind === "study" ? study?.description || "Untitled study"
-    : view.kind === "compare" ? "Compare over time" : view.kind === "report" ? "Reports" : view.kind === "questions" ? "Questions" : view.kind === "fly" ? "Fly through 3D" : "MedVault"
+    : view.kind === "compare" ? "Compare over time" : view.kind === "report" ? "Reports" : view.kind === "questions" ? "Questions" : view.kind === "visits" ? "Prepare for a visit" : view.kind === "fly" ? "Fly through 3D" : "MedVault"
   const o = status?.ollama
   return (
     <header className="no-print flex h-(--header-height) shrink-0 items-center gap-2 border-b">

@@ -7,7 +7,7 @@ from fastapi import Body, Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import (analysis, config, db, folders, imaging, jobs, ollama_client, synthseg, uploads, volume3d,
+from . import (analysis, config, db, folders, imaging, jobs, ollama_client, synthseg, uploads, visits, volume3d,
                volume3d_api)
 from .assistant import agent as assistant_agent, api as assistant_api
 from .assistant.api import chat_refused
@@ -172,6 +172,16 @@ def chat(body: dict = Body(...), pid: int = Depends(current_profile)):
     except Exception as e:
         return JSONResponse({"error": f"{e}"}, 500)
     return {"conv_id": conv_id, "reply": text}
+
+
+@app.post("/api/studies/{uid}/move")
+def move_study(uid: str, body: dict = Body(...)):
+    """Give the scan to somebody else (the check has made sure both people may be opened)."""
+    if type(body.get("profile_id")) is not int:
+        raise HTTPException(400, "Choose who to move it to")
+    if not move.move_study(uid, body["profile_id"]):
+        raise HTTPException(400, "They already have this scan")
+    return {"ok": True}
 
 
 @app.delete("/api/studies/{uid}")
@@ -380,6 +390,7 @@ app.include_router(tags_api.router)
 app.include_router(measure_api.router)
 app.include_router(views_api.router)
 app.include_router(uploads.router)
+app.include_router(visits.router)
 app.include_router(profiles_api.router)
 app.include_router(profiles_api.sharing)
 app.include_router(keycloak.router)

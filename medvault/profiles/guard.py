@@ -25,7 +25,7 @@ SIGNED_IN_ONLY = {("GET", "/api/status"), ("GET", "/api/assistant/status"),
                   ("GET", "/api/me"), ("POST", "/api/profiles"),
                   ("POST", "/api/sign-out")}
 # These may name records of several people at once; each of those people is still checked.
-MULTI_PROFILE = {("POST", "/api/imports/{job_id}/answer")}
+MULTI_PROFILE = {("POST", "/api/imports/{job_id}/answer"), ("POST", "/api/studies/{uid}/move")}
 # The body is a file, which goes to disk piece by piece and is never read here.
 FILE_BODIES = {("PUT", "/api/uploads/{bid}/files"), ("POST", "/api/captures")}
 
@@ -33,7 +33,7 @@ FILE_BODIES = {("PUT", "/api/uploads/{bid}/files"), ("POST", "/api/captures")}
 # study under /api/studies/ and a series everywhere else:
 PATH = {"conv_id": "chat", "set_id": "compare_set", "rid": "report", "iid": "report_item",
         "mid": "measurement", "tag_id": "tag", "vid": "view", "cid": "capture", "bid": "upload",
-        "job_id": "job", "pid": "profile", "share_id": "share"}
+        "job_id": "job", "visit_id": "visit", "pid": "profile", "share_id": "share"}
 # In the query, at the top of a JSON body, and in the body's "context" (what is on screen):
 FIELDS = {"study_uid": "study", "series_uid": "series", "series": "series", "earlier": "series",
           "reference_series_uid": "series", "target_series_uid": "series", "series_uids": "series",
@@ -41,7 +41,8 @@ FIELDS = {"study_uid": "study", "series_uid": "series", "series": "series", "ear
           "measurement_id": "measurement", "view_id": "view", "capture_id": "capture",
           "conv_id": "chat", "item_ids": "report_item", "share_id": "share"}
 # Names that mean something at one address only.
-ROUTE_FIELDS = {"/api/tags/order": {"ids": "tag"}, "/api/imports/{job_id}/answer": {"answers": "profile"}}
+ROUTE_FIELDS = {"/api/tags/order": {"ids": "tag"}, "/api/imports/{job_id}/answer": {"answers": "profile"},
+                "/api/studies/{uid}/move": {"profile_id": "profile"}}
 
 # 18 digits is the most that still fits in the database's integers
 _ID = re.compile(r"[0-9]{1,18}")

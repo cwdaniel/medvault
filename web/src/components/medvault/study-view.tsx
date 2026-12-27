@@ -7,15 +7,17 @@
 
 import * as React from "react"
 import { useDefaultLayout, usePanelRef } from "react-resizable-panels"
-import { Columns2Icon, PrinterIcon, SparklesIcon, Trash2Icon, PencilIcon } from "lucide-react"
+import { Columns2Icon, PrinterIcon, SparklesIcon, Trash2Icon, PencilIcon, UserRoundPenIcon } from "lucide-react"
 import { toast } from "sonner"
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable"
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { api, enc, fmtDate, post, type Study } from "@/lib/api"
 import type { Candidate } from "@/lib/compare-api"
 import { cn } from "@/lib/utils"
 import { useIsMobile } from "@/hooks/use-mobile"
+import { usePeople, type Person } from "./people"
 import { useMV } from "./store"
 import { Viewer } from "./viewer"
 import { RichText } from "./rich-text"
@@ -29,6 +31,7 @@ function useLayout(id: string) {
 
 function StudyHeader() {
   const { study, series, setDialog, closeStudy, reloadStudies, openCompare, bumpTags } = useMV()
+  const { me, person } = usePeople()
   // pairs of same-type scans across dates; the button shows when one includes a series of this study
   const [cands, setCands] = React.useState<{ study: string; list: Candidate[] } | null>(null)
   const studyUid = study?.study_uid
@@ -54,6 +57,15 @@ function StudyHeader() {
     if (!confirm(`Remove this study and its copied images from MedVault?${tags} (Your CD is not affected.)`)) return
     await api(`/api/studies/${enc(study.study_uid)}`, { method: "DELETE" })
     closeStudy(); reloadStudies(); bumpTags()
+  }
+  const others = me.profiles.filter((p) => p.id !== person.id)
+  const move = async (to: Person) => {
+    if (!confirm(`Move this study from ${person.name} to ${to.name}? Tags and measurements go along. The AI's notes on it, comparisons with ${person.name}'s other scans and its places in ${person.name}'s reports are deleted.`)) return
+    try {
+      await post(`/api/studies/${enc(study.study_uid)}/move`, { profile_id: to.id })
+      toast.success(`Moved to ${to.name}. Open ${to.name} and run the AI on it for new notes.`)
+      closeStudy(); reloadStudies(); bumpTags()
+    } catch (e) { toast.error((e as Error).message) }
   }
   return (
     <div className="no-print flex flex-wrap items-start gap-3 border-b px-4 py-3 lg:px-6">
@@ -81,6 +93,14 @@ function StudyHeader() {
         )}
         <Button onClick={analyze} className="bg-info text-black hover:bg-info/85"><SparklesIcon /> Run AI on this study</Button>
         {study.summary && <Button variant="outline" onClick={() => window.print()}><PrinterIcon /> Print summary</Button>}
+        {others.length > 0 && (
+          <DropdownMenu>
+            <DropdownMenuTrigger render={<Button variant="ghost" size="icon" title="Move this study to another person" />}><UserRoundPenIcon /></DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-56">
+              {others.map((p) => <DropdownMenuItem key={p.id} onClick={() => move(p)}>Move to {p.name}</DropdownMenuItem>)}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        )}
         <Button variant="ghost" size="icon" title="Remove this study from MedVault" onClick={remove}><Trash2Icon /></Button>
       </div>
     </div>

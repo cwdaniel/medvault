@@ -16,7 +16,7 @@ import { Label } from "@/components/ui/label"
 import { SidebarMenuButton } from "@/components/ui/sidebar"
 import { api, post, setPerson } from "@/lib/api"
 
-export type Person = { id: number; name: string; dob: string; mine: boolean; shared_by: string | null }
+export type Person = { id: number; name: string; dob: string; mine: boolean; shared_by: string | null; reassigned_at: number | null }
 type Me = { login: boolean; username: string | null; server_owner: boolean; profiles: Person[] }
 type Share = { id: number; username: string; waiting: boolean }
 
@@ -217,6 +217,10 @@ function ManagePerson({ p, onGone }: { p: Person; onGone: (id: number) => Promis
           <Button type="submit" variant="outline" disabled={!!busy || !name.trim() || name === p.name}>Save</Button>
         </div>
       </form>
+
+      {p.reassigned_at != null && (
+        <p className="text-xs text-muted-foreground">Given to another login from the server on {new Date(p.reassigned_at * 1000).toLocaleDateString()}.</p>
+      )}
 
       {sharing && (
         <section className="grid gap-2">

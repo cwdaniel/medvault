@@ -20,6 +20,7 @@ const NOT_SCANS = new Set(["OT", "DOC", "SR", "PR", "KO", "SC"])
 export type View =
   | { kind: "empty" } | { kind: "study" } | { kind: "chat" }
   | { kind: "compare"; setId?: number } | { kind: "report"; reportId?: number } | { kind: "questions" }
+  | { kind: "visits"; visitId?: number }
   | { kind: "appointment"; reportId: number }
   /** the three.js fly-through view of one series (#fly/<series uid>) */
   | { kind: "fly"; seriesUid: string }
@@ -75,6 +76,8 @@ type MV = {
   openCompare: (setId?: number) => void
   openReport: (reportId?: number) => void
   openQuestions: () => void
+  /** preparing for a doctor's visit: the list, or one of them */
+  openVisits: (visitId?: number) => void
   /** full-screen walkthrough of a report's tags (#appointment/<report id>) */
   openAppointment: (reportId: number) => void
   /** open the Fly view of a series; `init` = the NiiVue 3D view's Show only / map / cut, or a saved
@@ -268,6 +271,7 @@ export function MVProvider({ children }: { children: React.ReactNode }) {
   const openCompare = React.useCallback((setId?: number) => { dropApptHash(); setApptReturn(null); setView({ kind: "compare", setId }) }, [])
   const openReport = React.useCallback((reportId?: number) => { dropApptHash(); setApptReturn(null); setView({ kind: "report", reportId }) }, [])
   const openQuestions = React.useCallback(() => { dropApptHash(); setApptReturn(null); setView({ kind: "questions" }) }, [])
+  const openVisits = React.useCallback((visitId?: number) => { dropApptHash(); setApptReturn(null); setView({ kind: "visits", visitId }) }, [])
   const openAppointment = React.useCallback((reportId: number) => {
     setApptReturn(null)
     setView({ kind: "appointment", reportId })
@@ -431,7 +435,7 @@ export function MVProvider({ children }: { children: React.ReactNode }) {
   // an address ending in #chat opens the chat (on load, or when typed later); #study/<uid>[/<series>[/3d]]
   // opens a study (and series, optionally straight in 3D); #compare[/<set id>]
   // opens the Compare view (the view itself reads an optional /<mode>/<plane>/<slice> tail),
-  // #report[s][/<id>] the Reports view, #questions the Questions view and #appointment/<report id>
+  // #report[s][/<id>] the Reports view, #questions the Questions view, #visits[/<id>] visit prep and #appointment/<report id>
   // the full-screen walkthrough of that report's tags, #fly/<series uid> the Fly view of a series
   const started = React.useRef(false)
   React.useEffect(() => {
@@ -441,6 +445,7 @@ export function MVProvider({ children }: { children: React.ReactNode }) {
       const [head, id] = h.slice(1).split("/")
       if (h === "#chat") { started.current = true; openChat() }
       else if (h === "#questions") { started.current = true; openQuestions() }
+      else if (head === "visits") { started.current = true; openVisits(num(id)) }
       else if (head === "compare") { started.current = true; openCompare(num(id)) }
       else if (head === "report" || head === "reports") { started.current = true; openReport(num(id)) }
       else if (head === "appointment" && num(id) != null) { started.current = true; openAppointment(num(id)!) }
@@ -455,7 +460,7 @@ export function MVProvider({ children }: { children: React.ReactNode }) {
     window.addEventListener("hashchange", fromHash)
     queueMicrotask(fromHash)
     return () => window.removeEventListener("hashchange", fromHash)
-  }, [openChat, openCompare, openReport, openQuestions, openAppointment, openFly, openStudy, openSeries])
+  }, [openChat, openCompare, openReport, openQuestions, openVisits, openAppointment, openFly, openStudy, openSeries])
   // otherwise start on Ask the AI (not straight into the newest scan); with no studies yet the
   // empty view's "Import a folder of scans" stays
   React.useEffect(() => {
@@ -467,7 +472,7 @@ export function MVProvider({ children }: { children: React.ReactNode }) {
   const value: MV = {
     status, studies, jobs, view, study, series, idx, preset, wl, overlay, marks, focusFid, tab, dialog,
     setIdx, setPreset, setWl, setOverlay, setMarks, setFocusFid, setTab, setDialog,
-    openStudy, openSeries, openChat, openCompare, openReport, openQuestions, openAppointment, openFly, flyInit, apptReturn, setApptReturn, compareTick, reloadSeries, reloadStudies, closeStudy,
+    openStudy, openSeries, openChat, openCompare, openReport, openQuestions, openVisits, openAppointment, openFly, flyInit, apptReturn, setApptReturn, compareTick, reloadSeries, reloadStudies, closeStudy,
     tagFocus, setTagFocus, tagDraft, setTagDraft, want3d, setWant3d, tagTool, setTagTool, tagTick, bumpTags, openTag,
     measureTool, setMeasureTool, measureFocus, setMeasureFocus, measureTick, bumpMeasures, openMeasurement,
     assistant, assistantSend, assistantSelect, runOps, lastPoint, setLastPoint, in3d, setIn3d, viewerCmds, sendViewerCmd,

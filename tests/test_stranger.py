@@ -40,7 +40,7 @@ def _ask(names, **parts):
 
 
 IDS = ("profile", "study", "series", "old_study", "old_series", "compare_set", "tag", "measurement",
-       "view", "capture", "report", "report_item", "chat", "job", "upload", "share")
+       "view", "capture", "report", "report_item", "chat", "job", "upload", "share", "visit")
 SERIES, STUDY, SET, PERSON = {"uid": "series"}, {"uid": "study"}, {"set_id": "compare_set"}, {"pid": "profile"}
 EARLIER = {"params": lambda v: {"earlier": v["old_series"], "i": 5}}
 PNG = {"content": lambda v: PICTURE, "headers": lambda v: {"content-type": "image/png"}}
@@ -50,6 +50,7 @@ CASES = {
     ("GET", "/api/studies"): lambda v: {},
     ("GET", "/api/studies/{uid}"): _path(**STUDY),
     ("PUT", "/api/studies/{uid}/details"): _ask(STUDY, json=lambda v: {"reason": "x"}),
+    ("POST", "/api/studies/{uid}/move"): _ask(STUDY, json=lambda v: {"profile_id": v["profile"]}),
     ("DELETE", "/api/studies/{uid}"): _path(**STUDY),
     ("GET", "/api/profile"): lambda v: {},
     ("PUT", "/api/profile"): lambda v: {"json": {"allergies": "x"}},
@@ -58,6 +59,13 @@ CASES = {
     ("DELETE", "/api/chats/{conv_id}"): _path(conv_id="chat"),
     ("POST", "/api/chat"): lambda v: {"json": {"conv_id": v["chat"], "message": "hi"}},
     ("GET", "/api/jobs"): lambda v: {},
+    ("GET", "/api/visits"): lambda v: {},
+    ("POST", "/api/visits"): lambda v: {"json": {"story": "x"}},
+    ("GET", "/api/visits/{visit_id}"): _path(visit_id="visit"),
+    ("PUT", "/api/visits/{visit_id}"): _ask({"visit_id": "visit"}, json=lambda v: {"concern": "x"}),
+    ("DELETE", "/api/visits/{visit_id}"): _path(visit_id="visit"),
+    ("POST", "/api/visits/{visit_id}/write"): _path(visit_id="visit"),
+    ("GET", "/api/visits/{visit_id}/pdf"): _path(visit_id="visit"),
     ("POST", "/api/import"): lambda v: {"json": {"path": str(config.DATA_DIR), "auto_analyze": False}},
     ("POST", "/api/imports/{job_id}/answer"):
         _ask({"job_id": "job"}, json=lambda v: {"answers": {"p1": v["profile"], "p2": None}}),
@@ -286,7 +294,7 @@ def two_logins(prepared, monkeypatch):
     imaging._index_cache.clear()
     imaging._load_file.cache_clear()
     # no real model or helper program, and nothing left waiting for the workers
-    monkeypatch.setattr(ollama_client, "chat", lambda *a, **k: "Fine.\nFLAG: no")
+    monkeypatch.setattr(ollama_client, "chat", lambda *a, **k: "{}" if k.get("schema") else "Fine.\nFLAG: no")
     monkeypatch.setattr(ollama_client, "chat_tools", lambda *a, **k: {"role": "assistant", "content": "Fine."})
     monkeypatch.setattr(ollama_client, "tool_model", lambda names=None: "fake-tools:1b")
     monkeypatch.setattr(ollama_client, "status", lambda: {"ok": True})

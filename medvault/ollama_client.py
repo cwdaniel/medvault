@@ -183,11 +183,12 @@ def status():
 
 
 def chat(prompt, images=None, model=None, system=None, temperature=0.2,
-         max_tokens=1200, history=None, num_ctx=8192):
+         max_tokens=1200, history=None, num_ctx=8192, schema=None):
     """One reply from the model. `history` = earlier [{role, content}] turns for a conversation.
 
     `max_tokens` caps the reply and `repeat_penalty` discourages the model from getting stuck
-    repeating one sentence (which it otherwise does until it runs out of context)."""
+    repeating one sentence (which it otherwise does until it runs out of context). `schema`: a JSON
+    schema the reply has to follow."""
     model = model or (config.VISION_MODEL if images else config.TEXT_MODEL)
     msgs = []
     if system:
@@ -204,7 +205,8 @@ def chat(prompt, images=None, model=None, system=None, temperature=0.2,
             json={"model": model, "messages": msgs, "stream": False, "keep_alive": _keep_alive_value(),
                   "options": {"temperature": temperature, "num_ctx": num_ctx,
                               "num_predict": max_tokens, "repeat_penalty": 1.15,
-                              "repeat_last_n": 256}},
+                              "repeat_last_n": 256},
+                  **({"format": schema} if schema else {})},
             timeout=config.OLLAMA_TIMEOUT,
         )
     except requests.RequestException as e:
