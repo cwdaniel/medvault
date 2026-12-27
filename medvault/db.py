@@ -375,11 +375,13 @@ def execute(sql, args=()):
 
 # ---- studies / series -------------------------------------------------------
 
-def upsert_study(study_uid, *, profile_id, dicom_uid=None, **f):
+def upsert_study(study_uid, *, profile_id, dicom_uid=None, c=None, **f):
     """A study that is already there keeps its owner. False (nothing stored) if the person has been
-    deleted."""
-    with conn() as c:
-        c.execute("BEGIN IMMEDIATE")     # so a delete can't slip in between the check and the row
+    deleted. dicom_uid: what the disc calls it. c: a connection in the middle of a transaction."""
+    begin = c is None
+    with using(c) as c:
+        if begin:
+            c.execute("BEGIN IMMEDIATE")     # so a delete can't slip in between the check and the row
         if not profile_exists(profile_id, c):
             return False
         existing = c.execute("SELECT modalities FROM studies WHERE study_uid=?", (study_uid,)).fetchone()
@@ -399,7 +401,7 @@ def upsert_study(study_uid, *, profile_id, dicom_uid=None, **f):
             (study_uid, f.get("patient_name"), f.get("patient_id"), f.get("study_date"),
              f.get("description"), f.get("modalities"), f.get("source"), time.time(),
              f.get("patient_age"), f.get("patient_sex"), f.get("patient_birth"), profile_id,
-             dicom_uid or study_uid),
+             study_uid if dicom_uid is None else dicom_uid),
         )
         return True
 
@@ -472,20 +474,22 @@ def scan_of(pid, series_uid):
 PROFILE_KEYS = ("dob", "sex", "conditions", "medications", "allergies", "surgeries", "family", "other")
 
 
-def upsert_series(series_uid, study_uid, path, **f):
+def upsert_series(series_uid, study_uid, path, *, dicom_uid=None, c=None, **f):
     """False (nothing stored) if the study, or the person it is of, has been deleted."""
-    if one("SELECT 1 x FROM series WHERE series_uid=?", (series_uid,)):
-        return True
-    of_somebody = "studies st JOIN profiles p ON p.id = st.profile_id"
-    return insert_while(of_somebody, "st.study_uid", study_uid, "series", {
-        "series_uid": series_uid, "study_uid": study_uid, "modality": f.get("modality"),
-        "description": f.get("description"), "body_part": f.get("body_part"),
-        "series_number": f.get("series_number"), "path": str(path),
-        "dicom_uid": f.get("dicom_uid") or series_uid}) is not None
+    with using(c) as c:
+        if c.execute("SELECT 1 FROM series WHERE series_uid=?", (series_uid,)).fetchone():
+            return True
+        of_somebody = "studies st JOIN profiles p ON p.id = st.profile_id"
+        return insert_while(of_somebody, "st.study_uid", study_uid, "series", {
+            "series_uid": series_uid, "study_uid": study_uid, "modality": f.get("modality"),
+            "description": f.get("description"), "body_part": f.get("body_part"),
+            "series_number": f.get("series_number"), "path": str(path),
+            "dicom_uid": series_uid if dicom_uid is None else dicom_uid}, c) is not None
 
 
-def set_series_count(series_uid, n):
-    execute("UPDATE series SET num_files=? WHERE series_uid=?", (n, series_uid))
+def set_series_count(series_uid, n, c=None):
+    with using(c) as c:
+        c.execute("UPDATE series SET num_files=? WHERE series_uid=?", (n, series_uid))
 
 
 # ---- findings ---------------------------------------------------------------

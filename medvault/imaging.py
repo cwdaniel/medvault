@@ -48,6 +48,7 @@ class SeriesIndex:
         if not s:
             raise KeyError(series_uid)
         self.series_uid = series_uid
+        self.dicom_uid = s["dicom_uid"]
         self.modality = s["modality"]
         self.entries = []   # list of (path, frame_or_None)
         heads = []
@@ -98,6 +99,12 @@ def get_index(series_uid):
         while len(_index_cache) > 20:
             _index_cache.popitem(last=False)
     return idx
+
+
+def forget(series_uid):
+    """It has more images than before: read it again."""
+    with _lock:
+        _index_cache.pop(series_uid, None)
 
 
 # ---------------------------------------------------------------------------

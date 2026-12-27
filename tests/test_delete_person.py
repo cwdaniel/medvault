@@ -10,10 +10,12 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
+import pydicom
 import pytest
 import SimpleITK as sitk
 
 from conftest import phantom, write_series
+from helpers import import_disc
 from medvault import (analysis, config, db, gpu, imaging, importer, jobs, meshes, ollama_client, removal, synthseg,
                       uploads, volume3d)
 from medvault.assistant import agent
@@ -151,7 +153,7 @@ def _traces(v):
 
 
 def test_deleting_a_person_leaves_no_trace(two, twice):
-    importer.import_folder(twice, WORD, profile_id=two.pid)
+    import_disc(twice, two.pid, WORD)
     theirs = two.theirs
     without = {t: ids for t, ids in theirs["rows"].items() if t not in (*NOT_THEIRS, "removals")}
     assert [t for t, ids in without.items() if not ids] == [], "seed_profile makes nothing in these tables"
@@ -364,7 +366,8 @@ def _delete_at(mp, two, target, name, call=1):
 
 @pytest.fixture
 def disc(two, tmp_path, monkeypatch):
-    """A disc with two new scans on it, and one the other person has as well."""
+    """A disc with two new scans on it, and one the other person has as well. It doesn't say whose they are, so
+    nobody is asked."""
     folder = tmp_path / "disc"
     with monkeypatch.context() as m:
         _use(m, tmp_path / "elsewhere")
@@ -372,9 +375,14 @@ def disc(two, tmp_path, monkeypatch):
         profile_store.create_profile("x", None)
         for study in ("7.1", "7.2"):
             write_series(None, study_uid=study, series_uid=f"{study}.1", study_date="20260101", study_desc="CT",
-                         series_desc="AX", volume=phantom(shape=(3, 16, 16)), spacing=(1, 1, 1))
+                         series_desc="AX", volume=phantom(shape=(3, 16, 16)), spacing=(1, 1, 1),
+                         extra={"PatientName": None})
         shutil.move(config.LIBRARY_DIR, folder)
-    shutil.copytree(config.LIBRARY_DIR / two.other["study"], folder / "0")      # 20 images, read first
+    for f in (config.LIBRARY_DIR / two.other["study"]).rglob("*.dcm"):      # 20 images, read first
+        ds = pydicom.dcmread(f)
+        del ds.PatientName
+        (folder / "0").mkdir(exist_ok=True)
+        ds.save_as(folder / "0" / f.name)
     _forget_scans()
     return folder
 
@@ -397,29 +405,42 @@ def _images():
     return {f: folders.count(f) for f in folders}
 
 
-def test_a_series_is_kept_in_one_folder(two, twice, caplog):
-    """Its line in the database points to one, so images in a second one would never be deleted."""
+def _mine(series):
+    """Our keys of a series on a disc, as [(study, series)]."""
+    return [(r["study_uid"], r["series_uid"]) for r in db.rows(
+        "SELECT s.* FROM series s JOIN studies st USING(study_uid) WHERE s.dicom_uid=? ORDER BY st.dicom_uid", (series,))]
+
+
+def test_a_series_number_in_two_studies_is_a_series_in_each(two, twice, caplog):
+    """Its line in the database points to one folder, so images of the other study in there, or in a second one,
+    would be found by nobody and stay when both studies are deleted."""
     before = _images()
-    counts = [importer.import_folder(twice, "Disc", profile_id=two.pid) for _ in range(2)]     # and again
-    first = db.one("SELECT study_uid FROM series WHERE series_uid='8.9'")["study_uid"]    # whichever is read first
-    kept = {f"{first}/8.9": 3, "8.2/8.3": 3}
+    counts = [import_disc(twice, two.pid) for _ in range(2)]     # and again
+    (one, first), (other, second) = _mine("8.9")
+    [(also, alone)] = _mine("8.3")
+    assert other == also != one and first != second
+    kept = {f"{one}/{first}": 3, f"{other}/{second}": 3, f"{other}/{alone}": 3}
     assert _images() == before | kept
     assert {f"{r['study_uid']}/{r['series_uid']}": r["num_files"]
-            for r in db.rows("SELECT * FROM series WHERE series_uid LIKE '8.%'")} == kept
-    assert counts == [{"8.1": 3, "8.2": 3} if first == "8.1" else {"8.2": 6}] * 2
-    assert [r.getMessage() for r in caplog.records if r.name == "medvault.import"] == [
-        f"Leaving out series 8.9 of study {'8.2' if first == '8.1' else '8.1'}: "
-        f"there is a series with that number in study {first}"] * 2
+            for r in db.rows("SELECT * FROM series WHERE dicom_uid LIKE '8.%'")} == kept
+    assert counts == [{one: 3, other: 6}, {}] and not [r for r in caplog.records if r.levelno >= logging.WARNING]
+    move.delete_study(one)
+    assert _images() == before | {k: 3 for k in kept if k.startswith(other)}
+    move.delete_study(other)
+    assert _images() == before
 
 
-def test_a_study_of_which_nothing_is_kept_is_not_there(two, twice):
-    """Its only series has a number that is somebody else's already: not a line, not a folder of it."""
-    db.execute("INSERT INTO studies (study_uid, profile_id) VALUES ('anna', ?)", (two.other["profile"],))
+def test_numbers_that_somebody_else_has_already_are_no_reason_to_leave_anything_out(two, twice):
+    """And nothing of theirs changes, or takes in anything of it."""
+    db.execute("INSERT INTO studies (study_uid, dicom_uid, profile_id) VALUES ('anna', '8.2', ?)", (two.other["profile"],))
     for series in ("8.9", "8.3"):
         db.upsert_series(series, "anna", config.LIBRARY_DIR / "anna" / series)
     before = _state()
-    assert importer.import_folder(twice, "Disc", profile_id=two.pid) == {}
-    assert _changed(before) == {}
+    assert sorted(import_disc(twice, two.pid).values()) == [3, 6]
+    now = _state()
+    assert all(set(rows) <= set(now[0][table]) for table, rows in before[0].items())
+    assert {k: now[1][k] for k in before[1]} == before[1]
+    assert {db.profile_of_series(series) for _, series in _mine("8.9") + _mine("8.3") if series not in ("8.9", "8.3")} == {two.pid}
 
 
 @pytest.fixture
@@ -447,23 +468,23 @@ crafted_names = pytest.mark.parametrize("study, series, folder", CRAFTED, ids=[f
 @crafted_names
 @pytest.mark.parametrize("how", ["the scan", "the person", "the person, during the import", "at the next start"])
 def test_a_disc_cannot_make_a_delete_take_somebody_elses_files(two, crafted, monkeypatch, caplog, how, study, series, folder):
-    """The disc says itself what its scans are called."""
+    """The disc says itself what its scans are called. All of it goes, and nothing but that."""
     disc, anna = crafted(study, series), two.without[1]
     assert any(name.startswith(folder) and data for name, data in anna.items())
     before = _state()
     if how == "the person, during the import":
-        happened = _delete_at(monkeypatch, two, db, "upsert_study")
+        happened = _delete_at(monkeypatch, two, importer, "_take_in")
     jobs.enqueue_import(two.pid, disc, "Disc", False)
     jobs._run_import(*jobs._import_q.get_nowait())
     if how == "the person, during the import":
         assert happened()
     else:
-        assert db.profile_of_series(series) == two.pid
+        [(key, ours)] = _mine(series)
+        assert db.profile_of_series(ours) == two.pid
     if how == "the scan":
-        address = f"/api/studies/{study.replace('.', '%2E')}"
-        r = login_client(two.logins["theirs"], two.pid).delete(address)
-        assert r.status_code == 200 and db.rows("SELECT * FROM series WHERE series_uid=?", (series,)) == []
-        anna = before[1]           # and nothing of the person's other scans
+        r = login_client(two.logins["theirs"], two.pid).delete(f"/api/studies/{key}")
+        assert r.status_code == 200 and _mine(series) == []
+        assert {k: v for k, v in _changed(before).items() if k != "jobs"} == {}
     elif how == "the person":
         assert _delete(two).status_code == 200
     elif how == "at the next start":
@@ -471,19 +492,18 @@ def test_a_disc_cannot_make_a_delete_take_somebody_elses_files(two, crafted, mon
             m.setattr(removal, "finish", lambda *a: None)
             assert _delete(two).status_code == 200
         removal.finish()
-    now = _files()
-    assert {name: now.get(name, "gone") for name in anna} == anna
-    if (how, study) != ("the person, during the import", "7.1"):     # there only its images were noted
-        assert any("not removing" in r.getMessage() for r in caplog.records)
     if how != "the scan":
-        assert _tables() | {"removals": []} == two.without[0]
+        assert _changed(two.without) == {}
+    # nothing had to be refused (pydicom has something to say about such numbers itself)
+    assert not [r for r in caplog.records if r.name.startswith("medvault") and r.levelno >= logging.WARNING]
 
 
+# The disc has 26 images. They are read, and then copied and looked at again.
 IMPORT_MOMENTS = [(None, None, 1), (importer, "candidate_files", 1), (importer, "read_header", 1),
-                  (importer, "read_header", 25), (importer.shutil, "copyfile", 1), (importer.shutil, "copyfile", 5),
-                  (db, "upsert_study", 1), (db, "upsert_study", 21), (db, "upsert_study", 22), (db, "upsert_series", 21),
-                  (db, "upsert_series", 24), (db, "upsert_series", 26), (db, "set_series_count", 1), (jobs, "enqueue_analysis", 1),
-                  (jobs, "enqueue_analysis", 2)]
+                  (importer, "read_header", 26), (importer, "store", 1), (importer, "_study_of", 1), (removal, "mark", 1),
+                  (importer.shutil, "copyfile", 1), (importer.shutil, "copyfile", 5), (importer, "read_header", 27),
+                  (importer, "read_header", 52), (importer, "_take_in", 1), (removal, "finish", 1),
+                  (jobs, "enqueue_analysis", 1), (jobs, "enqueue_analysis", 3)]
 
 
 @pytest.mark.parametrize("uploaded", [False, True], ids=["a folder", "an upload"])
@@ -509,12 +529,14 @@ def test_an_import_goes_through_without_a_delete(two, disc):
     """What makes the test above worth something."""
     jobs.enqueue_import(two.pid, disc, "Disc", True)
     jobs._run_import(*jobs._import_q.get_nowait())
-    assert {db.profile_of_study("7.1"), db.profile_of_study("7.2")} == {two.pid}
+    new = {r["dicom_uid"]: r["study_uid"] for r in db.rows("SELECT * FROM studies WHERE source='Disc'")}
+    assert set(new) == {"7.1", "7.2", two.other["study"]}
+    assert {db.profile_of_study(key) for key in new.values()} == {two.pid}
     assert db.profile_of_study(two.other["study"]) == two.other["profile"]
-    assert len(list((config.LIBRARY_DIR / "7.1" / "7.1.1").glob("*.dcm"))) == 3
+    assert len(list((config.LIBRARY_DIR / new["7.1"]).rglob("*.dcm"))) == 3
     # and the AI only reads what is theirs
     assert {(r["study_uid"], r["profile_id"]) for r in db.rows("SELECT * FROM jobs WHERE kind='analyze'")} == {
-        ("7.1", two.pid), ("7.2", two.pid)}
+        (key, two.pid) for key in new.values()}
 
 
 def _analysis(steps, named=False):
@@ -636,23 +658,26 @@ def test_a_real_fault_is_still_in_the_log(two, monkeypatch, caplog, tools_answer
 # ---- when somebody else has the scan by then -------------------------------------------------------------------------------
 
 def _passes_on(two, how):
-    """The scan turns out to be the other person's while something is being made of it. Its numbers and
-    its folders stay the same, and they have everything a scan can have: it must all still be there."""
+    """The scan turns out to be the other person's while something is being made of it. If it is moved to them, its
+    key and its folders stay the same. If they import it themselves they have another copy. Either way they have
+    everything a scan can have: it must all still be there."""
     if how == "moved":
         db.execute("UPDATE studies SET profile_id=? WHERE study_uid=?", (two.other["profile"], two.study))
         return
     findings = db.rows("SELECT * FROM findings WHERE study_uid=? ORDER BY id", (two.study,))
     move.delete_profile(two.pid) if how == "person deleted" else move.delete_study(two.study)
-    importer.import_folder(two.clean / "library" / two.study, "Disc", profile_id=two.other["profile"])
+    [new] = import_disc(two.clean / "library" / two.study, two.other["profile"])
+    keys = {r["dicom_uid"]: r["series_uid"] for r in db.rows("SELECT * FROM series WHERE study_uid=?", (new,))}
     # what can be made of it, as new as before, so that nothing looks out of date
-    shutil.copytree(two.clean / "library" / two.study, config.LIBRARY_DIR / two.study, dirs_exist_ok=True)
-    shutil.copytree(two.clean / "results" / two.series, volume3d._dir(two.series))
+    for old, series in keys.items():
+        shutil.copytree(two.clean / "library" / two.study / old, config.LIBRARY_DIR / new / series, dirs_exist_ok=True)
+    shutil.copytree(two.clean / "results" / two.series, volume3d._dir(keys[two.series]))
     with db.conn() as c:
         c.executemany("INSERT INTO findings (study_uid, series_uid, kind, content, created_at) VALUES (?,?,?,?,1)",
-                      [(two.study, f["series_uid"], f["kind"], OTHER) for f in findings]
-                      + [(two.study, two.series, kind, OTHER) for kind in ("synthseg", "question")]
-                      + [(two.study, None, "summary", OTHER)])
-        c.execute("UPDATE studies SET summary=? WHERE study_uid=?", (OTHER, two.study))
+                      [(new, keys.get(f["series_uid"]), f["kind"], OTHER) for f in findings]
+                      + [(new, keys[two.series], kind, OTHER) for kind in ("synthseg", "question")]
+                      + [(new, None, "summary", OTHER)])
+        c.execute("UPDATE studies SET summary=? WHERE study_uid=?", (OTHER, new))
 
 
 # all the work a job does, apart from its own bookkeeping
@@ -729,8 +754,10 @@ def test_a_job_leaves_the_next_persons_copy_alone(two, monkeypatch, quiet, tools
     at, begun = _pass_on_at(monkeypatch, two, how, target, name, call)
     run()
     assert at and _changed_since(at) == {}
+    if how != "moved" and "render" in last:
+        last = ["render"]                      # which finds no image: what they imported is another copy
     assert begun == last                       # it stops there, and doesn't look at what is theirs
-    assert db.profile_of_study(two.study) == two.other["profile"]
+    assert [r["profile_id"] for r in db.rows("SELECT * FROM studies WHERE dicom_uid=?", (two.study,))] == [two.other["profile"]]
     left = db.rows("SELECT status, message, progress FROM jobs WHERE id=?", (job["id"],))
     assert left == ([] if how == "person deleted" else [{"status": "error", "message": jobs.SCAN_DELETED, "progress": 1}])
     assert not jobs._mr_pending and not jobs._ss_pending and not jobs._mesh_pending

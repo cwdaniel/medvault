@@ -7,13 +7,17 @@ import hashlib
 import logging
 import os
 import re
+import secrets
 import shutil
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import NamedTuple
 
 import pydicom
 from pydicom.errors import InvalidDicomError
 
-from . import config, db, removal
+from . import config, db, imaging, removal
+from .profiles.disc import Patient, birth_date
 
 log = logging.getLogger("medvault.import")
 
@@ -32,11 +36,28 @@ SKIP_DIRS = {"viewer", "program files", "system volume information", "$recycle.b
 MIN_BYTES = 256
 
 
+# Folders of our own, next to which (or instead of which) a scan's could end up
+_OURS = {"compare", "captures", "incoming", "measure_masks"}
+
+
 def _safe(s, n=40):
+    """The name of a file or folder for this identifier. Files are found through it, so an identifier
+    keeps the name it has always had, unless that leads somewhere else: "..", "a." (Windows drops the dot)
+    or a name of ours."""
     s = re.sub(r"[^A-Za-z0-9._-]", "_", str(s or "unknown"))
-    if len(s) > n:  # long UIDs: keep it unique but short enough for Windows' 260-char path limit
+    # long UIDs: keep it unique but short enough for Windows' 260-char path limit
+    if len(s) > n or s.endswith(".") or s.lower() in _OURS:
         s = s[:24] + "_" + hashlib.sha1(s.encode()).hexdigest()[:12]
     return s
+
+
+def new_key(dicom_uid: str) -> str:
+    """The key of a new study or series: the disc's identifier and something that is only this copy's, so
+    no two people, and no copy deleted before, ever share a key or a folder. It is part of addresses, so
+    what a real identifier never has in it is left out (the disc's own is stored next to it)."""
+    if not re.fullmatch(r"[A-Za-z0-9._-]{0,64}", dicom_uid):
+        dicom_uid = _safe(dicom_uid)
+    return f"{dicom_uid}-{secrets.token_hex(4)}"
 
 
 def _str(ds, tag, default=""):
@@ -101,90 +122,230 @@ def backfill_demographics():
 
 
 class PersonDeleted(Exception):
-    """The person the scans were for has been deleted."""
+    """The person the import was for has been deleted."""
 
 
-def import_folder(root, source_label=None, progress=None, *, profile_id):
-    """Import every DICOM under `root` into that person's records. Returns {study_uid: n_files}.
+class FolderChanged(Exception):
+    """Another disc is in the drive by now, or a file is gone."""
 
-    `progress(done, total, message)` is called as it goes. PersonDeleted if they are deleted
-    meanwhile: then nothing of it stays."""
-    folders = {}      # series -> where its images go
-    try:
-        return _import(root, source_label, progress, profile_id, folders)
-    except Exception:       # whatever it says: copying into a folder that is going fails as well
-        if db.profile_exists(profile_id):
-            raise
-        with removal.delete() as (_, files):     # what was copied since, and is in no table
-            files += folders.values()
-        raise PersonDeleted() from None
+    def __init__(self):
+        super().__init__("The folder changed since MedVault read it. Import it again.")
 
 
-def _import(root, source_label, progress, profile_id, folders):
-    root = Path(root)
-    source_label = source_label or str(root)
+# ---- what is on a disc ----------------------------------------------------------------------
+
+class ScanFile(NamedTuple):
+    """An image on a disc, with the disc's own identifiers."""
+    path: Path
+    study: str
+    series: str
+    image: str
+    patient: Patient
+
+
+def _identity(ds):
+    """All of a ScanFile but its path."""
+    name = " ".join(_str(ds, "PatientName").replace("^", " ").split())
+    return (_str(ds, "StudyInstanceUID"), _str(ds, "SeriesInstanceUID"), _str(ds, "SOPInstanceUID"),
+            Patient(name if re.search(r"\w", name) else "", birth_date(_str(ds, "PatientBirthDate"))))
+
+
+def read_folder(root, progress=None) -> dict[Patient, list[ScanFile]]:
+    """The images under `root`, by patient. Only reads their headers, and stores nothing. An image that is
+    there twice counts once. `progress(done, total, message)` is called as it goes."""
     files = list(candidate_files(root))
-    total = len(files)
-    log.info("Scanning %s: %d candidate files", root, total)
-    imported = {}
-    left_out = set()
-    for i, f in enumerate(files):
-        if i % 25 == 0:
-            if not db.profile_exists(profile_id):
-                raise PersonDeleted()
-            if progress:
-                progress(i, total, f"Scanning {f.name}")
-        ds = read_header(f)
+    log.info("Scanning %s: %d candidate files", root, len(files))
+    found, seen = {}, set()
+    for i, path in enumerate(files):
+        if progress and i % 25 == 0:     # without the file's name, which can be a patient's
+            progress(i, len(files), f"Reading file {i + 1} of {len(files)}")
+        ds = read_header(path)
         if ds is None:
             continue
-        study_uid = _str(ds, "StudyInstanceUID")
-        series_uid = _str(ds, "SeriesInstanceUID")
-        sop_uid = _str(ds, "SOPInstanceUID")
-        modality = _str(ds, "Modality", "OT")
+        f = ScanFile(path, *_identity(ds))
+        if f[1:] not in seen:
+            seen.add(f[1:])
+            found.setdefault(f.patient, []).append(f)
+    return found
 
-        # A series has one line in the database and that points to one folder. Its images in a second
-        # one, under another study, would be found by nobody, and stay when both studies are deleted.
-        there = db.one("SELECT study_uid FROM series WHERE series_uid=?", (series_uid,))
-        if there and there["study_uid"] != study_uid:
-            if series_uid not in left_out:
-                left_out.add(series_uid)
-                log.warning("Leaving out series %s of study %s: there is a series with that number in study %s",
-                            series_uid, study_uid, there["study_uid"])
-            continue
 
-        dest_dir = config.LIBRARY_DIR / _safe(study_uid) / _safe(series_uid)
-        dest = dest_dir / (_safe(sop_uid) + ".dcm")
-        folders[series_uid] = dest_dir
-        if not dest.exists():
-            dest_dir.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(f, dest)
+# ---- storing it -----------------------------------------------------------------------------
 
-        stored = db.upsert_study(
-            study_uid,
-            profile_id=profile_id,
-            patient_name=_str(ds, "PatientName").replace("^", " ").strip(),
-            patient_id=_str(ds, "PatientID"),
-            study_date=_str(ds, "StudyDate"),
-            description=_str(ds, "StudyDescription"),
-            modalities=modality,
-            source=source_label,
-            **_demographics(ds),
-        )
+@dataclass
+class _Series:
+    dicom_uid: str
+    key: str
+    folder: Path                    # a new one, for what is copied now
+    there: Path | None              # where its images are, if the person has this series already
+    files: dict = field(default_factory=dict)       # name in the library -> ScanFile
+    copied: list = field(default_factory=list)      # those names, as they are done
+    row: dict = field(default_factory=dict)         # what the images say, for its line in the database
+
+
+@dataclass
+class _Study:
+    pid: int
+    dicom_uid: str
+    key: str
+    there: bool                     # the person has it already
+    series: dict = field(default_factory=dict)      # the disc's identifier -> _Series
+    row: dict = field(default_factory=dict)
+    modalities: set = field(default_factory=set)
+
+
+class Stored(NamedTuple):
+    added: dict[int, dict[str, int]]     # person -> {our study key: how many images of it are new}
+    left_out: int                        # images whose person or study was deleted meanwhile
+
+
+def store_files(files, pid, source_label, progress=None) -> dict[str, int]:
+    """Import these files for one person. Returns {our study key: how many images of it are new}, without
+    the studies nothing was missing of. PersonDeleted if they are deleted meanwhile."""
+    return store({pid: files}, pid, source_label, progress).added[pid]
+
+
+def store(wanted, pid, source_label, progress=None) -> Stored:
+    """Import files for several people at once, {person: [ScanFile]}. pid is whose import it is: if they are
+    deleted meanwhile it ends with PersonDeleted, and nothing of it stays. Of anybody else who is, only
+    their part is left out.
+
+    Everything is copied to new folders first, which are noted for removal, and the last step makes them part
+    of the library, all in one go. So whatever goes wrong, also if MedVault is closed, no image stays that no
+    line in the database points to, and nobody sees half a scan."""
+    studies = [s for person, files in wanted.items() for s in _missing(person, files)]
+    with db.conn() as c:
+        noted = removal.mark(c, [se.folder for s in studies for se in s.series.values()])
+    try:
+        failed = None
+        try:
+            _copy_all(studies, progress)
+        except FolderChanged:
+            raise
+        except Exception as e:      # a scratched disc, a full one of ours: what was copied by then can stay
+            failed = e
+        stored = _take_in(wanted, studies, pid, source_label)
+        if failed:
+            raise failed
+        return stored
+    except Exception:       # whatever it says: an upload's own folder goes with the person as well
+        if db.profile_exists(pid):
+            raise
+        raise PersonDeleted() from None
+    finally:
+        removal.finish(noted)
+
+
+def _study_of(pid, dicom_uid, c=None):
+    """Our key of the study with this identifier that the person has, or None. Whoever else has it is
+    nobody's business."""
+    with db.using(c) as c:
+        row = c.execute("SELECT study_uid FROM studies WHERE profile_id=? AND dicom_uid=?", (pid, dicom_uid)).fetchone()
+    return row and row[0]
+
+
+def _missing(pid, files):
+    """What of these files the person doesn't have yet, as [_Study]."""
+    studies = {}
+    for f in files:
+        s = studies.get(f.study)
+        if s is None:
+            key = _study_of(pid, f.study)
+            there = key is not None
+            s = studies[f.study] = _Study(pid, f.study, key if there else new_key(f.study), there)
+        se = s.series.get(f.series)
+        if se is None:
+            row = db.one("SELECT series_uid, path FROM series WHERE study_uid=? AND dicom_uid=?", (s.key, f.series))
+            fresh = new_key(f.series)
+            se = s.series[f.series] = _Series(f.series, row["series_uid"] if row else fresh,
+                                              config.LIBRARY_DIR / _safe(s.key) / _safe(fresh), row and Path(row["path"]))
+        name = _safe(f.image) + ".dcm"
+        if not (se.there and (se.there / name).exists()):
+            se.files.setdefault(name, f)
+    for s in studies.values():
+        s.series = {uid: se for uid, se in s.series.items() if se.files}
+    return [s for s in studies.values() if s.series]
+
+
+def _copy_all(studies, progress):
+    total, done = sum(len(se.files) for s in studies for se in s.series.values()), 0
+    for s in studies:
+        for se in s.series.values():
+            se.folder.mkdir(parents=True)
+            for name, f in se.files.items():
+                if progress and done % 25 == 0:
+                    progress(done, total, f"Copying image {done + 1} of {total}")
+                _note(s, se, _copy(f, se.folder / name))
+                se.copied.append(name)
+                done += 1
+
+
+def _copy(f, dest):
+    """Copy one image, and make sure that it is the one that was read before. Returns its header."""
+    try:
+        shutil.copyfile(f.path, dest)
+    except OSError:
+        dest.unlink(missing_ok=True)     # half an image
+        if not os.path.exists(f.path):
+            raise FolderChanged() from None
+        raise
+    ds = read_header(dest)
+    if ds is None or _identity(ds) != f[1:]:
+        raise FolderChanged()
+    return ds
+
+
+def _note(s, se, ds):
+    """What an image says about its study and series. The first one counts, but age, sex and birth date are
+    sometimes only in others."""
+    modality = _str(ds, "Modality", "OT")
+    s.modalities.add(modality)
+    if not s.row:
+        s.row = {"patient_name": _str(ds, "PatientName").replace("^", " ").strip(), "patient_id": _str(ds, "PatientID"),
+                 "study_date": _str(ds, "StudyDate"), "description": _str(ds, "StudyDescription")}
+    for key, value in _demographics(ds).items():
+        if s.row.get(key) is None:
+            s.row[key] = value
+    if not se.row:
         sn = ds.get("SeriesNumber")
-        stored = stored and db.upsert_series(
-            series_uid, study_uid, dest_dir,
-            modality=modality,
-            description=_str(ds, "SeriesDescription") or f"Series {sn or ''}".strip(),
-            body_part=_str(ds, "BodyPartExamined"),
-            series_number=int(sn) if sn not in (None, "") else None,
-        )
-        if not stored and not db.profile_exists(profile_id):
-            raise PersonDeleted()
-        imported[study_uid] = imported.get(study_uid, 0) + 1
+        se.row = {"modality": modality, "description": _str(ds, "SeriesDescription") or f"Series {sn or ''}".strip(),
+                  "body_part": _str(ds, "BodyPartExamined"), "series_number": int(sn) if sn not in (None, "") else None}
 
-    for series_uid, d in folders.items():
-        db.set_series_count(series_uid, len(list(Path(d).glob("*.dcm"))))
-    if progress:
-        progress(total, total, f"Imported {sum(imported.values())} images "
-                               f"from {len(imported)} studies")
-    return imported
+
+def _take_in(wanted, studies, pid, source_label):
+    """Make what was copied part of the library. All in one transaction, so no delete and no move gets in
+    between. Of a study that was there and isn't any more, nothing is stored: it was deleted for a reason."""
+    left_out, grown = 0, []
+    with db.conn() as c:
+        c.execute("BEGIN IMMEDIATE")
+        if not db.profile_exists(pid, c):
+            raise PersonDeleted()
+        added = {person: {} for person in wanted if db.profile_exists(person, c)}
+        for s in studies:
+            series = [se for se in s.series.values() if se.copied]
+            n = sum(len(se.copied) for se in series)
+            if s.pid not in added or _study_of(s.pid, s.dicom_uid, c) != (s.key if s.there else None):
+                left_out += n
+                continue
+            if not series:
+                continue
+            row = {} if s.there else {**s.row, "source": source_label, "dicom_uid": s.dicom_uid}
+            db.upsert_study(s.key, profile_id=s.pid, modalities=",".join(sorted(s.modalities)), c=c, **row)
+            for se in series:
+                if se.there:
+                    _move_images(se)
+                    grown.append(se.key)
+                else:
+                    db.upsert_series(se.key, s.key, se.folder, dicom_uid=se.dicom_uid, c=c, **se.row)
+                    removal.keep(c, se.folder)
+                db.set_series_count(se.key, len(list((se.there or se.folder).glob("*.dcm"))), c)
+            added[s.pid][s.key] = n
+    for key in grown:
+        imaging.forget(key)
+    return Stored(added, left_out)
+
+
+def _move_images(se):
+    """New images of a series that is there already go to its others."""
+    se.there.mkdir(parents=True, exist_ok=True)
+    for name in se.copied:
+        shutil.move(se.folder / name, se.there / name)

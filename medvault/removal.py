@@ -46,6 +46,11 @@ def mark(c, paths):
     return noted
 
 
+def keep(c, path):
+    """Take a note back, on the caller's connection: its folder is part of the library from now on."""
+    c.execute("DELETE FROM removals WHERE path=?", (str(path),))
+
+
 def finish(noted=None):
     """Remove the files of these notes. At the start of the app: of all there are. Not later, because
     an old one's disc may be being imported again. A path stays noted until it is really gone."""

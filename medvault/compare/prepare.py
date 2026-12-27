@@ -87,7 +87,7 @@ def _series_context(uid):
         header = imaging.get_index(uid).first
     except Exception:
         header = None
-    return s, st, header, (s.get("description") or uid), _date(st.get("study_date"))
+    return s, st, header, (s.get("description") or s.get("dicom_uid") or uid), _date(st.get("study_date"))
 
 
 def _geom_json(img):

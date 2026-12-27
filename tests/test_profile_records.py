@@ -169,9 +169,11 @@ def test_import_records_the_studies_for_the_requesting_person(mv):
     db.execute("DELETE FROM studies")
     jid = db.new_job("import", "x", profile_id=2)
     jobs._run_import(jid, str(mv / "library"), "CD", False)
-    assert db.profile_of_study("SI") == 2 and db.profile_of_series("UI") == 2
+    [study], [series] = db.rows("SELECT * FROM studies"), db.rows("SELECT * FROM series")
+    assert (study["dicom_uid"], study["profile_id"], series["dicom_uid"]) == ("SI", 2, "UI")
+    assert db.profile_of_series(series["series_uid"]) == 2
     with pytest.raises(TypeError):
-        importer.import_folder(mv / "library")
+        importer.store_files([], source_label="CD")
 
 
 def test_a_study_already_there_keeps_its_owner(mv):

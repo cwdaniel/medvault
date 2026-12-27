@@ -115,9 +115,10 @@ def resolve_uid(args, ctx):
     uid = args.get("series_uid") or ctx.get("series_uid")
     if not isinstance(uid, str) or not uid:
         return None, err(NO_SCAN)
-    if not catalog.scan_summary(ctx["profile_id"], uid):   # somebody else's reads like a missing one
+    key = catalog.key_of(ctx["profile_id"], uid)
+    if not key:   # somebody else's reads like a missing one
         return None, err(f"No scan with series_uid {uid!r}; use list_scans.")
-    return uid, None
+    return key, None
 
 
 def scan_name(pid, uid):
@@ -279,8 +280,9 @@ def find_scan(pid, text):
     description, study and date ("SAG T1 3D 2026", "brain mri sag t1"): (series_uid, candidates)."""
     if not isinstance(text, str) or not text.strip():
         return None, []
-    if catalog.scan_summary(pid, text):
-        return text, []
+    key = catalog.key_of(pid, text)
+    if key:
+        return key, []
     low = text.lower()
     for name, num in _MONTHS.items():  # "january 2026" -> "2026-01"
         low = re.sub(rf"\b{name}\w*\s+(\d{{4}})\b", rf"\1-{num}", low)

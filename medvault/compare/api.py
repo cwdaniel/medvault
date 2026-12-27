@@ -135,7 +135,7 @@ def create_set(body: dict = Body(...)):
     if kind != derived:  # client value only counts when it agrees with what the scans are
         kind = derived
     region = body.get("region") or rinfo.region or "other"
-    seq = body.get("seq") or ref.get("description") or ref_uid
+    seq = body.get("seq") or ref.get("description") or ref["dicom_uid"]
     try:
         sid = found(store.create_set(region, ref_uid, earlier, kind, seq))  # set and members start "queued"
     except ValueError as e:

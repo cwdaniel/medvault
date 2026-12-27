@@ -144,8 +144,8 @@ def enqueue_analysis(study_uid, series_uids=None, steps=DEFAULT_STEPS):
     analysis.mr_auto_pick when series_uids is None, else every eligible MR in series_uids),
     "synthseg" (brain detail: same targets as totalseg_mr, brain studies only), "summary".
     Exactly DEFAULT_STEPS also gets "synthseg" when the service is up at run time."""
-    study = db.one("SELECT description FROM studies WHERE study_uid=?", (study_uid,))
-    jid = db.new_job("analyze", (study or {}).get("description") or study_uid, "Waiting for the AI",
+    study = db.one("SELECT description, dicom_uid FROM studies WHERE study_uid=?", (study_uid,)) or {}
+    jid = db.new_job("analyze", study.get("description") or study.get("dicom_uid"), "Waiting for the AI",
                      profile_id=db.profile_of_study(study_uid), study_uid=study_uid)
     if jid is None:
         return None
@@ -177,31 +177,43 @@ def enqueue_segment(study_uid, series_uid):
 
 
 SCAN_DELETED = "The scan was deleted"
+NOTHING_NEW = "Nothing new: these scans were imported before"
 
 
 def _run_import(jid, path, label, auto, cleanup=False):
     try:
         db.update_job(jid, "running", f"Reading {label or path}")
 
-        def prog(done, total, msg):
-            db.update_job(jid, progress=(done / total) if total else 0, message=msg)
+        def person():
+            job = db.one("SELECT profile_id FROM jobs WHERE id=?", (jid,))
+            if not job:      # its row goes with the person
+                raise importer.PersonDeleted()
+            return job["profile_id"]
 
-        job = db.one("SELECT profile_id FROM jobs WHERE id=?", (jid,))
-        if not job:      # its row goes with the person
-            raise importer.PersonDeleted()
-        pid = job["profile_id"]
-        studies = importer.import_folder(path, label, progress=prog, profile_id=pid)
-        if not studies:
+        def step(begin, end):
+            """Reports how far it is, from `begin` to `end` of the whole job, and stops it if there is
+            nobody to import for any more."""
+            def tell(done, total, msg):
+                person()
+                db.update_job(jid, progress=begin + (end - begin) * done / total, message=msg)
+            return tell
+
+        pid = person()
+        found = importer.read_folder(path, step(0, 0.2))
+        if not found:
             db.update_job(jid, "error", "No DICOM images found on this disc/folder", 1)
             return
+        files = [f for patient in found.values() for f in patient]
+        studies = importer.store_files(files, pid, label or str(path), step(0.2, 1))
         n = sum(studies.values())
-        db.update_job(jid, "done", f"Imported {n} images in {len(studies)} studies", 1)
+        db.update_job(jid, "done", f"Imported {n} images in {len(studies)} studies" if n else NOTHING_NEW, 1)
         if auto:
             for s in studies:
-                if db.profile_of_study(s) == pid:      # not one that was here already and is somebody else's
-                    enqueue_analysis(s)
+                enqueue_analysis(s)
     except importer.PersonDeleted:
         log.info("import %s stopped: the person it was for has been deleted", jid)
+    except importer.FolderChanged as e:
+        db.update_job(jid, "error", str(e), 1)
     except Exception as e:
         log.exception("import failed")
         db.update_job(jid, "error", f"Import failed: {e}")
@@ -415,9 +427,9 @@ def enqueue_meshes(series_uid, label_map):
             jid = _mesh_pending.get(key)
         if jid:
             return jid
-        row = db.one("SELECT description, study_uid FROM series WHERE series_uid=?", (series_uid,)) or {}
+        row = db.one("SELECT description, study_uid, dicom_uid FROM series WHERE series_uid=?", (series_uid,)) or {}
         what = "brain" if label_map == "brain" else "organ"
-        jid = db.new_job("meshes", f"{row.get('description') or series_uid} ({what} surfaces)",
+        jid = db.new_job("meshes", f"{row.get('description') or row.get('dicom_uid')} ({what} surfaces)",
                          "Waiting to build the 3D surfaces",
                          profile_id=db.profile_of_series(series_uid), study_uid=row.get("study_uid"))
         if jid is None:

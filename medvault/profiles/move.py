@@ -6,6 +6,7 @@ from pathlib import Path
 
 from .. import config, db, removal, uploads
 from ..compare import store as compare_store
+from ..importer import _safe
 from ..measure import store as measure_store
 from ..tags import store as tags_store
 from ..views import store as views_store
@@ -50,9 +51,9 @@ def _delete_study(c, uid):
     files += measure_store.delete_for_study(c, uid)
     views_store.delete_views_for_study(c, uid)
     files += views_store.delete_captures_for_study(c, uid)
-    for (path,) in c.execute("SELECT path FROM series WHERE study_uid=?", (uid,)).fetchall():
-        if path:
-            files += [path, config.RESULTS_DIR / Path(path).name]
+    for path, series in c.execute("SELECT path, series_uid FROM series WHERE study_uid=?", (uid,)).fetchall():
+        if path:     # its results have the same name, except those of a scan from before with an odd one
+            files += {str(path), str(config.RESULTS_DIR / Path(path).name), str(config.RESULTS_DIR / _safe(series))}
     for table in ("findings", "series", "studies"):
         c.execute(f"DELETE FROM {table} WHERE study_uid=?", (uid,))
     return files

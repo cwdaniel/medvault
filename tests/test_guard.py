@@ -552,7 +552,7 @@ NOT_RECORDS = {
     "build_id",               # which version of the 3D surfaces the browser has
 }
 # The same for one router only: a new one that takes a person's number from a request has to say so.
-NOT_RECORDS_IN = {"medvault.app": {"profile_id"}, "medvault.compare.api": {"profile_id"}}   # read from a row
+NOT_RECORDS_IN = {"medvault.app": {"profile_id"}, "medvault.compare.api": {"profile_id", "dicom_uid"}}   # read from a row
 # Parts of an address or a query that aren't ids.
 PLAIN = {
     "i", "x", "y", "v", "label_map", "plane", "aligned", "normalized", "markers", "mapped", "wc", "ww", "size",

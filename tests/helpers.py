@@ -5,7 +5,7 @@ from pydicom.dataset import FileDataset, FileMetaDataset
 from pydicom.valuerep import format_number_as_ds
 from pydicom.uid import ExplicitVRLittleEndian, generate_uid
 
-from medvault import config, db
+from medvault import config, db, importer
 from medvault.importer import _safe
 
 
@@ -126,3 +126,41 @@ def add_scans(*series_uids):
     for uid in series_uids:
         db.upsert_study(f"study of {uid}", profile_id=1)
         db.upsert_series(uid, f"study of {uid}", "")
+
+
+def import_disc(folder, pid=1, label="Disc"):
+    """Import all that is on it for one person, without asking anybody. {our study key: new images}"""
+    return importer.store_files([f for files in importer.read_folder(folder).values() for f in files], pid, label)
+
+
+def burn(folder, *, study="1.2.3", series="1.2.3.1", images=3, first=1, name="DOE^JOHN", birth="19550302",
+         modality="CT", files="IM", **extra):
+    """What a disc has in a folder: `images` small pictures of one series, called IM1, IM2 ... Each is
+    numbered from `first`, so the same call makes the same images again. name or birth None: the disc
+    doesn't have that at all. extra: {keyword: value}. Returns the folder."""
+    folder.mkdir(parents=True, exist_ok=True)
+    for k in range(first, first + images):
+        meta = FileMetaDataset()
+        meta.MediaStorageSOPClassUID = pydicom.uid.CTImageStorage
+        meta.MediaStorageSOPInstanceUID = "1.9"
+        meta.TransferSyntaxUID = ExplicitVRLittleEndian
+        ds = FileDataset("", {}, file_meta=meta, preamble=b"\0" * 128)
+        ds.SOPClassUID, ds.SOPInstanceUID = meta.MediaStorageSOPClassUID, f"{series}.{k}"
+        ds.StudyInstanceUID, ds.SeriesInstanceUID, ds.Modality = study, series, modality
+        ds.StudyDate, ds.StudyDescription, ds.SeriesDescription = "20260101", "CT CHEST", "AX"
+        ds.SeriesNumber, ds.InstanceNumber, ds.PatientID = 1, k, "MRN 7"
+        if name is not None:
+            ds.PatientName = name
+        if birth is not None:
+            ds.PatientBirthDate = birth
+        ds.Rows = ds.Columns = 16
+        ds.PixelSpacing, ds.SliceThickness = [1, 1], 1
+        ds.ImageOrientationPatient, ds.ImagePositionPatient = [1, 0, 0, 0, 1, 0], [0, 0, k]
+        ds.SamplesPerPixel, ds.PhotometricInterpretation = 1, "MONOCHROME2"
+        ds.BitsAllocated = ds.BitsStored = 16
+        ds.HighBit, ds.PixelRepresentation = 15, 0
+        ds.PixelData = np.full((16, 16), k, np.uint16).tobytes()
+        for key, value in extra.items():
+            setattr(ds, key, value)
+        ds.save_as(str(folder / f"{files}{k}"), enforce_file_format=True)
+    return folder

@@ -201,7 +201,7 @@ def test_import_worker_deletes_staging_folder(mv):
     jobs._run_import(jid, str(staging), "Uploaded", False, True)
     assert not staging.exists()
     assert db.one("SELECT status FROM jobs WHERE id=?", (jid,))["status"] == "done"
-    assert db.one("SELECT 1 x FROM series WHERE series_uid='UUP'")
+    assert db.one("SELECT num_files FROM series WHERE dicom_uid='UUP'") == {"num_files": 4}
 
 
 def test_import_worker_deletes_staging_folder_when_nothing_found(mv):

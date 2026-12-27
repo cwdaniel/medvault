@@ -501,7 +501,7 @@ def test_an_uploaded_folder_becomes_the_second_persons(two_logins):
     job = c.post(f"/api/uploads/{bid}/import", json={"auto_analyze": False}).json()["job"]
     assert db.one("SELECT profile_id FROM jobs WHERE id=?", (job,))["profile_id"] == own["profile"]
     jobs._run_import(*jobs._import_q.get_nowait())
-    assert db.profile_of_study("7.7") == own["profile"]
+    assert db.rows("SELECT profile_id FROM studies WHERE dicom_uid='7.7'") == [{"profile_id": own["profile"]}]
     assert db.one("SELECT 1 x FROM upload_batches WHERE id=?", (bid,)) is None
 
 

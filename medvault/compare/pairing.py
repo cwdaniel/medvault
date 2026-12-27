@@ -140,9 +140,9 @@ def _default_header_for(uid):
 
 
 def _rank(s):
-    """Best representative first: most files, then lowest series number."""
+    """Best representative first: most files, then lowest series number, then the disc's own identifier."""
     num = s["series_number"] if s.get("series_number") is not None else 10**9
-    return (-(s.get("num_files") or 0), num, s["series_uid"])
+    return (-(s.get("num_files") or 0), num, s["dicom_uid"], s["series_uid"])
 
 
 def propose(pid, header_for=None):

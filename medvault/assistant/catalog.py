@@ -66,6 +66,17 @@ def list_scans(pid, open_uid=None):
     return out
 
 
+def key_of(pid, uid):
+    """Our key of the series that is meant: that key itself, or the identifier the disc has for it. None if
+    person pid has no such series, or has it more than once."""
+    if not isinstance(uid, str):
+        return None
+    keys = [r["series_uid"] for r in db.rows(
+        "SELECT s.series_uid FROM series s JOIN studies st USING(study_uid) WHERE st.profile_id=? AND "
+        "(s.series_uid=? OR s.dicom_uid=?)", (pid, uid, uid))]
+    return uid if uid in keys else keys[0] if len(keys) == 1 else None
+
+
 def scan_summary(pid, uid):
     """One of person pid's series, or None (no such series, or somebody else's)."""
     if not isinstance(uid, str):
