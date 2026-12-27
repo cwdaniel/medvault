@@ -127,6 +127,33 @@ def test_old_rows_are_unchanged(old_db):
         assert sorted((tuple(r[i] for i in keep) for r in new_rows), key=repr) == rows, t
 
 
+def test_nothing_deleted_stays_in_the_upgraded_file(old_db):
+    """The upgrade moves the health information to another table, and drops the old one."""
+    sql("UPDATE profile SET value='plugh ' || hex(zeroblob(9000)) || ' plugh' WHERE key='medications'")
+    db.init()
+    assert b"plugh" in config.DB_PATH.read_bytes()
+    db.execute("DELETE FROM profile_info")
+    assert b"plugh" not in config.DB_PATH.read_bytes()
+    assert b"plugh" in backup().read_bytes()        # that copy is kept as it was
+
+
+def test_every_connection_erases_what_it_deletes(old_db, monkeypatch):
+    opened, real = [], sqlite3.connect
+    monkeypatch.setattr(sqlite3, "connect", lambda *a, **k: opened.append(real(*a, **k, factory=_Kept)) or opened[-1])
+    db.init()
+    db.rows("SELECT * FROM studies")
+    assert len(opened) >= 5         # the upgrade's own, the two of the copy, init's and that one
+    assert [c.erases for c in opened] == [1] * len(opened)
+
+
+class _Kept(sqlite3.Connection):
+    erases = None
+
+    def close(self):
+        self.erases = self.execute("PRAGMA secure_delete").fetchone()[0]
+        super().close()
+
+
 def test_database_without_the_later_columns(data_dir):
     make_old(later=False)
     db.init()

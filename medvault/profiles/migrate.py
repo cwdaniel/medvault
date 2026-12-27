@@ -29,7 +29,7 @@ class UpgradeFailed(RuntimeError):
 
 
 def run():
-    with closing(sqlite3.connect(config.DB_PATH, timeout=30, isolation_level=None)) as c:
+    with closing(db.connect(config.DB_PATH, timeout=30, isolation_level=None)) as c:
         if not _is_old(c):
             return
         backup = config.DB_PATH.parent / BACKUP_NAME
@@ -83,8 +83,7 @@ def _back_up(backup):
 
 
 def _copy(source, target):
-    with closing(sqlite3.connect(source, timeout=30)) as src, \
-            closing(sqlite3.connect(target)) as dst:
+    with closing(db.connect(source, timeout=30)) as src, closing(db.connect(target)) as dst:
         src.backup(dst)
 
 

@@ -169,6 +169,46 @@ def test_deleting_a_person_leaves_no_trace(two, twice):
     assert files == two.without[1]          # the other person's, byte for byte, and no folder too many
 
 
+def _in_the_file(*words):
+    """Which of these are in the bytes of the database file, or of a file SQLite keeps next to it."""
+    data = b"".join(p.read_bytes() for p in config.DATA_DIR.glob("medvault.db*"))
+    return [w for w in words if w.encode() in data]
+
+
+def _write_a_lot(two, word):
+    """Text of every length for their first scan, their chat and their health info, between what the other
+    person writes: from a few words to more than one page of the database holds."""
+    for n in range(40):
+        long = f"{word} " + "and so on " * (n * n)
+        for pid, study, text in ((two.pid, two.study, long), (two.other["profile"], two.other["study"], long.replace(word, OTHER))):
+            db.add_finding(study, None, "vision", text, profile_id=pid)
+            db.store_summary(study, text, profile_id=pid)       # in the place of the one before
+            db.save_turn(pid, None, [("user", text, 1.0, None), ("assistant", text, 2.0, None)])
+            profile_store.set_info(pid, {"other": text})
+
+
+def test_deleted_text_is_not_left_in_the_file(two):
+    """SQLite only marks the room of a deleted row as free, unless it is told to erase it."""
+    _write_a_lot(two, "plugh")
+    ids = [two.study, two.series, two.old]
+    assert _in_the_file("plugh", WORD, *ids) == ["plugh", WORD, *ids]
+    assert _delete(two).status_code == 200
+    assert _in_the_file("plugh", WORD, *ids) == []
+    assert _in_the_file(OTHER) == [OTHER]
+
+
+def test_the_text_of_a_deleted_scan_is_not_left_in_the_file(two):
+    for n in range(40):
+        text = "plugh " + "and so on " * (n * n)
+        db.add_finding(two.study, two.series, "vision", text, profile_id=two.pid)
+        db.store_summary(two.study, text, profile_id=two.pid)
+    db.execute("UPDATE studies SET reason='plugh', clinical_notes='plugh' WHERE study_uid=?", (two.study,))
+    assert _in_the_file("plugh", two.study) == ["plugh", two.study]
+    r = login_client(two.logins["theirs"], two.pid).delete(f"/api/studies/{two.study}")
+    assert r.status_code == 200 and _in_the_file("plugh", two.study) == []
+    assert _in_the_file(WORD) == [WORD]        # their other scan is still there
+
+
 def test_the_other_person_goes_on_as_before(two):
     _delete(two)
     c = login_client(two.logins["other"], two.other["profile"])

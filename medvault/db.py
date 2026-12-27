@@ -272,9 +272,18 @@ CAPTURE_EXTRA_COLS = (("approximate", "INTEGER DEFAULT 0"),)
 WAIT_S = 30      # for somebody else who is writing
 
 
+def connect(path, **options):
+    """Every connection MedVault opens. By itself SQLite only marks the room of a deleted row as free, and
+    the text stays in the file until something else is written there. So it is told to erase it. (Now and
+    then a piece stays all the same, where SQLite had moved rows to another place in the file.)"""
+    c = sqlite3.connect(path, **options)
+    c.execute("PRAGMA secure_delete=ON")
+    return c
+
+
 @contextmanager
 def conn():
-    c = sqlite3.connect(config.DB_PATH, timeout=WAIT_S)
+    c = connect(config.DB_PATH, timeout=WAIT_S)
     c.row_factory = sqlite3.Row
     try:
         yield c
