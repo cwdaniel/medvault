@@ -1230,6 +1230,87 @@ def test_a_twins_disc_with_images_that_leave_the_letter_out(mv, cd):
     assert [(q["name"], q["images"]) for q in question(start(cd, emma))] == [("DOE BABY GIRL A", 6)]
 
 
+def folder_of_several(cd, *patients):
+    """A study for each (name, birth date). The first has 1 image, the second 2, and so on."""
+    for n, (name, birth) in enumerate(patients, 1):
+        burn(cd / str(n), name=name, birth=birth, study=f"7.{n}", series=f"7.{n}.1", images=n)
+    return cd
+
+
+GIRL, GIRL_A, GIRL_B = [(name, "20240101") for name in ("DOE^BABY GIRL", "DOE^BABY GIRL^A", "DOE^BABY GIRL^B")]
+
+
+@pytest.mark.parametrize("earlier, twins, patients, asked", [
+    (None, None, [GIRL_A, GIRL_B], [1, 2]),
+    ("DOE BABY GIRL A", None, [GIRL_A, GIRL_B], [2]),
+    ("DOE BABY GIRL A", None, [GIRL_B, GIRL_A], [1]),
+    ("DOE BABY GIRL", None, [GIRL_A, GIRL_B], [1, 2]),                     # it could be either
+    ("DOE TWIN 1", None, [("DOE^TWIN 1", "20240101"), ("DOE^TWIN 2", "20240101")], [2]),
+    (None, None, [("DOE^EMMA", "20240101"), ("DOE^MAX", "20240101")], [1, 2]),
+    ("DOE EMMA", None, [("DOE^EMMA", "20240101"), ("DOE^MAX", "20240101")], [2]),
+    # a name that fits both of them is not settled by itself, nor is no name
+    (None, None, [GIRL, GIRL_A, GIRL_B], [1, 2, 3]),
+    ("DOE BABY GIRL", None, [GIRL, GIRL_A, GIRL_B], [1, 2, 3]),
+    ("DOE BABY GIRL A", None, [GIRL, GIRL_A, GIRL_B], [1, 3]),
+    ("DOE BABY GIRL A", None, [GIRL_A, GIRL_B, (None, "20240101")], [2, 3]),
+    # the twin in MedVault counts as well
+    ("DOE BABY GIRL A", "DOE BABY GIRL B", [GIRL_A, GIRL_B], [2]),
+    ("DOE BABY GIRL A", "DOE BABY GIRL", [GIRL_A, GIRL_B], [1, 2]),
+    ("DOE BABY GIRL", "DOE BABY BOY", [GIRL, GIRL_A, GIRL_B], [1, 2, 3]),
+    # one patient, or not born the same day: the birth date says enough
+    (None, None, [GIRL_A, ("Baby Girl^Doe", "20240101"), ("doe^baby girl^a", "20240101")], []),
+    (None, None, [GIRL_A, (None, "20240101")], []),
+    (None, None, [GIRL_A, ("DOE^PAUL", "20200505")], [2]),
+    (None, None, [GIRL_A, ("DOE^BABY GIRL^B", "20240102")], [2]),          # born after midnight
+    (None, None, [GIRL_A, ("DOE^BABY GIRL^B", None)], [2]),
+    ("DOE EMMA", None, [("DOE^EMMA^A", None), ("DOE^MAX", None)], [2]),    # no birth date: the names decide, as ever
+])
+def test_twins_in_one_folder(mv, cd, earlier, twins, patients, asked):
+    """That they are two people the folder says itself, also if MedVault only knows one of them."""
+    emma, mia = person("Emma", "2024-01-01"), person("Mia", "2024-01-01" if twins else "")
+    for who, name in ((emma, earlier), (mia, twins)):
+        if name:
+            db.upsert_study(f"earlier {who}", profile_id=who, patient_name=name, patient_birth="20240101")
+    before = state()
+    jid = start(folder_of_several(cd, *patients), emma)
+    if asked:
+        assert question(jid) == [{"key": f"p{k}", "name": (patients[n - 1][0] or "").replace("^", " "), "birth": patients[n - 1][1] or "",
+                                  "images": n} for k, n in enumerate(asked, 1)]
+        assert state() == before
+        answer(jid, **{f"p{k}": mia for k in range(1, len(asked) + 1)})
+    assert job(jid)["status"] == "done"
+    assert images() == {(mia if n in asked else emma, f"7.{n}"): n for n in range(1, len(patients) + 1)}
+
+
+def test_every_way_the_others_name_is_written_counts(mv, cd):
+    """Some images of girl A don't have the letter. Then those of girl B could be hers, whoever has them."""
+    emma = person("Emma", "2024-01-01")
+    db.upsert_study("hers", profile_id=emma, patient_name="DOE BABY GIRL B", patient_birth="20240101")
+    folder_of_several(cd, GIRL_A, GIRL_B)
+    assert [q["name"] for q in question(start(cd, emma))] == ["DOE BABY GIRL A"]
+    burn(cd / "1", name="DOE^BABY GIRL", birth=None, study="7.1", series="7.1.1", first=2)
+    assert [q["name"] for q in question(start(cd, emma))] == ["DOE BABY GIRL A", "DOE BABY GIRL B"]
+
+
+@pytest.mark.parametrize("twin", [False, True], ids=["alone", "with a twin they can't see"])
+@pytest.mark.parametrize("earlier, asked", [(None, ["DOE BABY GIRL A", "DOE BABY GIRL B"]), ("DOE BABY GIRL A", ["DOE BABY GIRL B"])])
+def test_everybody_is_asked_about_twins_in_their_own_folder(mv, cd, monkeypatch, earlier, asked, twin):
+    """It tells nobody anything about people they can't open."""
+    creator, shared = add_login("creator"), add_login("shared")
+    emma = person("Emma", "2024-01-01", creator)
+    share(emma, shared)
+    if twin:
+        person("Mia", "2024-01-01", creator)
+    if earlier:
+        db.upsert_study("hers", profile_id=emma, patient_name=earlier, patient_birth="20240101")
+    folder_of_several(cd, GIRL_A, GIRL_B)
+    monkeypatch.setattr(config, "LOGIN", True)
+    for login in (creator, shared):
+        jid = upload(cd, client=login_client(login, emma))[1]
+        take()
+        assert [q["name"] for q in question(jid)] == asked
+
+
 def test_another_name_in_the_same_study_is_somebody_else(dad, anna, cd):
     burn(cd / "a", **JOHN)
     burn(cd / "a", **JOHN | {"name": "DOE^JANE", "birth": None}, first=4)

@@ -114,6 +114,17 @@ def known(pid: int, viewer: access.Viewer) -> dict:
             "twin": bool(twins), "twin_names": {name for twin in twins for name in _names(twin) if name}}
 
 
+def twins_beside(patient: Patient, written: dict[Patient, set[str]]) -> set[str]:
+    """The names of whoever else in this folder was born the same day, whether MedVault knows them or not.
+    `written` has every way the name of each patient in the folder is written. If this one's name fits two people, or
+    there is none, it could be either's: then theirs count, too."""
+    others = [p for p in written if p != patient and p.name and p.birth and p.birth == patient.birth]
+    fitting = [p for p in others if not patient.name or same_name(patient.name, p.name)]
+    if one_name(p.name for p in fitting):
+        others = [p for p in others if p not in fitting]
+    return {name for p in others for name in written[p]}
+
+
 def verdict(patient: Patient, known: dict) -> Literal["ok", "ask", "unnamed"]:
     """May this patient's scans go to that person without asking? Birth dates decide if both have one, and
     otherwise the names on the person's earlier scans. With a twin it has to be one of those names to the initial,
