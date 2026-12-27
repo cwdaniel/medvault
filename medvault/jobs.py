@@ -264,9 +264,8 @@ def _run_import(jid, path, label, auto, cleanup=False, viewer=Viewer(None), foun
                 db.update_job(jid, "error", "No DICOM images found on this disc/folder" if Path(path).exists()
                               else "That folder isn't there any more", 1)
                 return
-            known = disc.known(pid, viewer)
             written = {patient: {f.patient.name or patient.name for f in files} for patient, files in found.items()}
-            asked = [patient for patient in found if _to_ask(patient, written, known)]
+            asked = disc.to_ask(written, disc.known(pid, viewer))
             if asked:
                 _ask((jid, path, label, auto, cleanup, viewer), found, asked)
                 asking = True
@@ -303,14 +302,6 @@ def _run_import(jid, path, label, auto, cleanup=False, viewer=Viewer(None), foun
             if cleanup:
                 shutil.rmtree(path, ignore_errors=True)
                 db.execute("DELETE FROM upload_batches WHERE id=?", (Path(path).name,))
-
-
-def _to_ask(patient, written, known):
-    """Does somebody have to say whose these are? If any way the name is written in them isn't settled: John can be
-    John B, whose folder this is for, but not if some of them say John A."""
-    beside = disc.twins_beside(patient, written)
-    known = known | {"twin": known["twin"] or bool(beside), "twin_names": known["twin_names"] | beside}
-    return any(disc.verdict(patient._replace(name=name), known) == "ask" for name in written[patient])
 
 
 def _births(found, answers, pid):

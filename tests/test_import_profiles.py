@@ -1240,6 +1240,22 @@ def folder_of_several(cd, *patients):
 GIRL, GIRL_A, GIRL_B = [(name, "20240101") for name in ("DOE^BABY GIRL", "DOE^BABY GIRL^A", "DOE^BABY GIRL^B")]
 
 
+NO_DATE_A, NO_DATE_B = (GIRL_A[0], None), (GIRL_B[0], None)
+
+
+def import_several(cd, patients, pid, asked, other):
+    """Asks about those (1 is the first) and nobody else. The other person gets them, and the one that is open the rest."""
+    before = state()
+    jid = start(folder_of_several(cd, *patients), pid)
+    if asked:
+        assert question(jid) == [{"key": f"p{k}", "name": (patients[n - 1][0] or "").replace("^", " "), "birth": patients[n - 1][1] or "",
+                                  "images": n} for k, n in enumerate(asked, 1)]
+        assert state() == before
+        answer(jid, **{f"p{k}": other for k in range(1, len(asked) + 1)})
+    assert job(jid)["status"] == "done"
+    assert images() == {(other if n in asked else pid, f"7.{n}"): n for n in range(1, len(patients) + 1)}
+
+
 @pytest.mark.parametrize("earlier, twins, patients, asked", [
     (None, None, [GIRL_A, GIRL_B], [1, 2]),
     ("DOE BABY GIRL A", None, [GIRL_A, GIRL_B], [2]),
@@ -1271,15 +1287,50 @@ def test_twins_in_one_folder(mv, cd, earlier, twins, patients, asked):
     for who, name in ((emma, earlier), (mia, twins)):
         if name:
             db.upsert_study(f"earlier {who}", profile_id=who, patient_name=name, patient_birth="20240101")
-    before = state()
-    jid = start(folder_of_several(cd, *patients), emma)
-    if asked:
-        assert question(jid) == [{"key": f"p{k}", "name": (patients[n - 1][0] or "").replace("^", " "), "birth": patients[n - 1][1] or "",
-                                  "images": n} for k, n in enumerate(asked, 1)]
-        assert state() == before
-        answer(jid, **{f"p{k}": mia for k in range(1, len(asked) + 1)})
-    assert job(jid)["status"] == "done"
-    assert images() == {(mia if n in asked else emma, f"7.{n}"): n for n in range(1, len(patients) + 1)}
+    import_several(cd, patients, emma, asked, mia)
+
+
+@pytest.mark.parametrize("dob, birth", [("2024-01-01", "20240101"), ("", None)], ids=["her birth date known", "not known"])
+@pytest.mark.parametrize("earlier, patients, asked", [
+    ("DOE BABY GIRL", [NO_DATE_A, NO_DATE_B], [1, 2]),
+    ("DOE BABY GIRL", [GIRL_A, NO_DATE_B], [1, 2]),
+    ("DOE BABY GIRL", [NO_DATE_A, GIRL_B], [1, 2]),
+    ("DOE BABY GIRL A", [NO_DATE_A, NO_DATE_B], [2]),
+    ("DOE BABY GIRL A", [NO_DATE_B, NO_DATE_A], [1]),
+    ("DOE BABY GIRL A", [GIRL_A, NO_DATE_B], [2]),
+    ("DOE BABY GIRL A", [NO_DATE_A, GIRL_B], [2]),
+    ("DOE BABY GIRL A", [(GIRL[0], None), NO_DATE_A, NO_DATE_B], [1, 3]),              # the first could be either's
+    # somebody who is asked about anyway changes nothing for the others
+    ("DOE JOHN", [("DOE^JOHN^A", None), ("ROE^JANE", None)], [2]),
+    ("DOE JOHN", [("DOE^JOHN^A", None), ("ROE^JANE", "19800101")], [2]),
+    ("DOE JOHN", [("DOE^JOHN^A", "20240101"), ("ROE^JANE", None)], [2]),
+    ("DOE JOHN", [("DOE^JOHN^A", "20240101"), ("ROE^JANE", "19800101")], [2]),
+    ("DOE JOHN", [("DOE^JOHN^A", None), ("ROE^JANE", None), (None, "19800101")], [2, 3]),
+])
+def test_no_import_gives_one_person_two_peoples_scans_unasked(mv, cd, dob, birth, earlier, patients, asked):
+    """Whether they'd go in by their birth date or by their name."""
+    emma, mia = person("Emma", dob), person("Mia")
+    db.upsert_study("hers", profile_id=emma, patient_name=earlier, patient_birth=birth)
+    import_several(cd, patients, emma, asked, mia)
+
+
+@pytest.mark.parametrize("dob, patients, asked", [
+    # with a birth date she'd go in by that, and he by his name
+    ("2024-01-01", [("DOE^JOHN^A", None), ("ROE^JANE", "20240101")], [1, 2]),
+    ("2024-01-01", [("DOE^JOHN", None), ("ROE^JANE", "20240101")], [2]),
+    ("2024-01-01", [("DOE^JOHN", None), ("ROE^JANE", None), (None, "20240101")], [2]),
+    ("", [("DOE^JOHN^A", "20240101"), ("ROE^JANE", "20240101")], [2]),
+    # father and son
+    ("", [("DOE^JOHN", "19550302"), ("DOE^JOHN", "19850101")], [1, 2]),
+    ("", [("DOE^JOHN^A", "19550302"), ("DOE^JOHN^B", "19850101")], [1, 2]),
+    ("", [("DOE^JOHN", None), ("DOE^JOHN", "19550302"), ("DOE^JOHN", "19850101")], [1, 2, 3]),
+    ("1955-03-02", [("DOE^JOHN", None), ("DOE^JOHN", "19550302"), ("DOE^JOHN", "19850101")], [1, 3]),
+    ("", [("DOE^JOHN", None), ("DOE^JOHN", "19550302")], []),
+])
+def test_different_people_are_told_apart_by_name_or_birth_date(mv, cd, dob, patients, asked):
+    john, jane = person("John", dob), person("Jane")
+    db.upsert_study("his", profile_id=john, patient_name="DOE JOHN", patient_birth=None)
+    import_several(cd, patients, john, asked, jane)
 
 
 def test_every_way_the_others_name_is_written_counts(mv, cd):

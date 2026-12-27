@@ -114,17 +114,6 @@ def known(pid: int, viewer: access.Viewer) -> dict:
             "twin": bool(twins), "twin_names": {name for twin in twins for name in _names(twin) if name}}
 
 
-def twins_beside(patient: Patient, written: dict[Patient, set[str]]) -> set[str]:
-    """The names of whoever else in this folder was born the same day, whether MedVault knows them or not.
-    `written` has every way the name of each patient in the folder is written. If this one's name fits two people, or
-    there is none, it could be either's: then theirs count, too."""
-    others = [p for p in written if p != patient and p.name and p.birth and p.birth == patient.birth]
-    fitting = [p for p in others if not patient.name or same_name(patient.name, p.name)]
-    if one_name(p.name for p in fitting):
-        others = [p for p in others if p not in fitting]
-    return {name for p in others for name in written[p]}
-
-
 def verdict(patient: Patient, known: dict) -> Literal["ok", "ask", "unnamed"]:
     """May this patient's scans go to that person without asking? Birth dates decide if both have one, and
     otherwise the names on the person's earlier scans. With a twin it has to be one of those names to the initial,
@@ -143,3 +132,38 @@ def verdict(patient: Patient, known: dict) -> Literal["ok", "ask", "unnamed"]:
         fitting = [name for name in fitting if _parts(patient.name) == _parts(name)
                    and not any(same_name(patient.name, other) for other in known.get("twin_names", ()))]
     return "ok" if fitting else "ask"
+
+
+def to_ask(written: dict[Patient, set[str]], known: dict) -> list[Patient]:
+    """The patients of a folder somebody has to say whose they are. `written` has every way the name of each is written
+    in it, and all have to be settled: John can be John B, whose folder this is for, but not if some images say John A.
+
+    And no import gives one person the scans of two people without a question. If both would go in, by date or by name,
+    each is the other's twin, whether MedVault knows them or not. Who is asked about anyway changes nothing for the rest."""
+    def asks(patient, known):
+        return any(verdict(patient._replace(name=name), known) == "ask" for name in written[patient])
+
+    def with_twins(patient):
+        beside = _twins_beside(patient, written, unasked)
+        return known | {"twin": True, "twin_names": {name for p in beside for name in written[p]}} if beside else known
+
+    unasked = {p for p in written if not asks(p, known)}
+    return [p for p in written if p not in unasked or asks(p, with_twins(p))]
+
+
+def _twins_beside(patient, written, unasked):
+    """Whom in the folder this one could be taken for. DOE JOHN next to DOE JOHN A and DOE JOHN B, or next to a father
+    and a son of that name, could be either: then it's both, asked about or not. And so could one without a name be."""
+    different, fitting = [], []
+    for p in written:
+        if not _one_person([patient, p], written):
+            different.append(p)
+        elif p != patient and (patient.name and p.name or patient.birth == p.birth):      # else they have nothing in common
+            fitting.append(p)
+    return [p for p in different if p in unasked] + ([] if _one_person(fitting, written) else fitting)
+
+
+def _one_person(patients, written):
+    """Could these all be the same? Yes, if neither their names nor their birth dates contradict each other."""
+    return (len({p.birth for p in patients} - {""}) < 2
+            and one_name({name for p in patients for name in written[p]} - {""}))

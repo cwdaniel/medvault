@@ -1,7 +1,11 @@
 """Whose scans are on a disc: comparing what it says about the patient with what is known about a person."""
+import itertools
+import random
+from pathlib import Path
+
 import pytest
 
-from medvault import db
+from medvault import db, importer
 from medvault.profiles import disc, store as profile_store
 from medvault.profiles.access import Viewer
 from medvault.profiles.disc import Patient, birth_date, same_name, verdict
@@ -161,3 +165,23 @@ def test_twins_without_login(mv):
     """Whoever is at this PC may open everybody, whoever added them."""
     first, second = _person("1955-03-02"), _person("1955-03-02", creator=add_login("before"))
     assert verdict(JOHN, disc.known(first, HERE)) == verdict(JOHN, disc.known(second, HERE)) == "ask"
+
+
+def test_nobody_goes_in_unasked_with_somebody_else():
+    """All sorts of folders and people. Two whose names or birth dates contradict each other only go in together if
+    the person has scans with both of the names."""
+    chance = random.Random(11)
+    names = ["", "DOE JOHN", "Doe John", "DOE JOHN A", "DOE JOHN B", "DOE JOHN 1", "ROE JANE", "1234"]
+    births = ["", "", "19850101", "19550302"]
+    together = 0
+    for _ in range(3000):
+        scans = [importer.ScanFile(Path(str(n)), f"5.{chance.randint(1, 4)}", "5", str(n), Patient(chance.choice(names), chance.choice(births)))
+                 for n in range(chance.randint(2, 6))]
+        written = {p: {f.patient.name or p.name for f in files} for p, files in importer._by_patient(scans).items()}
+        known = {"birth": chance.choice(births), "names": set(chance.sample(names[1:], chance.randint(0, 2))), "twin": False, "twin_names": set()}
+        unasked = [p for p in written if p not in disc.to_ask(written, known)]
+        for a, b in itertools.combinations(unasked, 2):
+            if (a.birth and b.birth and a.birth != b.birth) or any(m and n and m != n and not same_name(m, n) for m in written[a] for n in written[b]):
+                together += 1
+                assert all(any(n.casefold() == k.casefold() for k in known["names"]) for n in written[a] | written[b]), (written, known)
+    assert together
