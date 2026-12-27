@@ -202,6 +202,68 @@ def test_ct_2d_overlay_and_stats_unchanged(analysed_ct):
     assert names == {v: k for k, v in json.loads((_rd(uid) / "labels.json").read_text()).items()}
 
 
+def _one_more(uid):
+    """A new image above all others, so every other one moves up a place."""
+    [folder] = [Path(r["path"]) for r in db.rows("SELECT path FROM series WHERE series_uid=?", (uid,))]
+    ds = pydicom.dcmread(str(imaging.get_index(uid).entries[0][0]))
+    first, second = (np.array([float(v) for v in pydicom.dcmread(str(p)).ImagePositionPatient])
+                     for p, _ in imaging.get_index(uid).entries[:2])
+    ds.ImagePositionPatient = [float(v) for v in first - (second - first)]
+    ds.SOPInstanceUID = ds.file_meta.MediaStorageSOPInstanceUID = "1.9.9.9"
+    ds.InstanceNumber = 0
+    ds.save_as(str(folder / "more.dcm"))
+    imaging.forget(uid)
+    assert imaging.get_index(uid).entries[0][0].name == "more.dcm" and len(imaging.get_index(uid)) == NZ + 1
+
+
+def _organs_on(uid):
+    """{organ: the image its most of is said to be on}"""
+    result = json.loads(db.one("SELECT content FROM findings WHERE series_uid=? AND kind='totalseg'", (uid,))["content"])
+    return {s["name"]: imaging.get_index(uid).entries[s["slice"]][0].name for s in result["structures"]}
+
+
+def _overlay_seen(uid, client):
+    """Everything that shows it, on the image the liver is on."""
+    i = NZ - 1 - 7
+    flags = [{"structure": "liver", "note": "big", "slice": i}]
+    f = db.one("SELECT id, content FROM findings WHERE series_uid=? AND kind='totalseg'", (uid,))
+    db.execute("UPDATE findings SET content=? WHERE id=?", (json.dumps(json.loads(f["content"]) | {"flags": flags}), f["id"]))
+    [found] = [x for x in client.get(f"/api/series/{uid}").json()["findings"] if x["kind"] == "totalseg"]
+    return (analysis.overlay_png(uid, i) is not None, analysis.overlay_label_at(uid, i, 14, 20),
+            [b["label"] for b in analysis.flagged_structure_boxes(uid, i)],
+            client.get(f"/api/series/{uid}/overlay/{i}").status_code, found["content"]["overlay"])
+
+
+SHOWN, HIDDEN = (True, "liver", ["liver"], 200, True), (False, None, [], 404, False)
+
+
+def test_an_overlay_is_only_shown_while_it_has_a_layer_for_every_image(analysed_ct, client):
+    """Its layers are the images there were. With more of them, the liver would be drawn on another one."""
+    uid = analysed_ct
+    assert _overlay_seen(uid, client) == SHOWN
+    _one_more(uid)
+    assert _overlay_seen(uid, client) == HIDDEN
+    analysis._overlay_cache.clear()                    # after a restart, too
+    assert _overlay_seen(uid, client) == HIDDEN
+    analysis.totalseg_series(uid, profile_id=1)
+    assert (analysis.overlay_label_at(uid, NZ - 7, 14, 20), _overlay_seen(uid, client)[-1]) == ("liver", True)
+
+
+def test_an_organ_map_of_a_scan_that_has_grown_meanwhile(mv, fake_totalseg, monkeypatch, client):
+    uid = _write_ct(mv)
+    analysis.totalseg_series(uid, profile_id=1)
+    on, real = _organs_on(uid), analysis.gpu.run_reserved
+    assert len(on) == 4
+
+    def run(args):
+        proc = real(args)
+        _one_more(uid)
+        return proc
+    monkeypatch.setattr(analysis.gpu, "run_reserved", run)
+    analysis.totalseg_series(uid, profile_id=1)
+    assert _organs_on(uid) == on and _overlay_seen(uid, client) == HIDDEN
+
+
 def test_ct_without_ct_nifti_regenerates_same_grid(analysed_ct):
     uid = analysed_ct
     rd = _rd(uid)

@@ -507,11 +507,16 @@ def set_series_count(series_uid, n, c=None):
 # for them under the same number. So each of these is told whose scan it was when the work began, and
 # does nothing once it isn't theirs any more.
 
-def add_finding(study_uid, series_uid, kind, content, title=None, image_index=None, *, profile_id, c=None):
-    """Store it and return its id, or None (nothing stored) if the study isn't that person's any more."""
-    if not isinstance(content, str):
-        content = json.dumps(content)
+def add_finding(study_uid, series_uid, kind, content, title=None, image_index=None, *, profile_id, now=None, c=None):
+    """Store it and return its id, or None (nothing stored) if the study isn't that person's any more.
+    now(content, image_index) gives both again, with images at the place they have at that moment. No import
+    can bring in others between that and the row, and the next one moves it along with the rest (places.py)."""
     with using(c) as c:   # one statement, so nothing can slip in between check and insert
+        if now:
+            c.execute("BEGIN IMMEDIATE")
+            content, image_index = now(content, image_index)
+        if not isinstance(content, str):
+            content = json.dumps(content)
         cur = c.execute(
             "INSERT INTO findings (study_uid, series_uid, kind, image_index, title, content, "
             "created_at) SELECT ?,?,?,?,?,?,? WHERE EXISTS "

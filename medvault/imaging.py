@@ -50,22 +50,27 @@ class SeriesIndex:
         self.series_uid = series_uid
         self.dicom_uid = s["dicom_uid"]
         self.modality = s["modality"]
-        self.entries = []   # list of (path, frame_or_None)
-        heads = []
-        for p in sorted(Path(s["path"]).glob("*.dcm")):
+        self.entries, self.first = self.order(Path(s["path"]).glob("*.dcm"))
+
+    @classmethod
+    def order(cls, paths):
+        """These images in the order they are shown, as [(path, frame_or_None)], and the first one's header.
+        They needn't be in one folder yet: of a file only its name counts."""
+        entries, heads = [], []
+        for p in sorted(paths, key=lambda p: Path(p.name)):
             try:
                 ds = pydicom.dcmread(str(p), stop_before_pixels=True, force=True)
             except Exception:
                 continue
             heads.append((p, ds))
-        heads.sort(key=lambda t: self._sort_key(t[1], heads[0][1] if heads else None))
+        heads.sort(key=lambda t: cls._sort_key(t[1], heads[0][1] if heads else None))
         for p, ds in heads:
             n = int(ds.get("NumberOfFrames", 1) or 1)
             if n > 1:
-                self.entries.extend((p, f) for f in range(n))
+                entries.extend((p, f) for f in range(n))
             else:
-                self.entries.append((p, None))
-        self.first = heads[0][1] if heads else None
+                entries.append((p, None))
+        return entries, heads[0][1] if heads else None
 
     @staticmethod
     def _sort_key(ds, ref):
@@ -86,25 +91,31 @@ class SeriesIndex:
 
 
 _index_cache = OrderedDict()
+_forgotten = {}     # series_uid -> how many times
 
 
 def get_index(series_uid):
-    with _lock:
-        if series_uid in _index_cache:
-            _index_cache.move_to_end(series_uid)
-            return _index_cache[series_uid]
-    idx = SeriesIndex(series_uid)
-    with _lock:
-        _index_cache[series_uid] = idx
-        while len(_index_cache) > 20:
-            _index_cache.popitem(last=False)
-    return idx
+    while True:
+        with _lock:
+            if series_uid in _index_cache:
+                _index_cache.move_to_end(series_uid)
+                return _index_cache[series_uid]
+            before = _forgotten.get(series_uid)
+        idx = SeriesIndex(series_uid)
+        with _lock:
+            if _forgotten.get(series_uid) != before:
+                continue        # images came in while this was reading: some may be missing
+            _index_cache[series_uid] = idx
+            while len(_index_cache) > 20:
+                _index_cache.popitem(last=False)
+        return idx
 
 
 def forget(series_uid):
-    """It has more images than before: read it again."""
+    """It has other images than before: read it again."""
     with _lock:
         _index_cache.pop(series_uid, None)
+        _forgotten[series_uid] = _forgotten.get(series_uid, 0) + 1
 
 
 # ---------------------------------------------------------------------------

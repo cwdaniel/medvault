@@ -15,12 +15,13 @@ import logging
 import re
 import shutil
 import time
+import zipfile
 from contextlib import contextmanager
 from pathlib import Path
 
 import numpy as np
 
-from . import config, db, gpu, imaging, ollama_client, volume3d
+from . import config, db, gpu, imaging, ollama_client, places, volume3d
 from .importer import _safe
 from .profiles import store as profile_store
 
@@ -208,9 +209,12 @@ def vision_series(series_uid, progress=None, n_images=None, *, profile_id):
     hint = _kind_hint(study, series)
     bg = patient_context(profile_id, study, full=False)
     bg = (f"{bg}\n(Background only — report what you can actually see on this image.)\n") if bg else ""
-    for n, i in enumerate(picks):
+    first = idx
+    for n, pick in enumerate(picks):
         if progress:
-            progress(n / len(picks), f"MedGemma reading image {i + 1}/{total} of {series['description']}")
+            progress(n / len(picks), f"MedGemma reading image {pick + 1}/{len(first)} of {series['description']}")
+        idx = imaging.get_index(series_uid)     # with images that came in meanwhile, this one is in another place
+        i, total = places.moves(first.entries, idx.entries)(pick), len(idx)
         png = imaging.render(series_uid, i, preset=preset, max_size=896)
         prompt = (f"{ctx}. Image {i + 1} of {total} in this series.\n{bg}{hint}\n\n"
                   "Reply in this format:\n"
@@ -224,12 +228,13 @@ def vision_series(series_uid, progress=None, n_images=None, *, profile_id):
         flag = _flag(text)
         db.add_finding(series["study_uid"], series_uid, "vision", text,
                        title="flag" if flag else ("clear" if flag is False else "unknown"),
-                       image_index=i, profile_id=profile_id)
+                       image_index=i, profile_id=profile_id, now=_where_now(idx))
 
 
 def ask_image(series_uid, i, question, preset="auto", wc=None, ww=None, *, profile_id):
     series, study = db.scan_of(profile_id, series_uid)
-    total = len(imaging.get_index(series_uid))
+    idx = imaging.get_index(series_uid)
+    total = len(idx)
     png = imaging.render(series_uid, i, preset=preset, max_size=896, wc=wc, ww=ww)
     bg = patient_context(profile_id, study)
     prompt = (f"{_study_context(study, series)}. Image {i + 1} of {total}.\n"
@@ -238,8 +243,20 @@ def ask_image(series_uid, i, question, preset="auto", wc=None, ww=None, *, profi
               f"When you mention a specific spot on the image, put {BOX_FORMAT} right after it.")
     text = clean_repeats(ollama_client.chat(prompt, images=[png], system=SYSTEM))
     db.add_finding(series["study_uid"], series_uid, "question", text, title=question, image_index=i,
-                   profile_id=profile_id)
+                   profile_id=profile_id, now=_where_now(idx))
     return text
+
+
+def _where_now(idx):
+    """For db.add_finding: something was found in the series as it was in `idx`. The AI takes its time, and new
+    images can have come in meanwhile, so it goes to where its image is by then."""
+    def now(content, image_index):
+        try:
+            place = places.moves(idx.entries, imaging.get_index(idx.series_uid).entries)
+        except KeyError:        # deleted, so it won't be stored either
+            return content, image_index
+        return places.organs(content, place) if isinstance(content, dict) else content, place(image_index)
+    return now
 
 
 # ---------------------------------------------------------------------------
@@ -320,7 +337,7 @@ def totalseg_series(series_uid, progress=None, *, profile_id):
     result["overlay"] = bool(overlay.get("ok"))
     result["modality"], result["intensity_unit"] = "CT", "HU"
     db.clear_findings(series_uid, ["totalseg"], profile_id=profile_id)
-    db.add_finding(series["study_uid"], series_uid, "totalseg", result, profile_id=profile_id)
+    db.add_finding(series["study_uid"], series_uid, "totalseg", result, profile_id=profile_id, now=_where_now(idx))
     if progress:
         progress(0.9, "Building the 3D structure map")
     try:  # merged label map for the 3D view; never let it break the organ results above
@@ -613,9 +630,21 @@ def label_colors(ids):
 _overlay_cache = {}
 
 
+def has_overlay(series_uid):
+    """Its layers are the images there were when it was made. With others in between, the organs would be drawn
+    on the wrong ones, so until the next organ map there is none."""
+    try:
+        with zipfile.ZipFile(volume3d._dir(series_uid) / "overlay.npz") as z, z.open("labels.npy") as f:
+            np.lib.format.read_magic(f)
+            layers = np.lib.format.read_array_header_1_0(f)[0][0]      # only the size, not all of it
+    except FileNotFoundError:
+        return False
+    return layers == len(imaging.get_index(series_uid))
+
+
 def _overlay(series_uid):
     p = volume3d._dir(series_uid) / "overlay.npz"      # looking for it makes no folder
-    if not p.exists():
+    if not has_overlay(series_uid):
         return None
     if series_uid not in _overlay_cache:
         _overlay_cache.clear()

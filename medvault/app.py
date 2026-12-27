@@ -204,6 +204,8 @@ def series(uid: str):
         if f["kind"] in ("totalseg", "synthseg"):
             try:
                 f["content"] = json.loads(f["content"])
+                if f["content"].get("overlay"):      # not for the images there are now
+                    f["content"]["overlay"] = analysis.has_overlay(uid)
             except Exception:
                 pass
     s["findings"] = fs

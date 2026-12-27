@@ -6,6 +6,7 @@ import logging
 import os
 import re
 import shutil
+import sqlite3
 import threading
 import time
 from pathlib import Path
@@ -64,6 +65,19 @@ def state():
 
 def folder_of(series):
     return Path(db.one("SELECT path FROM series WHERE series_uid=?", (series,))["path"])
+
+
+def images():
+    """How many images there are of each study, by whose it is and the disc's identifier."""
+    there = {(st["profile_id"], st["dicom_uid"]): sum(
+        len(list(Path(r["path"]).glob("*.dcm"))) for r in db.rows("SELECT path FROM series WHERE study_uid=?", (st["study_uid"],)))
+        for st in rows("studies")}
+    return {study: n for study, n in there.items() if n}
+
+
+def shown(series):
+    """Which image is at each place: the disc's identifier of it, and which of its frames."""
+    return [(importer.read_header(path).SOPInstanceUID, frame) for path, frame in imaging.get_index(series).entries]
 
 
 # ---- what is on a disc ---------------------------------------------------------------------------------
@@ -191,6 +205,24 @@ def test_importing_again_adds_what_is_missing(mv, cd):
     assert rows("removals") == []
 
 
+def test_new_images_fill_in_what_was_missing(mv, cd):
+    """Age, sex and birth date are sometimes only in some of the images. What is there is never replaced."""
+    disc = burn(cd / "a", **JOHN | {"birth": None})
+    store(disc)
+    db.execute("UPDATE studies SET patient_name='corrected', description='mine', source='mine'")
+    [before] = rows("studies")
+    assert (before["patient_age"], before["patient_sex"], before["patient_birth"]) == (None, None, None)
+    burn(disc, **JOHN | {"birth": None}, images=1, first=4, PatientSex="M")
+    store(disc)
+    assert rows("studies") == [before | {"patient_sex": "M"}]
+    burn(disc, **JOHN, images=1, first=5, PatientSex="F", PatientAge="070Y", StudyDescription="OTHER", PatientID="OTHER")
+    store(disc, label="Other")
+    now = before | {"patient_sex": "M", "patient_age": "070Y", "patient_birth": "19550302"}
+    assert rows("studies") == [now]
+    burn(disc, **JOHN | {"birth": "19550303"}, images=1, first=6, PatientSex="F", PatientAge="071Y")
+    assert store(disc) == {before["study_uid"]: 1} and rows("studies") == [now]
+
+
 def test_long_text_on_a_disc_is_shortened(mv, cd):
     """A name can be megabytes, and is sent with every look at Activity. An identifier keeps what tells it apart."""
     long, number = "R" * 60_000, "1." + "2" * 5000
@@ -281,6 +313,131 @@ def test_a_job_for_a_deleted_copy_leaves_the_new_one_alone(mv, cd, monkeypatch):
     jobs.run_analysis(*jobs._ai_q.get_nowait())
     assert len(after) == 1 and state() == after[0] and len(rows("studies")) == 1
     assert db.one("SELECT status, message FROM jobs WHERE id=?", (jid,)) == {"status": "error", "message": jobs.SCAN_DELETED}
+
+
+# ---- what is stored by an image's place in its series --------------------------------------------------------------
+
+def _notes(series, other):
+    """At each place a note of both kinds, an organ of the map, and an answer of the Assistant that opened it. All say
+    themselves which image that is. The same places of another scan as well."""
+    study = db.one("SELECT study_uid FROM series WHERE series_uid=?", (series,))["study_uid"]
+    organs = {"structures": [], "flags": [{"structure": "none", "slice": None}], "not_found": ["liver"]}
+    ops, cards = [{"op": "show_3d", "on": False}], [{"kind": "measurement", "id": 7, "series_uid": series}]
+    for i, image in enumerate(shown(series)):
+        for uid in (series, other):
+            for kind in ("vision", "question"):
+                db.add_finding(study, uid, kind, f"{uid} {image}", image_index=i, profile_id=1)
+            ops += [{"op": op, "series_uid": uid, "image_index": i, "is": f"{uid} {image}"} for op in ("open_series", "focus")]
+            cards.append({"kind": "scan", "series_uid": uid, "image_index": i, "is": f"{uid} {image}"})
+        organs["structures"].append({"name": str(image), "slice": i})
+        organs["flags"].append({"structure": str(image), "slice": i})
+    ops.append({"op": "open_series", "series_uid": series, "image_index": None})
+    db.add_finding(study, series, "totalseg", organs, profile_id=1)
+    db.add_finding(study, None, "summary", "all fine", profile_id=1)
+    db.save_turn(1, None, [("user", series, 1, None), ("assistant", "Here.", 2, json.dumps({"steps": [], "ops": ops, "cards": cards})),
+                           ("assistant", "Here.", 3, "{" + series)])
+
+
+def _belongs(series):
+    """[(which image it says it is about, which image is at that place)] of everything _notes made."""
+    now, pairs = shown(series), []
+    for f in db.rows("SELECT * FROM findings WHERE series_uid=? ORDER BY id", (series,)):
+        if f["kind"] == "totalseg":
+            organs = json.loads(f["content"])
+            assert organs["not_found"] == ["liver"] and organs["flags"][0] == {"structure": "none", "slice": None}
+            pairs += [(s.get("name") or s["structure"], str(now[s["slice"]])) for s in organs["structures"] + organs["flags"][1:]]
+        else:
+            pairs.append((f["content"], f"{series} {now[f['image_index']]}"))
+    meta = json.loads(db.one("SELECT meta FROM chat_messages WHERE id=2")["meta"])
+    return pairs + [(x["is"], f"{series} {now[x['image_index']]}") for x in meta["ops"] + meta["cards"]
+                    if "is" in x and x["series_uid"] == series]
+
+
+MORE = pytest.mark.parametrize("first, more", [((5, 6, 7, 8), (1, 2, 3, 4)), ((2, 4, 6), (1, 3, 5, 7)), ((1, 2), (3, 4)), ((3,), (12, 1))],
+                               ids=["before", "in between", "after", "both"])
+
+
+@MORE
+@pytest.mark.parametrize("frames", [1, 2])
+def test_notes_stay_with_their_image_when_a_series_grows(mv, cd, first, more, frames):
+    for k in first:
+        burn(cd / "a", **JOHN, images=1, first=k, NumberOfFrames=frames)
+    store(cd / "a")
+    [series] = [r["series_uid"] for r in rows("series")]
+    store(burn(cd / "b", **JANE, images=len(first)))
+    [other] = [r["series_uid"] for r in rows("series") if r["series_uid"] != series]
+    _notes(series, other)
+    was, theirs = _belongs(series), db.rows("SELECT * FROM findings WHERE series_uid=?", (other,))
+    assert len(was) == len(first) * frames * 7 and all(said == there for said, there in was)
+    for k in more:
+        burn(cd / "a", **JOHN, images=1, first=k, NumberOfFrames=frames)
+    store(cd / "a")
+    assert len(shown(series)) == (len(first) + len(more)) * frames
+    assert _belongs(series) == was
+    assert db.rows("SELECT * FROM findings WHERE series_uid=?", (other,)) == theirs
+    meta = json.loads(db.one("SELECT meta FROM chat_messages WHERE id=2")["meta"])
+    assert [x["image_index"] for x in meta["ops"] if x.get("series_uid") == other][::2] == list(range(len(first) * frames))
+    assert meta["ops"][-1]["image_index"] is None and meta["cards"][0] == {"kind": "measurement", "id": 7, "series_uid": series}
+
+
+@pytest.mark.parametrize("what", ["vision", "question"])
+def test_a_note_goes_to_the_image_the_ai_was_shown(mv, cd, monkeypatch, what):
+    """The series grows while the AI is looking at one of its images."""
+    store(burn(cd / "a", **JOHN, images=4, first=5))
+    [series] = [r["series_uid"] for r in rows("series")]
+    seen, real, there = [], imaging.render, [str(image) for image in shown(series)]
+
+    def render(uid, i, **k):
+        seen.append(str(shown(uid)[i]))
+        return real(uid, i, **k)
+
+    def chat(prompt, **k):
+        if len(seen) == 2 or what == "question":
+            store(burn(cd / "a", **JOHN, images=4, first=1))
+        return f"{seen[-1]}\nFLAG: no"
+    monkeypatch.setattr(imaging, "render", render)
+    monkeypatch.setattr(analysis.ollama_client, "chat", chat)
+    if what == "vision":
+        analysis.vision_series(series, profile_id=1)
+    else:
+        analysis.ask_image(series, 2, "what?", profile_id=1)
+    notes = db.rows("SELECT * FROM findings WHERE kind=? ORDER BY id", (what,))
+    assert len(shown(series)) == 8 and seen == (there if what == "vision" else there[2:3])
+    assert [str(shown(series)[f["image_index"]]) for f in notes] == seen == [f["content"].splitlines()[0] for f in notes]
+
+
+LAST_STEPS = [(db, "set_series_count", 1), (db, "set_series_count", 2), (importer.shutil, "move", 3), (db, "upsert_series", 1),
+              (removal, "keep", 2), (removal, "keep", 4), (imaging, "forget", 1)]
+
+
+@pytest.mark.parametrize("locked", [False, True], ids=["", "and Windows has the files locked"])
+@pytest.mark.parametrize("target, name, n", LAST_STEPS, ids=lambda v: v if isinstance(v, str) else "")
+def test_an_import_that_fails_at_the_end_changes_nothing(mv, cd, monkeypatch, target, name, n, locked):
+    """The images, how many there are and the notes change together, or not at all."""
+    store(burn(cd / "a", **JOHN, images=4, first=5))
+    [series] = [r["series_uid"] for r in rows("series")]
+    _notes(series, "other")
+    was, before = _belongs(series), state()
+    burn(cd / "a", **JOHN, images=4, first=1)
+    burn(cd / "b", **JANE)
+
+    def fail():
+        shown(series)                      # somebody has it on screen, and looks at another image just now
+        raise sqlite3.OperationalError("database or disk is full")
+    with monkeypatch.context() as m:
+        happened = _call(m, target, name, n, fail)
+        if locked:
+            m.setattr(removal, "finish", lambda *a: None)
+        with pytest.raises(sqlite3.OperationalError):
+            store(cd)
+        assert happened()
+    if not locked:
+        assert state() == before and len(shown(series)) == 4 and _belongs(series) == was
+    assert sum(store(cd).values()) == 7
+    assert _belongs(series) == was and len(shown(series)) == 8
+    assert db.one("SELECT num_files FROM series WHERE series_uid=?", (series,))["num_files"] == 8
+    removal.finish()                       # the next start takes nothing of it away
+    assert sorted(library().values()) == [3, 8] and rows("removals") == []
 
 
 # ---- discs with odd numbers on them ----------------------------------------------------------------------------
@@ -510,7 +667,7 @@ def test_a_scratched_disc(mv, cd, monkeypatch, n):
 
 
 @pytest.mark.parametrize("target, name, n", [(importer.shutil, "copyfile", 1), (importer.shutil, "copyfile", 3),
-                                             (importer, "_take_in", 1), (removal, "keep", 1), (importer.shutil, "move", 2)])
+                                             (importer, "_take_in", 1), *LAST_STEPS])
 def test_medvault_is_closed_half_way(mv, cd, monkeypatch, target, name, n):
     """No image may stay that nothing in the database points to: nobody could ever delete it."""
     store(burn(cd / "a", **JOHN))
@@ -527,11 +684,7 @@ def test_medvault_is_closed_half_way(mv, cd, monkeypatch, target, name, n):
             store(cd)
     assert happened() and on_disk() != files
     removal.finish()                       # the next start
-    now, there = state()
-    assert now == tables
-    # an image that had reached its place may stay: it is one of that scan
-    assert {k: v for k, v in there.items() if not re.search(r"\.1\.[4-6]\.dcm$", k)} == files
-    assert name in ("move", "keep") or there == files
+    assert state() == (tables, files)
 
 
 @pytest.mark.parametrize("whole_person", [False, True])

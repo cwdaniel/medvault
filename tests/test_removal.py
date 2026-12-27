@@ -78,7 +78,8 @@ def test_the_shapes_do_not_depend_on_how_it_is_spelled(mv):
 
 
 NOT_OURS = [".", "library", "results", "captures", "CAPTURES", "measure_masks", "incoming", "backup", "backup/1.png",
-            "medvault.db", "medvault-before-profiles.db", "library/S", "library/S/S.1/deeper", "library/../captures", "library/S/../../incoming",
+            "medvault.db", "medvault-before-profiles.db", "library/S", "library/S/S.1/deeper", "library/S/S.1/x.bin", "library/S/S.1/x/y.dcm", "library/S/x.dcm/deeper",
+            "library/../captures", "library/S/../../incoming",
             "results/compare", "results/COMPARE", "results/x/../compare", "results/compare/x", "results/compare/7/deeper",
             "results/S.1/seg", "captures/a.dcm", "captures/7.jpg", "captures/7.png.dcm", "captures/7/8.png",
             "measure_masks/7.png", "measure_masks/x.npz", "incoming/7", "incoming/" + "g" * 32,

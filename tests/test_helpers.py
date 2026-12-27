@@ -60,6 +60,27 @@ def test_positions_step_by_spacing_along_normal(mv):
     assert len(imaging.get_index(uid)) == 8
 
 
+def test_an_index_read_while_images_came_in_is_not_kept(mv, monkeypatch):
+    """It would stay short until a restart."""
+    uid = _mr(mv, phantom(shape=(4, 16, 16)))
+    folder = next(config.LIBRARY_DIR.rglob("*.dcm")).parent
+    late = {p: p.read_bytes() for p in sorted(folder.iterdir())[:2]}
+    for p in late:
+        p.unlink()
+    real = pydicom.dcmread
+
+    def dcmread(path, **k):
+        while late:
+            path_of_late, raw = late.popitem()
+            path_of_late.write_bytes(raw)
+            if not late:
+                imaging.forget(uid)
+        return real(path, **k)
+    monkeypatch.setattr(imaging.pydicom, "dcmread", dcmread)
+    assert len(imaging.get_index(uid)) == 4 == len(imaging.get_index(uid))
+    assert imaging.get_index(uid) is imaging.get_index(uid)
+
+
 def test_ds_values_fit_16_chars(mv):
     _mr(mv, phantom(shape=(3, 16, 16)), origin=(1 / 3, 2 / 3, 1 / 7), spacing=(1 / 3, 0.7, 0.7),
         direction=np.eye(3) * 0.7071067811865476)

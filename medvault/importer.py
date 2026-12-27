@@ -16,7 +16,7 @@ from typing import NamedTuple
 import pydicom
 from pydicom.errors import InvalidDicomError
 
-from . import config, db, imaging, removal
+from . import config, db, imaging, places, removal
 from .profiles.disc import Patient, birth_date
 
 log = logging.getLogger("medvault.import")
@@ -194,6 +194,7 @@ class _Series:
     key: str
     folder: Path                    # a new one, for what is copied now
     there: Path | None              # where its images are, if the person has this series already
+    old: list = field(default_factory=list)         # and which those are
     files: dict = field(default_factory=dict)       # name in the library -> ScanFile
     copied: list = field(default_factory=list)      # those names, as they are done
     row: dict = field(default_factory=dict)         # what the images say, for its line in the database
@@ -230,8 +231,9 @@ def store(wanted, pid, source_label, progress=None) -> Stored:
     of the library, all in one go. So whatever goes wrong, also if MedVault is closed, no image stays that no
     line in the database points to, and nobody sees half a scan."""
     studies = [s for person, files in wanted.items() for s in _missing(person, files)]
+    series = [se for s in studies for se in s.series.values()]
     with db.conn() as c:
-        noted = removal.mark(c, [se.folder for s in studies for se in s.series.values()])
+        noted = removal.mark(c, [se.folder for se in series] + [se.there / name for se in series if se.there for name in se.files])
     try:
         failed = None
         try:
@@ -250,6 +252,9 @@ def store(wanted, pid, source_label, progress=None) -> Stored:
         raise PersonDeleted() from None
     finally:
         removal.finish(noted)
+        for se in series:
+            if se.there:        # so nobody goes on with images that were taken back
+                imaging.forget(se.key)
 
 
 def _study_of(pid, dicom_uid, c=None):
@@ -261,8 +266,9 @@ def _study_of(pid, dicom_uid, c=None):
 
 
 def _missing(pid, files):
-    """What of these files the person doesn't have yet, as [_Study]."""
-    studies = {}
+    """What of these files the person doesn't have yet, as [_Study]. An image that is noted for removal is
+    left over from an import that wasn't finished, so it isn't there."""
+    studies, noted = {}, {r["path"] for r in db.rows("SELECT path FROM removals")}
     for f in files:
         s = studies.get(f.study)
         if s is None:
@@ -273,10 +279,12 @@ def _missing(pid, files):
         if se is None:
             row = db.one("SELECT series_uid, path FROM series WHERE study_uid=? AND dicom_uid=?", (s.key, f.series))
             fresh = new_key(f.series)
-            se = s.series[f.series] = _Series(f.series, row["series_uid"] if row else fresh,
-                                              config.LIBRARY_DIR / _safe(s.key) / _safe(fresh), row and Path(row["path"]))
+            there = row and Path(row["path"])
+            se = s.series[f.series] = _Series(
+                f.series, row["series_uid"] if row else fresh, config.LIBRARY_DIR / _safe(s.key) / _safe(fresh), there,
+                [p for p in there.glob("*.dcm") if str(p) not in noted] if there else [])
         name = _safe(f.image) + ".dcm"
-        if not (se.there and (se.there / name).exists()):
+        if not (se.there and (se.there / name).exists() and str(se.there / name) not in noted):
             se.files.setdefault(name, f)
     for s in studies.values():
         s.series = {uid: se for uid, se in s.series.items() if se.files}
@@ -331,7 +339,10 @@ def _note(s, se, ds):
 def _take_in(wanted, studies, pid, source_label):
     """Make what was copied part of the library. All in one transaction, so no delete and no move gets in
     between. Of a study that was there and isn't any more, nothing is stored: it was deleted for a reason."""
-    left_out, grown = 0, []
+    left_out = 0
+    moved = {se.key: places.moves(imaging.SeriesIndex.order(se.old)[0],
+                                  imaging.SeriesIndex.order([*se.old, *(se.folder / name for name in se.copied)])[0])
+             for s in studies for se in s.series.values() if se.there and se.copied}
     with db.conn() as c:
         c.execute("BEGIN IMMEDIATE")
         if not db.profile_exists(pid, c):
@@ -345,24 +356,26 @@ def _take_in(wanted, studies, pid, source_label):
                 continue
             if not series:
                 continue
-            row = {} if s.there else {**s.row, "source": source_label, "dicom_uid": s.dicom_uid}
-            db.upsert_study(s.key, profile_id=s.pid, modalities=",".join(sorted(s.modalities)), c=c, **row)
+            # of a study that is there, this only fills in an age, sex or birth date it doesn't have
+            db.upsert_study(s.key, profile_id=s.pid, modalities=",".join(sorted(s.modalities)), source=source_label,
+                            dicom_uid=s.dicom_uid, c=c, **s.row)
             for se in series:
                 if se.there:
-                    _move_images(se)
-                    grown.append(se.key)
+                    _move_images(c, se)
+                    places.renumber(c, se.key, moved[se.key])
+                    imaging.forget(se.key)      # before anybody can read the notes with their new places
                 else:
                     db.upsert_series(se.key, s.key, se.folder, dicom_uid=se.dicom_uid, c=c, **se.row)
                     removal.keep(c, se.folder)
-                db.set_series_count(se.key, len(list((se.there or se.folder).glob("*.dcm"))), c)
+                db.set_series_count(se.key, len(se.old) + len(se.copied), c)
             added[s.pid][s.key] = n
-    for key in grown:
-        imaging.forget(key)
     return Stored(added, left_out)
 
 
-def _move_images(se):
-    """New images of a series that is there already go to its others."""
+def _move_images(c, se):
+    """New images of a series that is there already go to its others. They stay noted for removal until the
+    rest is stored as well, so they are never there without being counted."""
     se.there.mkdir(parents=True, exist_ok=True)
     for name in se.copied:
         shutil.move(se.folder / name, se.there / name)
+        removal.keep(c, se.there / name)

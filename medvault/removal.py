@@ -54,10 +54,12 @@ def keep(c, path):
 def finish(noted=None):
     """Remove the files of these notes. At the start of the app: of all there are. Not later, because
     an old one's disc may be being imported again. A path stays noted until it is really gone."""
-    if noted is None:
-        noted = [(r["path"], r["created_at"]) for r in db.rows("SELECT path, created_at FROM removals")]
+    there = [(r["path"], r["created_at"]) for r in db.rows("SELECT path, created_at FROM removals")]
+    if noted is not None:       # an import has noted every image it adds, and taken most of that back by now
+        still = set(there)
+        there = [note for note in noted if note in still]
     places = {}
-    for path, created_at in noted:
+    for path, created_at in there:
         try:
             _finish_one(path, created_at, places)
         except Exception:
@@ -72,11 +74,12 @@ def _where(path):
 
 
 def _is_ours(target):
-    """Is this one of the things a delete may take: the images of one series, what was made from them, one
-    comparison, one picture, one measurement's mask or one upload. Never a folder that holds those of
-    everybody. In big or small letters, which is the same place in Windows."""
+    """Is this one of the things a delete may take: the images of one series, a single one (left over from an
+    import that wasn't finished), what was made from them, one comparison, one picture, one measurement's mask
+    or one upload. Never a folder that holds those of everybody. In big or small letters, which is the same
+    place in Windows."""
     data = config.DATA_DIR
-    for folder, names in ((config.LIBRARY_DIR, r"[^/]+/[^/]+"),
+    for folder, names in ((config.LIBRARY_DIR, r"[^/]+/[^/]+(/[^/]+\.dcm)?"),
                           (config.RESULTS_DIR, r"(?!compare$)[^/]+"),
                           (config.RESULTS_DIR / "compare", r"[0-9]+"),
                           (data / "captures", r"[0-9]+\.png"),
