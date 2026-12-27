@@ -58,8 +58,15 @@ def test_lists_show_only_the_open_profile(two_people, path):
 @pytest.mark.parametrize("path", ["/api/tags", "/api/measurements", "/api/views", "/api/captures"])
 def test_naming_someone_elses_study_lists_nothing(two_people, path):
     one, two = two_people
-    assert api_client(1).get(path, params={"study_uid": two.study}).json() == []
+    r = api_client(1).get(path, params={"study_uid": two.study})
+    assert r.status_code == 404 and MARK_2 not in r.text
     assert len(api_client(1).get(path, params={"study_uid": one.study}).json()) == 1
+
+
+@pytest.mark.parametrize("listed", [tag_store.list_tags, views_store.list_views, views_store.list_captures])
+def test_the_lists_themselves_keep_people_apart(two_people, listed):
+    one, two = two_people
+    assert listed(1, study_uid=two.study) == [] and len(listed(1, study_uid=one.study)) == 1
 
 
 @pytest.mark.parametrize("header", [None, "", "0", "-1", "abc", "1.5", "1 OR 1=1", "9" * 30])
@@ -99,8 +106,10 @@ def test_reordering_tags_leaves_the_other_person_alone(two_people):
     one, two = two_people
     extra = tag_store.create_tag(study_uid=one.study, series_uid=one.series, title="x")
     db.execute("UPDATE tags SET position=7 WHERE id=?", (two.tag,))
+    before = _positions("tags")
     r = api_client(1).post("/api/tags/order", json={"ids": [two.tag, extra, one.tag]})
-    assert r.status_code == 200
+    assert r.status_code == 404 and _positions("tags") == before
+    tag_store.reorder_tags(1, [two.tag, extra, one.tag])
     assert [t["id"] for t in tag_store.list_tags(1)] == [extra, one.tag]
     assert _positions("tags")[two.tag] == 7
 
@@ -180,12 +189,12 @@ def test_a_study_already_there_keeps_its_owner(mv):
 
 def test_a_comparison_cannot_mix_people(two_people):
     one, two = two_people
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="different people"):
         compare_store.create_set("brain", one.series, [two.old_series], "t1_3d", "x")
     before = len(db.rows("SELECT id FROM compare_sets"))
     r = api_client(1).post("/api/compare/sets", json={"reference_series_uid": one.series,
                                                       "earlier_series_uids": [two.old_series]})
-    assert r.status_code == 400 and "different people" in r.json()["error"]
+    assert r.status_code == 404
     assert len(db.rows("SELECT id FROM compare_sets")) == before
 
 
@@ -201,11 +210,15 @@ def test_a_report_takes_only_its_own_persons_items(two_people, body):
     one, two = two_people
     c = api_client(1)
     r = c.post(f"/api/reports/{one.report}/items", json=body(two))
-    assert r.status_code == 400 and "someone else" in r.json()["error"], r.text
+    assert r.status_code == 404, r.text
+    fields = {k: v for k, v in body(two).items() if k != "kind"}
+    with pytest.raises(ValueError, match="someone else"):
+        compare_store.add_item(one.report, **fields)
     assert compare_store.get_report(one.report)["items"] == []
     mine = c.post(f"/api/reports/{one.report}/items", json=body(one)).json()["id"]
-    r = c.put(f"/api/reports/{one.report}/items/{mine}", json={k: v for k, v in body(two).items() if k != "kind"})
-    assert r.status_code == 400, r.text
+    assert c.put(f"/api/reports/{one.report}/items/{mine}", json=fields).status_code == 404
+    with pytest.raises(ValueError, match="someone else"):
+        compare_store.update_item(mine, **fields)
 
 
 def test_open_questions_come_from_the_reports_owner_only(two_people):

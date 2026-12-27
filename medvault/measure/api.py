@@ -30,10 +30,10 @@ import re
 import numpy as np
 import pydicom
 from fastapi import APIRouter, Body, Depends
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import Response
 
 from .. import db, imaging
-from ..profiles.guard import current_profile
+from ..profiles.guard import current_profile, not_found
 from ..tags import geometry, mapping, validate
 from ..tags.images import Bad as _Bad, entry as _entry, geoms as _geoms
 from . import compute, spacing, store, volume
@@ -105,7 +105,7 @@ def _guard_new(series_uid, fn):
             gone.append(True)
     out = _guard(go)
     if gone:
-        return JSONResponse({"detail": "Not found", "error": "Not found"}, 404)
+        return not_found()
     return out
 
 

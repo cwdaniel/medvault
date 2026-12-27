@@ -222,6 +222,7 @@ def test_history_backfills_cards_for_old_replies(mv):
     """Replies saved before cards existed: the scan they opened + measurements made in that turn."""
     from medvault.measure import store as ms
     _scan(mv)
+    assert db.new_chat(1) == 1
     conv = db.execute("INSERT INTO chat_messages(conv_id, role, content, created_at) VALUES (?,?,?,?)", (1, "user", "find", 100.0))
     before = ms.create(study_uid="ST1", series_uid="S1", kind="volume_grow", label="Old", values_json={"volume_ml": 2.0}, created_at=50.0)
     during = ms.create(study_uid="ST1", series_uid="S1", kind="volume_grow", label="Kidney cyst 1", values_json={"volume_ml": 2.3}, created_at=100.5)
@@ -244,6 +245,7 @@ def test_history_adds_scan_card_to_replies_saved_with_measurement_cards_only(mv)
     _scan(mv)
     mcard = {"kind": "measurement", "id": 3, "label": "Spot", "text": "1 mL", "series_uid": "S1", "study_uid": "ST1", "color": None}
     ops = [{"op": "open_series", "series_uid": "S1", "study_uid": "ST1", "image_index": 5}]
+    assert [db.new_chat(1), db.new_chat(1)] == [1, 2]
     db.execute("INSERT INTO chat_messages(conv_id, role, content, created_at, meta) VALUES (?,?,?,?,?)",
                (2, "assistant", "Measured.", 10.0, json.dumps({"steps": [], "ops": ops, "cards": [mcard]})))
     hist = api_client().get("/api/chats/2").json()

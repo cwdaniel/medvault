@@ -5,6 +5,7 @@ from pathlib import Path
 
 from fastapi import Body, Depends, FastAPI, HTTPException
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
+from fastapi.staticfiles import StaticFiles
 
 from . import (analysis, config, db, folders, imaging, jobs, ollama_client, removal, synthseg, uploads,
                volume3d, volume3d_api)
@@ -12,14 +13,17 @@ from .assistant import agent as assistant_agent, api as assistant_api
 from .assistant.api import chat_refused
 from .compare import api as compare_api, store as compare_store
 from .measure import api as measure_api, store as measure_store
-from .profiles import store as profile_store
+from .profiles import guard, store as profile_store
 from .profiles.guard import current_profile
 from .tags import api as tags_api, store as tags_store
 from .views import api as views_api, store as views_store
 
 log = logging.getLogger("medvault.app")
 
-app = FastAPI(title="MedVault", docs_url=None, redoc_url=None)
+# Every endpoint, also one added later, is behind guard.check. The list of endpoints isn't served.
+app = FastAPI(title="MedVault", docs_url=None, redoc_url=None, openapi_url=None,
+              dependencies=[Depends(guard.check)])
+app.add_exception_handler(guard.NotFound, guard.not_found)
 
 
 def _series_or_404(uid):
@@ -361,8 +365,17 @@ app.include_router(measure_api.router)
 app.include_router(views_api.router)
 app.include_router(uploads.router)
 
-# Static files of the built dashboard (JS/CSS under /_next, favicon...). Mounted last so the
-# API routes above always win.
+
+class Page(StaticFiles):
+    """The built dashboard's files (JS/CSS under /_next, favicon...). They aren't behind the guard, so
+    nothing under /api is ever answered from here."""
+
+    def lookup_path(self, path):
+        if [p.lower() for p in Path(path).parts[:1]] == ["api"]:
+            return "", None
+        return super().lookup_path(path)
+
+
+# Mounted last so the API routes above always win.
 if WEB_OUT.exists():
-    from fastapi.staticfiles import StaticFiles
-    app.mount("/", StaticFiles(directory=WEB_OUT, html=True), name="web")
+    app.mount("/", Page(directory=WEB_OUT, html=True), name="web")

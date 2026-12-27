@@ -2,7 +2,7 @@
 import json
 import sqlite3
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 
 from . import config
 
@@ -97,6 +97,15 @@ CREATE TABLE IF NOT EXISTS upload_batches (
     id            TEXT PRIMARY KEY,
     profile_id    INTEGER,
     created_at    REAL
+);
+CREATE TABLE IF NOT EXISTS sessions (        -- who is signed in, see auth/sessions.py
+    id_hash       TEXT PRIMARY KEY,          -- of the cookie, which itself is stored nowhere
+    login_id      INTEGER,
+    created_at    REAL,
+    last_used_at  REAL,
+    checked_at    REAL,          -- when Keycloak last said this login is still welcome
+    refresh_token TEXT,
+    id_token      TEXT
 );
 CREATE TABLE IF NOT EXISTS chat_messages (  -- general "Ask the AI" conversations
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -260,15 +269,23 @@ CHAT_EXTRA_COLS = (("meta", "TEXT"),)
 CAPTURE_EXTRA_COLS = (("approximate", "INTEGER DEFAULT 0"),)
 
 
+WAIT_S = 30      # for somebody else who is writing
+
+
 @contextmanager
 def conn():
-    c = sqlite3.connect(config.DB_PATH, timeout=30)
+    c = sqlite3.connect(config.DB_PATH, timeout=WAIT_S)
     c.row_factory = sqlite3.Row
     try:
         yield c
         c.commit()
     finally:
         c.close()
+
+
+def using(c=None):
+    """The caller's connection (which stays open and is committed by them), or a new one."""
+    return conn() if c is None else nullcontext(c)
 
 
 def add_columns(c):

@@ -33,9 +33,11 @@ COPY --from=web /web/out ./web/out
 
 # Container defaults (docker-compose.yml passes the user's settings on top):
 #   listen on all interfaces inside the container (compose publishes it on 127.0.0.1 only),
+#   (MEDVAULT_IN_DOCKER tells MedVault so: without login it won't listen on more than its own PC),
 #   data in the /data volume, no browser to open, Browse shows only the /import drop folder,
 #   TotalSegmentator's model weights in their own volume so they download once.
 ENV MEDVAULT_HOST=0.0.0.0 \
+    MEDVAULT_IN_DOCKER=1 \
     MEDVAULT_PORT=8765 \
     MEDVAULT_DATA=/data \
     MEDVAULT_OPEN_BROWSER=0 \

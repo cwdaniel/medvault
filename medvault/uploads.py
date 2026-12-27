@@ -23,7 +23,7 @@ from pathlib import Path
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Request
 
-from . import config, importer, jobs
+from . import config, db, importer, jobs
 from .profiles.guard import current_profile
 
 log = logging.getLogger("medvault.uploads")
@@ -76,22 +76,29 @@ def clean_stale(max_age_s=86400):
     that couldn't delete files still open, a queued import lost to a restart) and any stray
     file. Runs at startup and whenever a new upload starts. Returns how many were removed."""
     root, n = incoming(), 0
-    if not root.is_dir():
-        return 0
     cutoff = time.time() - max_age_s
-    for d in root.iterdir():
+    for d in root.iterdir() if root.is_dir() else ():
         try:
             if not d.is_dir():
                 d.unlink()
                 n += 1
             elif d.stat().st_mtime < cutoff:
                 shutil.rmtree(d, ignore_errors=True)
+                forget(d.name)
                 n += 1
         except OSError:
             continue
+    for r in db.rows("SELECT id FROM upload_batches"):
+        if not (root / r["id"]).is_dir():      # its folder went, but not the row (a crash)
+            forget(r["id"])
     if n:
         log.info("removed %d stale upload batches", n)
     return n
+
+
+def forget(bid):
+    """The batch is over: nothing can be added to it or imported from it any more."""
+    db.execute("DELETE FROM upload_batches WHERE id=?", (bid,))
 
 
 @router.get("/api/uploads/rules")
@@ -101,10 +108,12 @@ def rules():
 
 
 @router.post("/api/uploads")
-def create():
+def create(pid: int = Depends(current_profile)):
     clean_stale()
     bid = uuid.uuid4().hex
-    (incoming() / bid).mkdir(parents=True)
+    (incoming() / bid).mkdir(parents=True)     # before its row: clean_stale drops rows without a folder
+    db.execute("INSERT INTO upload_batches (id, profile_id, created_at) VALUES (?,?,?)",
+               (bid, pid, time.time()))
     return {"id": bid}
 
 
@@ -143,4 +152,5 @@ def cancel(bid: str):
     if _queued(d):
         raise HTTPException(409, "This upload is already being imported")
     shutil.rmtree(d, ignore_errors=True)
+    forget(bid)
     return {"ok": True}

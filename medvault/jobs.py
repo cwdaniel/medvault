@@ -5,6 +5,7 @@ import queue
 import shutil
 import threading
 import traceback
+from pathlib import Path
 
 from . import analysis, config, db, gpu, importer, meshes, ollama_client, synthseg, volume3d
 
@@ -174,6 +175,7 @@ def _run_import(jid, path, label, auto, cleanup=False):
     finally:
         if cleanup:
             shutil.rmtree(path, ignore_errors=True)
+            db.execute("DELETE FROM upload_batches WHERE id=?", (Path(path).name,))
 
 
 def _import_worker():

@@ -30,6 +30,11 @@ def _backfill_3d():
 
 def main():
     try:
+        config.check_login_settings()   # first: it must never run more open than it was set up to
+    except config.SettingsError as e:
+        print(f"\n  {e}\n")
+        sys.exit(1)
+    try:
         db.init()
     except migrate.UpgradeFailed as e:
         print(f"\n  {e}\n")

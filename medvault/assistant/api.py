@@ -9,7 +9,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from .. import analysis, config, ollama_client
-from ..profiles.guard import current_profile
+from ..profiles.guard import current_profile, not_found
 from . import agent, tools
 
 log = logging.getLogger("medvault.assistant.api")
@@ -26,8 +26,9 @@ def status():
 
 def chat_refused(e):
     """The answer when a conversation can't be continued (both chat endpoints)."""
-    status = 409 if isinstance(e, analysis.ChatLocked) else 404
-    return JSONResponse({"detail": str(e), "error": str(e)}, status)
+    if isinstance(e, analysis.ChatNotFound):
+        return not_found()
+    return JSONResponse({"detail": str(e), "error": str(e)}, 409)
 
 
 def _line(obj):

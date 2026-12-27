@@ -9,6 +9,7 @@ from pypdf import PdfReader
 from medvault import config, db
 from medvault.compare import report_pdf
 from medvault.measure import store as measure_store
+from medvault.tags import store as tag_store
 from medvault.views import store as views_store
 from test_tags_api import client, pair  # noqa: F401  (the compare fixture)
 from test_views import CAM, png_bytes, upload
@@ -75,10 +76,11 @@ def test_report_items_new_kinds(pair):
     assert c.put(f"/api/reports/{rid}/items/{ids[0]}", json={"capture_id": cap2["id"]}
                  ).status_code == 200
     # validation
+    tag = tag_store.create_tag(study_uid="SR", series_uid="UR", title="x")
     bad = [({"kind": "measurement"}, 400), ({"kind": "measurement", "measurement_id": 999}, 404),
            ({"kind": "view", "view_id": 999}, 404), ({"kind": "capture", "capture_id": 999}, 404),
            ({"kind": "capture"}, 400), ({"kind": "view", "view_id": "x"}, 400),
-           ({"kind": "tag", "tag_id": 1, "capture_id": cap["id"]}, 400),
+           ({"kind": "tag", "tag_id": tag, "capture_id": cap["id"]}, 400),
            ({"kind": "capture", "capture_id": cap["id"], "view_id": v["id"]}, 400),
            ({"kind": "measurement", "measurement_id": m["id"], "capture_id": 999}, 404)]
     for body, status in bad:
