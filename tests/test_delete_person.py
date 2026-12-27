@@ -337,6 +337,63 @@ def disc(two, tmp_path, monkeypatch):
     return folder
 
 
+@pytest.fixture
+def crafted(two, tmp_path, monkeypatch):
+    """crafted(study, series): a disc with one image, on which these are the scan's own numbers. Its
+    folder in the library is named after them."""
+    def make(study, series):
+        with monkeypatch.context() as m:
+            _use(m, tmp_path / "elsewhere")
+            db.init()
+            write_series(None, study_uid="9", series_uid="9.1", study_date="20260101", study_desc="CT",
+                         series_desc="AX", volume=phantom(shape=(1, 16, 16)), spacing=(1, 1, 1),
+                         extra={"StudyInstanceUID": study, "SeriesInstanceUID": series})
+            return shutil.move(config.LIBRARY_DIR, tmp_path / "disc")
+    return make
+
+
+# study, series, and what a delete of it must not take along
+CRAFTED = [("..", "captures", "captures"), ("..", "CAPTURES", "captures"), ("..", "captures.", "captures"),
+           ("..", "measure_masks", "measure_masks"), ("..", "incoming", "incoming"),
+           ("7.1", "compare", "results"), ("7.1", "COMPARE", "results")]
+crafted_names = pytest.mark.parametrize("study, series, folder", CRAFTED, ids=[f"{a} {b}" for a, b, _ in CRAFTED])
+
+
+@crafted_names
+@pytest.mark.parametrize("how", ["the scan", "the person", "the person, during the import", "at the next start"])
+def test_a_disc_cannot_make_a_delete_take_somebody_elses_files(two, crafted, monkeypatch, caplog, how, study, series, folder):
+    """The disc says itself what its scans are called."""
+    disc, anna = crafted(study, series), two.without[1]
+    assert any(name.startswith(folder) and data for name, data in anna.items())
+    before = _state()
+    if how == "the person, during the import":
+        happened = _delete_at(monkeypatch, two, db, "upsert_study")
+    jobs.enqueue_import(two.pid, disc, "Disc", False)
+    jobs._run_import(*jobs._import_q.get_nowait())
+    if how == "the person, during the import":
+        assert happened()
+    else:
+        assert db.profile_of_series(series) == two.pid
+    if how == "the scan":
+        address = f"/api/studies/{study.replace('.', '%2E')}"
+        r = login_client(two.logins["theirs"], two.pid).delete(address)
+        assert r.status_code == 200 and db.rows("SELECT * FROM series WHERE series_uid=?", (series,)) == []
+        anna = before[1]           # and nothing of the person's other scans
+    elif how == "the person":
+        assert _delete(two).status_code == 200
+    elif how == "at the next start":
+        with monkeypatch.context() as m:
+            m.setattr(removal, "finish", lambda *a: None)
+            assert _delete(two).status_code == 200
+        removal.finish()
+    now = _files()
+    assert {name: now.get(name, "gone") for name in anna} == anna
+    if (how, study) != ("the person, during the import", "7.1"):     # there only its images were noted
+        assert any("not removing" in r.getMessage() for r in caplog.records)
+    if how != "the scan":
+        assert _tables() | {"removals": []} == two.without[0]
+
+
 IMPORT_MOMENTS = [(None, None, 1), (importer, "candidate_files", 1), (importer, "read_header", 1),
                   (importer, "read_header", 25), (importer.shutil, "copyfile", 1), (importer.shutil, "copyfile", 5),
                   (db, "upsert_study", 1), (db, "upsert_study", 21), (db, "upsert_study", 22), (db, "upsert_series", 21),

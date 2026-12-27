@@ -1,11 +1,13 @@
 """Files of deleted records: only what a delete noted goes, never a folder in use, and nothing is
 forgotten when it can't go right away. (Deleting a scan itself is in test_prompt_isolation.py.)"""
 import logging
+import os
+import uuid
 from pathlib import Path
 
 import pytest
 
-from medvault import config, db, removal
+from medvault import config, db, importer, removal, uploads, volume3d
 from medvault.compare import store as compare_store
 from medvault.measure import store as measure_store
 from medvault.views import store as views_store
@@ -46,6 +48,67 @@ def _delete_study(uid):
 def _rows_of(uid):
     return db.rows("SELECT * FROM series WHERE study_uid=?", (uid,)) + db.rows(
         "SELECT * FROM studies WHERE study_uid=?", (uid,))
+
+
+# ---- what may go at all ------------------------------------------------------------------------------
+
+def _all_that_is_noted():
+    """One of each thing that is ever noted for removal, asked of the code that makes its name."""
+    mid, cid, sid = 41, 42, 43
+    folder = config.LIBRARY_DIR / importer._safe("1.2.3") / importer._safe("1.2.3." + "4" * 60)
+    return [_filled(folder), _filled(config.RESULTS_DIR / folder.name), _filled(volume3d._dir("1.2.9")),
+            _filled(compare_store.set_folder(sid)), _file(views_store.capture_file(cid)),
+            _file(measure_store.mask_path(mid)), _filled(uploads.incoming() / uuid.uuid4().hex)]
+
+
+def test_what_medvault_makes_can_go(mv, caplog):
+    noted = _note(*_all_that_is_noted())
+    removal.finish(noted)
+    assert _noted() == set() and caplog.records == []
+    assert [p for p in config.DATA_DIR.rglob("*") if p.is_file() and not p.name.startswith("medvault.db")] == []
+
+
+def test_the_shapes_do_not_depend_on_how_it_is_spelled(mv):
+    """Windows doesn't tell big from small letters, and a folder may be noted by a longer way."""
+    batch = _filled(uploads.incoming() / uuid.uuid4().hex)
+    picture = _file(views_store.capture_file(7))
+    removal.finish(_note(uploads.incoming() / batch.name.upper() if os.name == "nt" else batch,
+                         config.LIBRARY_DIR / ".." / "captures" / picture.name))
+    assert not batch.exists() and not picture.exists() and _noted() == set()
+
+
+NOT_OURS = [".", "library", "results", "captures", "CAPTURES", "measure_masks", "incoming", "backup", "backup/1.png",
+            "medvault.db", "medvault-before-profiles.db", "library/S", "library/S/S.1/deeper", "library/../captures", "library/S/../../incoming",
+            "results/compare", "results/COMPARE", "results/x/../compare", "results/compare/x", "results/compare/7/deeper",
+            "results/S.1/seg", "captures/a.dcm", "captures/7.jpg", "captures/7.png.dcm", "captures/7/8.png",
+            "measure_masks/7.png", "measure_masks/x.npz", "incoming/7", "incoming/" + "g" * 32,
+            "incoming/" + "a" * 32 + "/IM1", "..", "../elsewhere"]
+
+
+@pytest.mark.parametrize("name", NOT_OURS)
+def test_anything_else_stays(mv, monkeypatch, caplog, name):
+    """Even with nothing in the database that points to it: a disc chooses the names of its folders."""
+    data = mv / "data"           # one further down, so there is something around it as well
+    for key, value in {"DATA_DIR": data, "LIBRARY_DIR": data / "library", "RESULTS_DIR": data / "results",
+                       "DB_PATH": data / "medvault.db"}.items():
+        monkeypatch.setattr(config, key, value)
+    db.init()
+    path = data / name
+    if not path.exists():
+        _file(path / "a.dcm" if "." not in path.name else path)
+    before = _on_disk(mv)
+    noted = _note(path)
+    with caplog.at_level(logging.WARNING, "medvault.removal"):
+        removal.finish(noted)
+        removal.finish()
+    assert _on_disk(mv) == before and _noted() == {str(path)}
+    assert [r.getMessage() for r in caplog.records] == [
+        f"not removing {path}: it isn't one of the files or folders MedVault makes"] * 2
+
+
+def _on_disk(folder):
+    return {str(p): None if p.is_dir() else p.read_bytes()
+            for p in folder.rglob("*") if p.name != "medvault.db"}
 
 
 # ---- what is in use ----------------------------------------------------------------------------------
@@ -110,10 +173,10 @@ def test_a_scan_that_comes_back_during_a_removal_is_seen(mv, monkeypatch):
     assert _noted() == set()
 
 
-@pytest.mark.parametrize("parent", [lambda: config.LIBRARY_DIR / "S", lambda: config.LIBRARY_DIR / "S" / ".",
-                                    lambda: config.LIBRARY_DIR / "gone" / ".." / "S"], ids=["plain", ".", ".."])
+@pytest.mark.parametrize("parent", [lambda: config.LIBRARY_DIR / "S" / "S.1", lambda: config.LIBRARY_DIR / "S" / "S.1" / ".",
+                                    lambda: config.LIBRARY_DIR / "gone" / ".." / "S" / "S.1"], ids=["plain", ".", ".."])
 def test_a_folder_with_a_scan_in_use_inside_is_refused(mv, caplog, parent):
-    [folder] = _scan("S", "S.1")
+    [folder] = _scan("S", "S.1/deeper")
     noted = _note(parent())
     with caplog.at_level(logging.WARNING, "medvault.removal"):
         removal.finish(noted)

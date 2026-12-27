@@ -4,8 +4,12 @@ A delete notes its files in the same transaction that removes their rows, and th
 after the commit. So a delete that fails leaves both as they were, and one cut off half way (the
 app is closed, Windows has a file locked) is finished later instead of leaving images of a
 deleted scan on disk with nothing pointing at them.
+
+A disc says itself what its scans are called, and their folders are named after that. So a noted path
+is never taken at its word: only what MedVault makes, where it makes it, is removed.
 """
 import logging
+import re
 import shutil
 import time
 from contextlib import contextmanager
@@ -62,15 +66,30 @@ def _where(path):
     return path.resolve() if str(target).startswith("\\\\?\\") else target
 
 
+def _is_ours(target):
+    """Is this one of the things a delete may take: the images of one series, what was made from them, one
+    comparison, one picture, one measurement's mask or one upload. Never a folder that holds those of
+    everybody. In big or small letters, which is the same place in Windows."""
+    data = config.DATA_DIR
+    for folder, names in ((config.LIBRARY_DIR, r"[^/]+/[^/]+"),
+                          (config.RESULTS_DIR, r"(?!compare$)[^/]+"),
+                          (config.RESULTS_DIR / "compare", r"[0-9]+"),
+                          (data / "captures", r"[0-9]+\.png"),
+                          (data / "measure_masks", r"[0-9]+\.npz"),
+                          (data / "incoming", r"[0-9a-f]{32}")):
+        folder = _where(folder)
+        if folder in target.parents and re.fullmatch(names, target.relative_to(folder).as_posix(), re.I):
+            return True
+    return False
+
+
 def _finish_one(noted, created_at, places):
     if not db.one("SELECT 1 x FROM removals WHERE path=? AND created_at=?", (noted, created_at)):
         return   # done already, or noted again by a later delete, which sees to it itself
     path = Path(noted)
-    target = _where(path)     # so neither ".." nor a link can lead out of our folders
-    library = config.LIBRARY_DIR.resolve()
-    folders = [library, config.DATA_DIR.resolve(), config.RESULTS_DIR.resolve()]
-    if target in folders or not any(d in target.parents for d in folders):
-        log.warning("not removing %s: it is not inside MedVault's folders", noted)
+    target = _where(path)     # so neither ".." nor a link can lead somewhere else
+    if not _is_ours(target):
+        log.warning("not removing %s: it isn't one of the files or folders MedVault makes", noted)
         return
     if path.is_dir():
         in_use, has_inside = _in_use(target, places)
@@ -83,7 +102,7 @@ def _finish_one(noted, created_at, places):
                 return   # something in it is still locked: next time
     else:
         path.unlink(missing_ok=True)
-    if target.parent.parent == library:
+    if target.parent.parent == _where(config.LIBRARY_DIR):
         _drop_if_empty(target.parent)
     db.execute("DELETE FROM removals WHERE path=? AND created_at=?", (noted, created_at))
 
