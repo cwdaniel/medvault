@@ -13,6 +13,10 @@ opens them in one dashboard in your browser, and has AI look them over:
   click to name structures.
 - **One viewer for everything**: CT, MRI, X-ray and fluoroscopy (e.g. swallow study) cine
   loops. No more per-CD viewer programs.
+- **Prepare for a visit**: describe what's going on in your own words, and the local AI turns it
+  into one page your doctor can read quickly.
+- **For the whole family**: everybody has their own records, behind a login
+  ([Keycloak](https://www.keycloak.org/)).
 
 Nothing leaves your PC. The dashboard only listens on `127.0.0.1`.
 
@@ -39,10 +43,51 @@ Then, in this folder:
 
     docker compose up -d --build
 
-and open **http://127.0.0.1:8765**. The first build takes a while: the app image is about
+and make your login (next section). The first build takes a while: the app image is about
 10 GB (PyTorch, TotalSegmentator) and the brain-mapping image about 14 GB. After that,
 MedVault restarts by itself with Docker; turn on Docker Desktop's *Start when you sign in*
 to have it running whenever the PC is on.
+
+### Logins
+
+MedVault asks for a login, and whoever runs it makes them. There is no public sign-up.
+
+1. Look up the admin password, which was made for you at the first start:
+
+       docker compose exec keycloak cat /secrets/admin_password
+
+2. On this PC, open http://127.0.0.1:8780/auth/admin/ and sign in as `admin` with it.
+3. Choose the realm **medvault**, then **Users** > **Add user**. Type a username and press **Create**.
+   Under **Credentials**, set a password. Leave **Temporary** on to have them choose their own.
+4. Open **http://127.0.0.1:8765** and sign in.
+
+**Sign in yourself first.** The first login gets all the scans that are already in MedVault, and is
+the server's owner: the only one who can import from folders on the server.
+
+- **People and logins are different things.** One login can keep the records of several people, such as
+  your children or parents, who don't need a login themselves. Add and switch people at the top left.
+  Under **Manage people** you can share somebody with another login, by username.
+- **Two-step codes** can be turned on for a user in the admin screen: under **Required user actions**,
+  choose **Configure OTP**.
+- **Somebody lost their login, or the wrong one signed in first?** Give their people to another login,
+  which must have signed in once:
+
+      docker compose exec app python -m medvault.admin list
+      docker compose exec app python -m medvault.admin give "Emma" anna
+      docker compose exec app python -m medvault.admin owner anna
+
+- **The login protects the dashboard, not the disk.** The files aren't encrypted, so whoever can read
+  this PC's disk or Docker's volumes can read the records.
+
+**Phones and other computers at home:** put MedVault behind your own HTTPS reverse proxy, pointed at
+`127.0.0.1:8765`, and set the address people open in `.env`, for example
+`MEDVAULT_PUBLIC_URL=https://medvault.example`. The admin screens stay on this PC.
+
+**Only you, on this PC?** Run it without a login. It then answers this PC only:
+
+    docker compose -f docker-compose.yml -f docker-compose.nologin.yml up -d --build
+
+### More on running it
 
 **No Ollama on this PC?** Start one inside Docker too:
 
@@ -55,6 +100,10 @@ It downloads the models MedVault uses the first time (about 40 GB).
 
 **Updating:** `git pull`, then `docker compose up -d --build`.
 
+**Updating from a version without logins:** your records are kept. MedVault first copies its database to
+`medvault-before-profiles.db` in the data folder. That copy still holds what you delete later, so remove
+it once you're happy with the new version.
+
 **Your data** (copied scans, AI results, the database) lives in a Docker volume called
 `medvault_data`, not in this folder, so rebuilding or updating never touches it. Back it up
 with (Windows Command Prompt, from any folder; the backup file lands there):
@@ -65,10 +114,10 @@ and restore it into an empty volume with:
 
     docker run --rm -v medvault_data:/data -v "%cd%":/backup alpine tar xzf /backup/medvault-backup.tgz -C /data
 
-In PowerShell write `-v "${PWD}:/backup"` instead of `-v "%cd%":/backup`; on Linux, `-v "$(pwd)":/backup`.
+The logins are in two volumes of their own, `medvault_keycloak_db` and `medvault_secrets`. Back those up
+the same way, together, with MedVault stopped (`docker compose stop`).
 
-**MedVault has no login.** It listens on this PC only (`127.0.0.1`). Don't make it reachable
-from other machines unless you put your own access control in front of it.
+In PowerShell write `-v "${PWD}:/backup"` instead of `-v "%cd%":/backup`; on Linux, `-v "$(pwd)":/backup`.
 
 ### Sharing the PC
 
@@ -107,7 +156,8 @@ instead of seconds. The AI models need a capable GPU or a lot of patience either
 4. **Double-click `setup.bat`.** It creates a private Python environment, installs PyTorch
    for NVIDIA RTX 50-series cards (CUDA 12.8), TotalSegmentator, DICOM decoders and the app,
    and builds the dashboard. At the end it should print `CUDA available: True` and your GPU.
-5. **Double-click `start.bat`.** Your browser opens at http://127.0.0.1:8765.
+5. **Double-click `start.bat`.** Your browser opens at http://127.0.0.1:8765. There is no login this way,
+   and MedVault answers this PC only.
 
 Optional: `install_autostart.bat` starts MedVault every time you log in (start.bat only;
 with Docker, Docker restarts it). For brain detail without running MedVault itself in Docker,
@@ -137,6 +187,15 @@ Activity panel (bottom left) then shows the import, then the AI job.
 Below that, **browse folders MedVault can see** imports straight from a folder without
 uploading: without Docker that is any folder on this PC; with Docker it is the `import`
 folder next to this README (copy very large collections there first).
+
+If the name or birth date on a disc isn't that of the person who is open, MedVault asks whose scans
+they are. A study that ended up with the wrong person can be moved with the button at its top right.
+
+**Prepare for a visit** (sidebar): write what's going on the way you'd say it, and press **Write the
+page**. The AI only puts your words in order: main concern, details, what you tried, your questions. It
+also lists what the doctor will probably ask that you didn't mention, so you can answer that beforehand.
+Medications and allergies are copied from **Health info**, not written by the AI. Check the page, change
+what isn't right, and print it or save it as a PDF.
 
 **Viewer:**
 - Mouse wheel or arrow keys: move through slices/frames
