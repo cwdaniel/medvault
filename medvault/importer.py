@@ -17,7 +17,7 @@ import pydicom
 from pydicom.errors import InvalidDicomError
 
 from . import config, db, imaging, places, removal
-from .profiles.disc import Patient, birth_date
+from .profiles.disc import Patient, birth_date, one_spelling, same_name
 
 log = logging.getLogger("medvault.import")
 
@@ -183,21 +183,24 @@ def read_folder(root, progress=None) -> dict[Patient, list[ScanFile]]:
 
 
 def _by_patient(scans):
-    """{Patient: [ScanFile]}. An image that is there twice counts once.
+    """{Patient: [ScanFile]}. An image that is there twice counts once, and so does a patient whose name is
+    written in two ways.
 
     Some images leave out the name, the birth date or both. Those are the patient's whom the others of their
     study name, so that no study is torn apart. If that could be several, somebody has to say it: they are a
     group of their own, with the study's number. Patient("", "") is left for studies that name nobody."""
     named, whose, found = {}, {}, {}
+    one = one_spelling(f.patient for f in scans)
     for f in scans:
-        named.setdefault(f.study, set()).add(f.patient)
+        named.setdefault(f.study, set()).add(one[f.patient])
 
     def patient(f):
-        key = f.study, f.patient
+        said = one[f.patient]
+        key = f.study, said
         if key not in whose:
-            more = {p for p in named[f.study] if _says_more(p, f.patient)}
+            more = {p for p in named[f.study] if _says_more(p, said)}
             more = [p for p in more if not any(_says_more(other, p) for other in more)]
-            whose[key] = more[0] if len(more) == 1 else f.patient._replace(study=f.study) if more else f.patient
+            whose[key] = more[0] if len(more) == 1 else said._replace(study=f.study) if more else said
         return whose[key]
     # those who are named first: that is easier to answer
     for f in sorted(scans, key=lambda f: not any(f.patient)):
@@ -207,7 +210,8 @@ def _by_patient(scans):
 
 def _says_more(p, about):
     """Could p be the patient that `about` is a part of?"""
-    return p != about and about.name in ("", p.name) and about.birth in ("", p.birth)
+    return (p != about and about.birth in ("", p.birth)
+            and (about.name in ("", p.name) or same_name(about.name, p.name)))
 
 
 # ---- storing it -----------------------------------------------------------------------------

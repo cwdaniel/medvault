@@ -3,6 +3,7 @@ they are being imported for. When that doesn't settle it, somebody is asked (job
 import re
 import unicodedata
 from datetime import date
+from functools import lru_cache
 from typing import Literal, NamedTuple
 
 from .. import db
@@ -27,17 +28,24 @@ def birth_date(text) -> str:
     return born.strftime("%Y%m%d") if born and date(1850, 1, 1) <= born <= date.today() else ""
 
 
+@lru_cache(maxsize=10_000)      # on a disc with many names each is compared with all others
 def _parts(name):
     """The words of a name, without accents, capitals and initials. (A single letter is a whole name in
     scripts without capitals, such as Chinese.)"""
     plain = unicodedata.normalize("NFKD", re.sub("['’`]", "", name)).casefold()
     words = re.findall(r"[^\W\d_]+", "".join(ch for ch in plain if not unicodedata.combining(ch)))
-    return {w for w in words if len(w) > 1 or w == w.upper()}
+    return frozenset(w for w in words if len(w) > 1 or w == w.upper())
 
 
 def same_name(a: str, b: str) -> bool:
     """Discs write one name in many ways: DOE^JOHN^A, Doe, John."""
     return bool(_parts(a)) and _parts(a) == _parts(b)
+
+
+def one_spelling(patients) -> dict[Patient, Patient]:
+    """Each of them as the first one with the same name (see same_name) and the same birth date is written."""
+    first = {}
+    return {p: first.setdefault((_parts(p.name) or p.name, p.birth), p) for p in patients}
 
 
 def births_on_scans(pid: int) -> set[str]:

@@ -116,6 +116,13 @@ A, B, BLANK = Patient("ROE JANE", "19800101"), Patient("POE JIM", "19900101"), P
     ([SON, Patient("", "19850101")], {SON: 4}),
     ([FATHER, SON, Patient("DOE JOHN", "")], {FATHER: 2, SON: 2, Patient("DOE JOHN", "", "5.1"): 2}),
     ([A, Patient("DOE JOHN", "")], {A: 2, Patient("DOE JOHN", ""): 2}),
+    ([SON, Patient("JOHN DOE A", "")], {SON: 4}),                       # the same name, written otherwise
+    ([Patient("Doe John", ""), SON], {SON: 4}),
+    ([SON, Patient("DOE JANE", "")], {SON: 2, Patient("DOE JANE", ""): 2}),
+    ([SON, Patient("JOHN DOE A", "19850101"), BLANK], {SON: 6}),
+    ([Patient("DOE JOHN", ""), Patient("Doe John", ""), BLANK], {Patient("DOE JOHN", ""): 6}),
+    ([FATHER, SON, Patient("DOE JOHN", ""), Patient("Doe John", "")], {FATHER: 2, SON: 2, Patient("DOE JOHN", "", "5.1"): 4}),
+    ([Patient("1234", "19850101"), Patient("1234", "")], {Patient("1234", "19850101"): 4}),     # no words to compare
     ([Patient("ROE JANE", ""), Patient("", "19900101"), BLANK],
      {Patient("ROE JANE", ""): 2, Patient("", "19900101"): 2, Patient("", "", "5.1"): 2}),
 ], ids=lambda v: "-".join(f"{p.name[:3]}{p.birth[:4]}" for p in v) if isinstance(v, list) else "")
@@ -130,6 +137,12 @@ def test_what_an_image_leaves_out_the_others_of_its_study_say(cd, said, whose):
 def test_an_image_that_is_there_with_and_without_a_name_counts_once(cd):
     burn(cd / "a", **JANE)
     burn(cd / "b", **JANE | NOBODY)
+    assert {p: len(files) for p, files in importer.read_folder(cd).items()} == {A: 3}
+
+
+def test_an_image_that_is_there_in_two_spellings_counts_once(cd):
+    burn(cd / "a", **JANE)
+    burn(cd / "b", **JANE | {"name": "Roe^Jane^X"})
     assert {p: len(files) for p, files in importer.read_folder(cd).items()} == {A: 3}
 
 
@@ -731,6 +744,7 @@ def _call(mp, target, name, n, do):
 CHANGES = {
     "another image": lambda f: burn(f, **JOHN, images=1, first=9, files="X") and (f / "X9").replace(f / "IM3"),
     "another person": lambda f: burn(f, **JOHN | {"name": "ROE^JANE"}),
+    "another spelling": lambda f: burn(f, **JOHN | {"name": "DOE^JOHN^A"}),
     "another birth date": lambda f: burn(f, **JOHN | {"birth": "19550303"}),
     "another study": lambda f: burn(f, **JOHN, study="1.2.9", series="1.2.3.1"),
     "a file is gone": lambda f: (f / "IM2").unlink(),
@@ -1057,6 +1071,44 @@ def test_a_son_of_the_same_name_gets_all_of_his_study(dad, anna, cd):
     assert question(jid) == [{"key": "p1", "name": "DOE JOHN", "birth": "19850101", "images": 6}]
     answer(jid, p1=anna)
     assert images() == {(anna, "1.2.3"): 6}
+
+
+SPELLINGS = pytest.mark.parametrize("spelling", ["DOE^JOHN^A", "Doe^John", "JOHN^DOE"])
+
+
+@SPELLINGS
+def test_a_son_gets_all_of_his_study_however_his_name_is_written(dad, anna, cd, spelling):
+    db.upsert_study("earlier", profile_id=dad, patient_name="DOE JOHN", patient_birth="19550302")
+    burn(cd / "a", **JOHN | {"birth": "19850101"})
+    burn(cd / "a", **JOHN | {"birth": None, "name": spelling}, first=4)
+    jid = start(cd)
+    assert question(jid) == [{"key": "p1", "name": "DOE JOHN", "birth": "19850101", "images": 6}]
+    answer(jid, p1=anna)
+    assert images() == {(anna, "1.2.3"): 6} and job(jid)["message"] == "Imported 6 images in 1 study"
+
+
+@SPELLINGS
+def test_two_spellings_of_one_patient_are_one_question(dad, anna, cd, spelling):
+    """In one study and in two. Nor is there one about the images without a name."""
+    burn(cd / "a", **JOHN)
+    burn(cd / "a", **JOHN | {"name": spelling}, first=4)
+    burn(cd / "a", **JOHN | NOBODY, first=7)
+    burn(cd / "b", **JOHN | {"name": spelling}, study="1.2.4", series="1.2.4.1")
+    jid = start(cd)
+    assert question(jid) == [{"key": "p1", "name": "DOE JOHN", "birth": "19550302", "images": 12}]
+    answer(jid, p1=anna)
+    assert images() == {(anna, "1.2.3"): 9, (anna, "1.2.4"): 3} and born(anna) == "1955-03-02"
+
+
+def test_another_name_in_the_same_study_is_somebody_else(dad, anna, cd):
+    burn(cd / "a", **JOHN)
+    burn(cd / "a", **JOHN | {"name": "DOE^JANE", "birth": None}, first=4)
+    burn(cd / "a", **JOHN | {"name": "DOE^JIM"}, first=7)
+    jid = start(cd)
+    assert [(q["name"], q["birth"], q["images"]) for q in question(jid)] == [
+        ("DOE JOHN", "19550302", 3), ("DOE JANE", "", 3), ("DOE JIM", "19550302", 3)]
+    answer(jid, p1=dad, p2=anna, p3=None)
+    assert images() == {(dad, "1.2.3"): 3, (anna, "1.2.3"): 3}
 
 
 def test_nothing_is_stored_before_the_answer(dad, anna, both):
