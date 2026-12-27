@@ -191,6 +191,18 @@ def test_importing_again_adds_what_is_missing(mv, cd):
     assert rows("removals") == []
 
 
+def test_long_text_on_a_disc_is_shortened(mv, cd):
+    """A name can be megabytes, and is sent with every look at Activity. An identifier keeps what tells it apart."""
+    long, number = "R" * 60_000, "1." + "2" * 5000
+    for n in (1, 2):
+        burn(cd / str(n), study=f"{number}.{n}", series=f"{number}.{n}.1", name=long, birth=None,
+             StudyDescription=long, SeriesDescription=long, PatientID=long, BodyPartExamined=long, PatientAge=long)
+    assert sorted(store(cd).values()) == [3, 3] and sorted(library().values()) == [3, 3]
+    assert len({r["dicom_uid"] for r in rows("studies")}) == len({r["dicom_uid"] for r in rows("series")}) == 2
+    assert max(len(str(v)) for table in ("studies", "series") for r in rows(table) for v in r.values()) <= 300
+    assert store(cd) == {}
+
+
 LONG = "1.2.840.113619.2.55.3.604688119.971.1234567890.123"      # as long as real ones are
 
 
@@ -727,6 +739,37 @@ def test_no_birth_date_is_saved_without_a_question(dad, cd):
     """Nobody has said yes to it: the name was the same."""
     db.upsert_study("earlier", profile_id=dad, patient_name="DOE JOHN")
     assert job(start(burn(cd / "a", **JOHN)))["status"] == "done" and born(dad) == ""
+
+
+# ---- text that can't be sent, or is endless ---------------------------------------------------------------------------
+
+def test_a_name_with_half_a_character(dad, anna, cd):
+    """An old character set can give one, and no page can be sent with it: nobody could answer."""
+    disc = burn(cd / "a", **JOHN, SpecificCharacterSet="utf_7")
+    for p in disc.iterdir():
+        raw = p.read_bytes()
+        assert raw.count(b"DOE^JOHN") == raw.count(b"CT CHEST") == 1
+        p.write_bytes(raw.replace(b"DOE^JOHN", b"DOE+2AA-").replace(b"CT CHEST", b"CT +2AA-"))
+    jid = start(disc)
+    r = api_client(dad).get("/api/jobs")
+    assert r.status_code == 200 and r.json()[0]["question"] == [{"key": "p1", "name": "DOE", "birth": "19550302", "images": 3}]
+    r = api_client(dad).post(f"/api/imports/{jid}/answer", json={"answers": {"p1": anna}})
+    assert r.status_code == 200
+    take()
+    [study] = rows("studies")
+    assert (study["patient_name"], study["description"], study["profile_id"]) == ("DOE", "CT", anna)
+    assert api_client(anna).get("/api/studies").status_code == 200
+    db.execute("DELETE FROM profile_info WHERE profile_id=?", (anna,))
+    db.execute("UPDATE studies SET patient_birth=NULL")
+    assert job(start(disc, anna)) == {"status": "done", "message": jobs.NOTHING_NEW, "question": None}      # the same name
+
+
+def test_an_endless_name_is_not_sent_whole(dad, cd):
+    jid = start(burn(cd / "a", name="R" * 60_000, birth=None))
+    [asked] = question(jid)
+    assert set(asked["name"]) == {"R"} and len(asked["name"]) <= 300 and len(api_client().get("/api/jobs").text) < 1000
+    answer(jid, p1=dad)
+    assert job(start(burn(cd / "b", name="R" * 60_000, birth=None, study="1.2.4")))["status"] == "done"
 
 
 # ---- answers ---------------------------------------------------------------------------------------------------------

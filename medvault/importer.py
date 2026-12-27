@@ -60,9 +60,26 @@ def new_key(dicom_uid: str) -> str:
     return f"{dicom_uid}-{secrets.token_hex(4)}"
 
 
-def _str(ds, tag, default=""):
+# Longer than anything a disc may have here (a name: three times 64 characters)
+MAX_TEXT = 300
+
+
+def _whole(ds, tag, default=""):
+    """What the disc says. Not half a character, which some old character sets can give: no page can be sent
+    with it (as in profiles.api)."""
     v = ds.get(tag, default)
-    return str(v).strip() if v is not None else default
+    return str(v).encode("utf-8", "ignore").decode().strip() if v is not None else default
+
+
+def _str(ds, tag, default=""):
+    """Text for people. A damaged or made up disc can have megabytes of it."""
+    return _whole(ds, tag, default)[:MAX_TEXT].strip()
+
+
+def _uid(ds, tag):
+    """An identifier. Two that are only different at the end stay two."""
+    uid = _whole(ds, tag)
+    return uid if len(uid) <= MAX_TEXT else f"{uid[:200]}_{hashlib.sha1(uid.encode()).hexdigest()}"
 
 
 def candidate_files(root):
@@ -146,7 +163,7 @@ class ScanFile(NamedTuple):
 def _identity(ds):
     """All of a ScanFile but its path."""
     name = " ".join(_str(ds, "PatientName").replace("^", " ").split())
-    return (_str(ds, "StudyInstanceUID"), _str(ds, "SeriesInstanceUID"), _str(ds, "SOPInstanceUID"),
+    return (_uid(ds, "StudyInstanceUID"), _uid(ds, "SeriesInstanceUID"), _uid(ds, "SOPInstanceUID"),
             Patient(name if re.search(r"\w", name) else "", birth_date(_str(ds, "PatientBirthDate"))))
 
 
