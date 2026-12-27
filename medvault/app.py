@@ -3,14 +3,15 @@ import json
 import logging
 from pathlib import Path
 
-from fastapi import Body, Depends, FastAPI, HTTPException
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
+from fastapi import Body, Depends, FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from . import (analysis, config, db, folders, imaging, jobs, ollama_client, synthseg, uploads, volume3d,
                volume3d_api)
 from .assistant import agent as assistant_agent, api as assistant_api
 from .assistant.api import chat_refused
+from .auth import keycloak, sessions
 from .compare import api as compare_api
 from .measure import api as measure_api
 from .profiles import access, api as profiles_api, guard, move, store as profile_store
@@ -46,7 +47,9 @@ NOT_BUILT_HTML = """<!doctype html>
 
 
 @app.get("/")
-def index():
+def index(request: Request):
+    if config.LOGIN and not sessions.find(request.cookies.get(sessions.COOKIE), background=True):
+        return RedirectResponse(f"{config.PUBLIC_URL}/login", 303)
     if (WEB_OUT / "index.html").exists():
         return FileResponse(WEB_OUT / "index.html")
     return HTMLResponse(NOT_BUILT_HTML, status_code=503)
@@ -379,6 +382,7 @@ app.include_router(views_api.router)
 app.include_router(uploads.router)
 app.include_router(profiles_api.router)
 app.include_router(profiles_api.sharing)
+app.include_router(keycloak.router)
 
 
 class Page(StaticFiles):

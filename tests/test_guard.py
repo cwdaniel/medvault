@@ -190,7 +190,7 @@ def test_what_cannot_be_an_id_is_left_to_the_handler(people, value):
 def test_an_address_without_a_real_id_in_it_is_not_found(people):
     """An address with a place for a record always names one: a blank there isn't left to the endpoint."""
     anna, _ = people
-    plain = {"i": "0", "label_map": "body", "plane": "axial"}
+    plain = {"i": "0", "label_map": "body", "plane": "axial", "path": "a sign-in page"}
     asked = 0
     for route, original in _routes():
         if not isinstance(original, routing.APIRoute) or not {p.name for p in route.dependant.path_params} - set(plain):
@@ -520,8 +520,7 @@ def test_every_route_is_behind_the_check():
             assert route.dependant.dependencies[0].call is guard.check, route.path   # first, so before the others
             assert original.path == route.path      # the check goes by the address in the route
         else:
-            assert (route.path, type(route.original_route if hasattr(route, "original_route") else route)) \
-                == ("", medapp.Page)
+            assert (original.path, type(original.app)) == ("", medapp.Page)     # there once the dashboard is built
 
 
 def test_the_api_is_not_listed(mv):
@@ -557,7 +556,8 @@ NOT_RECORDS_IN = {"medvault.app": {"profile_id"}, "medvault.compare.api": {"prof
 PLAIN = {
     "i", "x", "y", "v", "label_map", "plane", "aligned", "normalized", "markers", "mapped", "wc", "ww", "size",
     "preset", "status", "limit",
-    "path",        # a folder on the server (/api/folders), or a name inside an uploaded one
+    "path",        # a folder on the server (/api/folders), a name inside an uploaded one, or a sign-in page
+    "next", "code", "state",     # of a sign-in
 }
 
 

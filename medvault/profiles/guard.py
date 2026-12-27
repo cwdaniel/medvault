@@ -15,13 +15,15 @@ from . import access
 from .access import Viewer
 
 # Anybody may ask these, signed in or not.
-PUBLIC_ROUTES = {("GET", "/"), ("GET", "/api/health")}
+PUBLIC_ROUTES = {("GET", "/"), ("GET", "/api/health"), ("GET", "/login"), ("GET", "/auth/medvault/callback"),
+                 ("GET", "/auth/{path:path}"), ("POST", "/auth/{path:path}")}
 # These need a login but no profile, and nothing in the request is checked: they say nothing about any
 # person, or (/api/me) only about those the login may open. /api/folders shows folders on the server, and
 # only to its owner (app.py).
 SIGNED_IN_ONLY = {("GET", "/api/status"), ("GET", "/api/assistant/status"),
                   ("GET", "/api/uploads/rules"), ("GET", "/api/folders"),
-                  ("GET", "/api/me"), ("POST", "/api/profiles")}
+                  ("GET", "/api/me"), ("POST", "/api/profiles"),
+                  ("POST", "/api/sign-out")}
 # These may name records of several people at once; each of those people is still checked.
 MULTI_PROFILE = {("POST", "/api/imports/{job_id}/answer")}
 # The body is a file, which goes to disk piece by piece and is never read here.

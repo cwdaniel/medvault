@@ -1,0 +1,16 @@
+# MedVault without a login, on this PC only:
+#   docker compose -f docker-compose.yml -f docker-compose.nologin.yml up -d --build
+services:
+  app:
+    environment:
+      MEDVAULT_LOGIN: "0"
+    ports: !override
+      - "127.0.0.1:${MEDVAULT_PORT:-8765}:8765"
+    depends_on: !override
+      - synthseg
+  secrets:
+    profiles: [login]
+  keycloak-db:
+    profiles: [login]
+  keycloak:
+    profiles: [login]
