@@ -17,7 +17,7 @@ import pydicom
 from pydicom.errors import InvalidDicomError
 
 from . import config, db, imaging, places, removal
-from .profiles.disc import Patient, birth_date, one_spelling, same_name
+from .profiles.disc import Patient, birth_date, fullest, one_name, one_spelling, same_name
 
 log = logging.getLogger("medvault.import")
 
@@ -189,28 +189,33 @@ def _by_patient(scans):
     Some images leave out the name, the birth date or both. Those are the patient's whom the others of their
     study name, so that no study is torn apart. If that could be several, somebody has to say it: they are a
     group of their own, with the study's number. Patient("", "") is left for studies that name nobody."""
-    named, whose, found = {}, {}, {}
     one = one_spelling(f.patient for f in scans)
+    named, names, whose, found = {}, {}, {}, {}
     for f in scans:
-        named.setdefault(f.study, set()).add(one[f.patient])
-
-    def patient(f):
-        said = one[f.patient]
-        key = f.study, said
-        if key not in whose:
-            more = {p for p in named[f.study] if _says_more(p, said)}
-            more = [p for p in more if not any(_says_more(other, p) for other in more)]
-            whose[key] = more[0] if len(more) == 1 else said._replace(study=f.study) if more else said
-        return whose[key]
+        named.setdefault(f.study, set()).add(f.patient)
+    for study, patients in named.items():
+        for said in patients:
+            more = [p for p in patients if _says_more(p, said)]
+            more = {one[p] for p in more if not any(_says_more(other, p) for other in more)}
+            whose[study, said] = one[said]._replace(study=study) if len(more) > 1 else more.pop() if more else one[said]
+            names.setdefault(whose[study, said], set()).add(said.name)
+    # Some of John A and some of John B can be with John's now, but those are two people: somebody has to say that, too
+    for (study, said), patient in whose.items():
+        if patient[:2] != one[said][:2] and not one_name(names[patient] - {""}):
+            whose[study, said] = one[said]._replace(study=study)
     # those who are named first: that is easier to answer
     for f in sorted(scans, key=lambda f: not any(f.patient)):
-        found.setdefault(patient(f), {}).setdefault(f[1:4], f)
-    return {p: list(images.values()) for p, images in found.items()}
+        images = found.setdefault(whose[f.study, f.patient], {})
+        # of two copies the one that says most, whichever was read first
+        images[f[1:4]] = max(images.get(f[1:4], f), f, key=lambda f: (len(f.patient.name), f.patient))
+    # and called by their fullest name: an initial can be all that tells twins apart
+    return {p._replace(name=fullest((f.patient.name for f in images.values() if one[f.patient] == p._replace(study="")), p.name)):
+            list(images.values()) for p, images in found.items()}
 
 
 def _says_more(p, about):
-    """Could p be the patient that `about` is a part of?"""
-    return (p != about and about.birth in ("", p.birth)
+    """Could p be the patient that `about` is a part of? Then `about` leaves out a name or a birth date that p has."""
+    return ((bool(p.name), bool(p.birth)) != (bool(about.name), bool(about.birth)) and about.birth in ("", p.birth)
             and (about.name in ("", p.name) or same_name(about.name, p.name)))
 
 

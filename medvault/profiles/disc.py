@@ -28,24 +28,56 @@ def birth_date(text) -> str:
     return born.strftime("%Y%m%d") if born and date(1850, 1, 1) <= born <= date.today() else ""
 
 
+class _Parts(NamedTuple):
+    words: frozenset
+    numbers: tuple
+    initials: frozenset
+
+
 @lru_cache(maxsize=10_000)      # on a disc with many names each is compared with all others
 def _parts(name):
-    """The words of a name, without accents, capitals and initials. (A single letter is a whole name in
-    scripts without capitals, such as Chinese.)"""
+    """What a name is made of, without accents and capitals. A number can be stuck to a word (ANON001). A single
+    letter is an initial, but a whole name in scripts without capitals, such as Chinese."""
     plain = unicodedata.normalize("NFKD", re.sub("['’`]", "", name)).casefold()
-    words = re.findall(r"[^\W\d_]+", "".join(ch for ch in plain if not unicodedata.combining(ch)))
-    return frozenset(w for w in words if len(w) > 1 or w == w.upper())
+    plain = "".join(ch for ch in plain if not unicodedata.combining(ch))
+    words = frozenset(re.findall(r"[^\W\d_]+", plain))
+    initials = frozenset(w for w in words if len(w) == 1 and w != w.upper())
+    return _Parts(words - initials, tuple(re.findall(r"\d+", plain)), initials)
 
 
 def same_name(a: str, b: str) -> bool:
-    """Discs write one name in many ways: DOE^JOHN^A, Doe, John."""
-    return bool(_parts(a)) and _parts(a) == _parts(b)
+    """Discs write one name in many ways: DOE^JOHN^A, Doe, John. An initial can be left out. But with another one,
+    or another number, it is somebody else: twins are often DOE^BABY BOY^A and ^B, or DOE^TWIN 1 and 2."""
+    a, b = _parts(a), _parts(b)
+    return (bool(a.words) and (a.words, a.numbers) == (b.words, b.numbers)
+            and (a.initials <= b.initials or b.initials <= a.initials))
+
+
+def one_name(names) -> bool:
+    """Can all of these be one name? DOE JOHN fits both DOE JOHN A and DOE JOHN B, but those are two people."""
+    names = sorted(names, key=lambda name: len(_parts(name).initials))
+    return all(same_name(a, b) for a, b in zip(names, names[1:]))
 
 
 def one_spelling(patients) -> dict[Patient, Patient]:
-    """Each of them as the first one with the same name (see same_name) and the same birth date is written."""
-    first = {}
-    return {p: first.setdefault((_parts(p.name) or p.name, p.birth), p) for p in patients}
+    """Two ways to write one name, with the same birth date, are one patient: {each: the shortest of them}. A name
+    that fits two others who are not each other could be either's, so it stays by itself."""
+    alike, one = {}, {}
+    for p in dict.fromkeys(patients):
+        parts = _parts(p.name)
+        alike.setdefault((parts[:2] if parts.words else p.name, p.birth), []).append(p)
+    for group in alike.values():
+        group.sort(key=lambda p: (len(_parts(p.name).initials), p.name))
+        fitting = {p: [q for q in group if q == p or same_name(p.name, q.name)] for p in group}
+        sure = {p for p in group if one_name(q.name for q in fitting[p])}
+        for p in group:
+            one[p] = next(q for q in fitting[p] if p in sure and q in sure or _parts(p.name) == _parts(q.name))
+    return one
+
+
+def fullest(names, default) -> str:
+    """The one of these ways to write a name that has the most initials."""
+    return min(names, key=lambda name: (-len(_parts(name).initials), name), default=default)
 
 
 def births_on_scans(pid: int) -> set[str]:
@@ -60,24 +92,32 @@ def _births(pid):
     return {typed} if typed else births_on_scans(pid)
 
 
+def _names(pid):
+    """The name on each of their scans."""
+    return [s["patient_name"] for s in db.rows("SELECT patient_name FROM studies WHERE profile_id=?", (pid,))]
+
+
 def known(pid: int, viewer: access.Viewer) -> dict:
     """What there is to compare a disc with. Not their name in MedVault, which is a nickname. And nothing at all
     if their scans have several birth dates and nobody has typed one in: whose is a new disc then?
 
-    twin: somebody else was born that day too, so the date alone doesn't tell them apart. Only somebody whom the
-    viewer, who started the import, may open: of anybody else they'd find out when that person was born."""
-    names = [s["patient_name"] for s in db.rows("SELECT patient_name FROM studies WHERE profile_id=?", (pid,))]
+    twin: somebody else was born that day too, so the date alone doesn't tell them apart. twin_names are those on
+    their scans. Only somebody whom the viewer, who started the import, may open: of anybody else they'd find out
+    when that person was born."""
+    names = _names(pid)
     births = _births(pid)
     mixed = len(births) > 1
     birth = "" if mixed else "".join(births)
     others = [r["id"] for r in db.rows("SELECT id FROM profiles WHERE id<>?", (pid,))]
+    twins = [other for other in others if access.can_open(viewer, other) and birth in _births(other)]
     return {"birth": birth, "names": set() if mixed else {name for name in names if name}, "has_scans": bool(names),
-            "twin": any(birth in _births(other) for other in others if access.can_open(viewer, other))}
+            "twin": bool(twins), "twin_names": {name for twin in twins for name in _names(twin) if name}}
 
 
 def verdict(patient: Patient, known: dict) -> Literal["ok", "ask", "unnamed"]:
     """May this patient's scans go to that person without asking? Birth dates decide if both have one, and
-    otherwise the names on the person's earlier scans."""
+    otherwise the names on the person's earlier scans. With a twin it has to be one of those names to the initial,
+    and none that could be the twin's."""
     if patient.study:
         return "ask"
     if not patient.name and not patient.birth:
@@ -87,4 +127,8 @@ def verdict(patient: Patient, known: dict) -> Literal["ok", "ask", "unnamed"]:
             return "ask"
         if not known.get("twin"):
             return "ok"
-    return "ok" if any(same_name(patient.name, name) for name in known["names"]) else "ask"
+    fitting = [name for name in known["names"] if same_name(patient.name, name)]
+    if known.get("twin"):
+        fitting = [name for name in fitting if _parts(patient.name) == _parts(name)
+                   and not any(same_name(patient.name, other) for other in known.get("twin_names", ()))]
+    return "ok" if fitting else "ask"

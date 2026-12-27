@@ -15,9 +15,17 @@ HERE = Viewer(None, everyone=True)          # whoever is at this PC, with login 
     ("MÜLLER^JÖRG", "Muller Jorg", True), ("DOE^JOHN", "DOE^JANE", False), ("", "DOE^JOHN", False),
     ("JOHN DOE", "DOE^JOHN", True), ("O'BRIEN^ANN", "OBRIEN ANN", True), ("SMITH-JONES^ANN", "Smith Jones, Ann", True),
     ("DOE^JOHN", "DOE", False), ("DOE", "DOE^JOHN", False), ("DOE^JOHN^MARK", "DOE^JOHN", False),
-    ("WEIß^ANN", "WEISS^ANN", True), ("DOE^JOHN 2", "DOE^JOHN", True),
+    ("WEIß^ANN", "WEISS^ANN", True), ("DOE^JOHN 2", "DOE^JOHN", False),
     ("", "", False), ("^^", "^", False), ("123", "123", False), ("X^Y", "X^Z", False), ("A", "A", False),
-    ("王^伟", "王 伟", True), ("王^伟", "王^芳", False)])
+    ("王^伟", "王 伟", True), ("王^伟", "王^芳", False),
+    # only an initial or a number tells these apart
+    ("DOE^BABY BOY^A", "DOE^BABY BOY^B", False), ("DOE^BABY GIRL^A", "DOE^BABY GIRL^B", False), ("DOE^TWIN 1", "DOE^TWIN 2", False),
+    ("DOE^JOHN^A", "DOE^JOHN^B", False), ("PATIENT^001", "PATIENT^002", False), ("ANON001", "ANON002", False),
+    ("DOE^TWIN1A", "DOE^TWIN1B", False), ("WARD 1 BED 2", "WARD 2 BED 1", False), ("DOE^TWIN Ⅱ", "DOE^TWIN Ⅲ", False),
+    ("DOE^TWIN １", "Twin 1, Doe", True), ("ANON001", "anon 001", True), ("PATIENT^001", "PATIENT^1", False),
+    # one of them leaves out an initial, or a number
+    ("DOE^JOHN^A B", "DOE^JOHN^B", True), ("DOE^JOHN^A B", "DOE^JOHN", True), ("DOE^JOHN^A B", "DOE^JOHN^B C", False),
+    ("A^JOHN DOE", "DOE^JOHN^A", True), ("DOE^TWIN 1", "DOE^TWIN", False), ("ANON001", "ANON", False)])
 def test_same_name(a, b, same):
     assert same_name(a, b) is same and same_name(b, a) is same
 
@@ -65,6 +73,14 @@ def test_verdict_table():
     assert verdict(JOHN, _known("19550302", twin=True)) == "ask"
     assert verdict(Patient("", "19550302"), _known("19550302", ["DOE JOHN"], twin=True)) == "ask"
     assert verdict(JOHN, _known("19550303", ["DOE JOHN"], twin=True)) == "ask"
+    # ... so the name has to be one they had before, to the letter and the number, and none that could be the other's
+    one, two, neither = Patient("DOE TWIN A", "19550302"), Patient("DOE TWIN B", "19550302"), Patient("DOE TWIN", "19550302")
+    twins = _known("19550302", ["DOE TWIN A"], twin=True, twin_names={"DOE TWIN B"})
+    assert [verdict(p, twins) for p in (one, two, neither)] == ["ok", "ask", "ask"]
+    assert [verdict(p._replace(birth=""), twins) for p in (one, two, neither)] == ["ok", "ask", "ask"]
+    assert verdict(Patient("Twin, Doe A.", ""), twins) == "ok"
+    assert verdict(one, twins | {"twin_names": {"DOE TWIN"}}) == "ask" == verdict(one, twins | {"names": {"DOE TWIN"}})
+    assert verdict(neither, twins | {"names": {"DOE TWIN"}, "twin_names": {"DOE TWIN"}}) == "ask"
 
 
 # ---- what is known about somebody ---------------------------------------------------------------------
@@ -118,6 +134,18 @@ def test_twins(mv):
     db.upsert_study("earlier", profile_id=john, patient_name="DOE JOHN")
     assert said(mine) == said(theirs) == "ok"
     assert said(mine, Patient("DOE JIM", "19550302")) == "ask"
+
+
+def test_the_names_of_a_twin(mv):
+    """Only of somebody born that day whom the login may open."""
+    mine = add_login("mine")
+    emma = _person("2024-01-01", [("DOE GIRL A", "20240101")], creator=mine)
+    _person("", [("DOE GIRL B", "20240101"), ("DOE GIRL", ""), (None, "20240101")], creator=mine)
+    _person("2024-01-01", [("DOE GIRL C", None)])
+    _person("2024-01-02", [("DOE GIRL D", None)], creator=mine)
+    assert disc.known(emma, Viewer(mine))["twin_names"] == {"DOE GIRL B", "DOE GIRL"}
+    assert disc.known(emma, HERE)["twin_names"] == {"DOE GIRL B", "DOE GIRL", "DOE GIRL C"}
+    assert disc.known(emma, Viewer(add_login("theirs")))["twin_names"] == set()
 
 
 def test_a_twin_that_is_only_shared_counts_too(mv):

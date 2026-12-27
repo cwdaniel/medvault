@@ -1,9 +1,11 @@
 """Imports: every person gets a copy of a scan of their own, and what is on a disc goes to the right one.
 
 "It's there" and "it's gone" are read from the tables and the folders themselves."""
+import itertools
 import json
 import logging
 import os
+import random
 import re
 import shutil
 import sqlite3
@@ -21,7 +23,7 @@ from medvault.assistant import tools
 from medvault.compare import pairing, prepare, volume
 from medvault.profiles import move, store as profile_store
 from medvault.profiles.access import Viewer
-from medvault.profiles.disc import Patient
+from medvault.profiles.disc import Patient, one_spelling, same_name
 from medvault.tags import store as tag_store
 from people import add_login, api_client, dump_all_tables, login_client, share, stored_files
 from test_stranger import prepared, two_logins  # noqa: F401  (two people with everything, and their logins)
@@ -103,6 +105,7 @@ def test_reading_a_folder(cd, monkeypatch):
 
 
 FATHER, SON = Patient("DOE JOHN", "19550302"), Patient("DOE JOHN", "19850101")
+SON_A, SON_B = Patient("DOE JOHN A", "19850101"), Patient("DOE JOHN B", "19850101")
 A, B, BLANK = Patient("ROE JANE", "19800101"), Patient("POE JIM", "19900101"), Patient("", "")
 
 
@@ -119,10 +122,22 @@ A, B, BLANK = Patient("ROE JANE", "19800101"), Patient("POE JIM", "19900101"), P
     ([SON, Patient("JOHN DOE A", "")], {SON: 4}),                       # the same name, written otherwise
     ([Patient("Doe John", ""), SON], {SON: 4}),
     ([SON, Patient("DOE JANE", "")], {SON: 2, Patient("DOE JANE", ""): 2}),
-    ([SON, Patient("JOHN DOE A", "19850101"), BLANK], {SON: 6}),
+    ([SON, Patient("JOHN DOE A", "19850101"), BLANK], {Patient("JOHN DOE A", "19850101"): 6}),
     ([Patient("DOE JOHN", ""), Patient("Doe John", ""), BLANK], {Patient("DOE JOHN", ""): 6}),
     ([FATHER, SON, Patient("DOE JOHN", ""), Patient("Doe John", "")], {FATHER: 2, SON: 2, Patient("DOE JOHN", "", "5.1"): 4}),
     ([Patient("1234", "19850101"), Patient("1234", "")], {Patient("1234", "19850101"): 4}),     # no words to compare
+    # with an initial more or less: which of them is it?
+    ([SON, SON_A, SON_B], {SON: 2, SON_A: 2, SON_B: 2}),
+    ([SON_A, SON_B, Patient("DOE JOHN", "")], {SON_A: 2, SON_B: 2, Patient("DOE JOHN", "", "5.1"): 2}),
+    ([SON_A, SON_B, BLANK], {SON_A: 2, SON_B: 2, Patient("", "", "5.1"): 2}),
+    ([SON, SON_A, SON_B, Patient("DOE JOHN", "")], {SON: 2, SON_A: 2, SON_B: 2, Patient("DOE JOHN", "", "5.1"): 2}),
+    ([SON, Patient("DOE JOHN A", ""), BLANK], {SON: 6}),
+    ([SON, Patient("DOE JOHN A", ""), Patient("DOE JOHN B", ""), BLANK],
+     {SON: 2, Patient("DOE JOHN A", "", "5.1"): 2, Patient("DOE JOHN B", "", "5.1"): 2, Patient("", "", "5.1"): 2}),
+    ([SON, SON_B, Patient("DOE JOHN A", "")], {SON_B: 4, Patient("DOE JOHN A", "", "5.1"): 2}),
+    ([SON_A, Patient("DOE JOHN B", "")], {SON_A: 2, Patient("DOE JOHN B", ""): 2}),
+    ([SON_B, Patient("DOE JOHN A B", "19850101"), Patient("DOE JOHN A", "")],
+     {Patient("DOE JOHN A B", "19850101"): 4, Patient("DOE JOHN A", "", "5.1"): 2}),
     ([Patient("ROE JANE", ""), Patient("", "19900101"), BLANK],
      {Patient("ROE JANE", ""): 2, Patient("", "19900101"): 2, Patient("", "", "5.1"): 2}),
 ], ids=lambda v: "-".join(f"{p.name[:3]}{p.birth[:4]}" for p in v) if isinstance(v, list) else "")
@@ -143,7 +158,57 @@ def test_an_image_that_is_there_with_and_without_a_name_counts_once(cd):
 def test_an_image_that_is_there_in_two_spellings_counts_once(cd):
     burn(cd / "a", **JANE)
     burn(cd / "b", **JANE | {"name": "Roe^Jane^X"})
-    assert {p: len(files) for p, files in importer.read_folder(cd).items()} == {A: 3}
+    assert {p: len(files) for p, files in importer.read_folder(cd).items()} == {Patient("Roe Jane X", "19800101"): 3}
+
+
+@pytest.mark.parametrize("birth", ["", "19850101"], ids=["no birth date", "one birth date"])
+@pytest.mark.parametrize("studies", [("5.1", "5.1", "5.1"), ("5.1", "5.2", "5.3")], ids=["one study", "three"])
+@pytest.mark.parametrize("order", itertools.permutations(range(3)), ids=str)
+def test_a_name_that_fits_two_others_stays_by_itself(cd, order, studies, birth):
+    """John could be John A or John B, who are two people."""
+    for place, n in enumerate(order):
+        burn(cd / str(place), study=studies[n], series=f"{studies[n]}.{n}", images=n + 1, birth=birth or None,
+             name=("DOE^JOHN", "DOE^JOHN^A", "DOE^JOHN^B")[n])
+    assert {p: len(files) for p, files in importer.read_folder(cd).items()} == {
+        Patient("DOE JOHN", birth): 1, Patient("DOE JOHN A", birth): 2, Patient("DOE JOHN B", birth): 3}
+
+
+@pytest.mark.parametrize("order", itertools.permutations(range(4)), ids=str)
+def test_names_that_all_fit_are_one_patient_in_every_order(cd, order):
+    for place, n in enumerate(order):
+        burn(cd / str(place), study=f"5.{n}", series=f"5.{n}.1", images=1, name=("DOE^JOHN", "Doe^John", "DOE^JOHN^A", "DOE^A JOHN^B")[n])
+    assert {p: len(files) for p, files in importer.read_folder(cd).items()} == {Patient("DOE A JOHN B", "19550302"): 4}
+
+
+def test_nobody_ends_up_with_a_name_that_isnt_theirs():
+    """All sorts of folders. Every image goes with those of its study that say more than it does, if they are all one
+    patient. Else somebody is asked. And no two whose names contradict each other are ever in one line of the question."""
+    chance = random.Random(7)
+    names = ["", "DOE JOHN", "Doe John", "DOE JOHN A", "DOE JOHN B", "DOE JOHN A B", "DOE JOHN 1", "DOE JOHN 2", "1234"]
+    fits = lambda a, b: a == b or same_name(a, b)
+    one = lambda a, b: (not a.name or not b.name or fits(a.name, b.name)) and (not a.birth or not b.birth or a.birth == b.birth)
+    says = lambda p: bool(p.name) + bool(p.birth)
+    for _ in range(3000):
+        scans = [importer.ScanFile(Path(str(n)), f"5.{chance.randint(1, 2)}", "5", str(n), Patient(chance.choice(names), chance.choice(
+            ["", "", "19850101", "19550302"]))) for n in range(chance.randint(2, 6))]
+        found = importer._by_patient(scans)
+        line = {f.image: patient for patient, files in found.items() for f in files}
+        assert sorted(line) == [f.image for f in scans]
+        for patient, files in found.items():
+            assert all(one(f.patient, g.patient) for f in files for g in files) and all(one(patient, f.patient) for f in files), scans
+            assert patient.name in {f.patient.name for f in files} and patient.study in ("", files[0].study), scans
+        for f in scans:
+            more = [g for g in scans if g.study == f.study and says(g.patient) > says(f.patient) and one(f.patient, g.patient)
+                    and (g.patient.name or not f.patient.name) and (g.patient.birth or not f.patient.birth)]
+            if more and not line[f.image].study:
+                assert line[f.image] in {line[g.image] for g in more}, scans
+                assert all(one(g.patient, h.patient) for g in more for h in more), scans
+        # whatever is read first, also with some of the images there twice and another name on the copy
+        scans += [f._replace(patient=chance.choice(scans).patient) for f in chance.sample(scans, chance.randint(0, 2))]
+        found, spelled = importer._by_patient(scans), one_spelling(f.patient for f in scans)
+        chance.shuffle(scans)
+        assert one_spelling(f.patient for f in scans) == spelled, scans
+        assert {p: sorted(files) for p, files in importer._by_patient(scans).items()} == {p: sorted(files) for p, files in found.items()}, scans
 
 
 # ---- our own keys and folders -----------------------------------------------------------------------------
@@ -1095,9 +1160,74 @@ def test_two_spellings_of_one_patient_are_one_question(dad, anna, cd, spelling):
     burn(cd / "a", **JOHN | NOBODY, first=7)
     burn(cd / "b", **JOHN | {"name": spelling}, study="1.2.4", series="1.2.4.1")
     jid = start(cd)
-    assert question(jid) == [{"key": "p1", "name": "DOE JOHN", "birth": "19550302", "images": 12}]
+    shown = "DOE JOHN A" if spelling == "DOE^JOHN^A" else "DOE JOHN"        # nothing it says is left out
+    assert question(jid) == [{"key": "p1", "name": shown, "birth": "19550302", "images": 12}]
     answer(jid, p1=anna)
     assert images() == {(anna, "1.2.3"): 9, (anna, "1.2.4"): 3} and born(anna) == "1955-03-02"
+
+
+@pytest.mark.parametrize("birth", [None, "20240101"], ids=["no birth date", "one birth date"])
+@pytest.mark.parametrize("study", ["7.1", "7.2"], ids=["one study", "two"])
+@pytest.mark.parametrize("one, two", [("DOE^BABY BOY^A", "DOE^BABY BOY^B"), ("DOE^TWIN 1", "DOE^TWIN 2"), ("DOE^JOHN^A", "DOE^JOHN^B"),
+                                      ("PATIENT^001", "PATIENT^002"), ("ANON001", "ANON002")])
+def test_names_that_differ_in_an_initial_or_a_number_are_two_questions(dad, anna, cd, one, two, study, birth):
+    burn(cd / "a", name=one, birth=birth, study="7.1", series="7.1.1")
+    burn(cd / "b", name=two, birth=birth, study=study, series="7.2.1", images=2)
+    jid = start(cd)
+    assert question(jid) == [{"key": "p1", "name": one.replace("^", " "), "birth": birth or "", "images": 3},
+                             {"key": "p2", "name": two.replace("^", " "), "birth": birth or "", "images": 2}]
+    answer(jid, p1=dad, p2=anna)
+    assert images() == {(dad, "7.1"): 3, (anna, study): 2}
+
+
+@pytest.mark.parametrize("first", ["DOE^JOHN", "DOE^JOHN^A"])
+@pytest.mark.parametrize("copies", [False, True], ids=["other images", "the same images"])
+def test_every_way_a_name_is_written_has_to_be_theirs(dad, cd, first, copies):
+    """John could be John B, who is open. John A is not, and these are his."""
+    db.upsert_study("earlier", profile_id=dad, patient_name="DOE JOHN B", patient_birth="19550302")
+    second = "DOE^JOHN" if first == "DOE^JOHN^A" else "DOE^JOHN^A"
+    burn(cd / "a", name=first, birth=None)
+    burn(cd / "b", name=second, birth=None, first=1 if copies else 4)
+    assert question(start(cd)) == [{"key": "p1", "name": "DOE JOHN A", "birth": "", "images": 3 if copies else 6}]
+
+
+@pytest.mark.parametrize("earlier, twins, name, birth, verdict", [
+    ("DOE BABY GIRL A", "DOE BABY GIRL B", "DOE^BABY GIRL^A", "20240101", "ok"),
+    ("DOE BABY GIRL A", "DOE BABY GIRL B", "DOE^BABY GIRL^B", "20240101", "ask"),
+    ("DOE BABY GIRL A", "DOE BABY GIRL B", "DOE^BABY GIRL", "20240101", "ask"),
+    ("DOE BABY GIRL A", "DOE BABY GIRL B", "DOE^BABY GIRL^A", None, "ok"),
+    ("DOE BABY GIRL A", "DOE BABY GIRL B", "DOE^BABY GIRL^B", None, "ask"),
+    ("DOE BABY GIRL A", "DOE BABY GIRL B", "DOE^BABY GIRL", None, "ask"),
+    ("DOE BABY GIRL", "DOE BABY GIRL", "DOE^BABY GIRL", "20240101", "ask"),
+    ("DOE BABY GIRL A", "DOE BABY GIRL", "DOE^BABY GIRL^A", "20240101", "ask"),
+    ("DOE BABY GIRL A", None, "DOE^BABY GIRL^A", "20240101", "ok"),
+    ("DOE BABY GIRL A", None, "DOE^BABY GIRL^B", "20240101", "ask"),
+    ("DOE TWIN 1", "DOE TWIN 2", "DOE^TWIN 1", "20240101", "ok"),
+    ("DOE TWIN 1", "DOE TWIN 2", "DOE^TWIN 2", "20240101", "ask"),
+    ("DOE TWIN 1", "DOE TWIN 2", "DOE^TWIN", "20240101", "ask"),
+])
+def test_the_disc_of_a_twin(mv, cd, earlier, twins, name, birth, verdict):
+    """Newborn twins are often registered as one name with A and B, or 1 and 2."""
+    emma, mia = person("Emma", "2024-01-01"), person("Mia", "2024-01-01")
+    db.upsert_study("hers", profile_id=emma, patient_name=earlier, patient_birth="20240101")
+    if twins:
+        db.upsert_study("the twin's", profile_id=mia, patient_name=twins, patient_birth="20240101")
+    before = state()
+    jid = start(burn(cd / "a", name=name, birth=birth), emma)
+    if verdict == "ask":
+        assert question(jid) == [{"key": "p1", "name": name.replace("^", " "), "birth": birth or "", "images": 3}]
+        assert state() == before
+        answer(jid, p1=mia)
+    assert images() == {(emma if verdict == "ok" else mia, "1.2.3"): 3} and job(jid)["message"] == "Imported 3 images in 1 study"
+
+
+def test_a_twins_disc_with_images_that_leave_the_letter_out(mv, cd):
+    """Those could be the other's."""
+    emma, _ = person("Emma", "2024-01-01"), person("Mia", "2024-01-01")
+    db.upsert_study("hers", profile_id=emma, patient_name="DOE BABY GIRL A", patient_birth="20240101")
+    burn(cd / "a", name="DOE^BABY GIRL^A", birth="20240101")
+    burn(cd / "b", name="DOE^BABY GIRL", birth="20240101", first=4)
+    assert [(q["name"], q["images"]) for q in question(start(cd, emma))] == [("DOE BABY GIRL A", 6)]
 
 
 def test_another_name_in_the_same_study_is_somebody_else(dad, anna, cd):
@@ -1392,7 +1522,9 @@ def test_the_folders_name_goes_when_somebody_else_is_involved(dad, anna, cd, cap
     else:
         assert FOLDER not in str(dump_all_tables()) and all(s == db.OTHER_FOLDER for s in sources)
         assert [j["target"] for j in listed() if j["kind"] == "import"] == [db.OTHER_FOLDER]
-        assert not [w for w in ("ROE", "JANE", "Anna", "1980") if w in json.dumps(listed()) + str(sources)]
+        # without the times, which are numbers that can have a 1980 in them by chance
+        told = [{k: v for k, v in j.items() if k not in ("created_at", "updated_at")} for j in listed()]
+        assert not [w for w in ("ROE", "JANE", "Anna", "1980") if w in json.dumps(told) + str(sources)]
     logged = [r for r in caplog.records if r.name.startswith("medvault")]
     assert logged and not [r for r in logged if FOLDER in r.getMessage() + str(r.exc_text)]
 
