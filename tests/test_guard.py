@@ -1,6 +1,7 @@
 """The check in front of every endpoint: who is asking, from where, and about whose records."""
 import ast
 import hashlib
+import inspect
 import json
 import os
 import re
@@ -550,8 +551,8 @@ NOT_RECORDS = {
     "report_id",              # an item's: ignored, the report is the one in the address
     "build_id",               # which version of the 3D surfaces the browser has
 }
-# The same for one file only: a new router that takes a person's number from a request has to say so.
-NOT_RECORDS_IN = {"app.py": {"profile_id"}, "compare/api.py": {"profile_id"}}    # of a series' or report's row
+# The same for one router only: a new one that takes a person's number from a request has to say so.
+NOT_RECORDS_IN = {"medvault.app": {"profile_id"}, "medvault.compare.api": {"profile_id"}}   # read from a row
 # Parts of an address or a query that aren't ids.
 PLAIN = {
     "i", "x", "y", "v", "label_map", "plane", "aligned", "normalized", "markers", "mapped", "wc", "ww", "size",
@@ -560,8 +561,13 @@ PLAIN = {
 }
 
 
-def _known():
-    return set(guard.FIELDS) | {n for names in guard.ROUTE_FIELDS.values() for n in names}
+def _checked_at(path):
+    """The names the check looks at in a query or body sent to this address."""
+    return set(guard.FIELDS) | set(guard.ROUTE_FIELDS.get(path, ()))
+
+
+def _id_like(name):
+    return name.endswith(("_id", "_ids", "_uid", "_uids")) or name in ("ids", "series", "earlier")
 
 
 def test_the_check_knows_every_part_of_an_address_and_query():
@@ -569,41 +575,58 @@ def test_the_check_knows_every_part_of_an_address_and_query():
         if isinstance(original, routing.APIRoute):
             path = {p.name for p in route.dependant.path_params}
             query = {p.alias for p in route.dependant.query_params}
+            body = {p.alias for p in route.dependant.body_params if _id_like(p.alias)}
             assert path <= set(guard.PATH) | {"uid"} | PLAIN, route.path
-            assert query <= _known() | PLAIN, route.path
+            assert query <= _checked_at(route.path) | PLAIN, route.path
+            assert body <= _checked_at(route.path), route.path
             assert not route.dependant.header_params and not route.dependant.cookie_params, route.path
 
 
 def _ids_read(source):
-    """Every id-like name this code reads something by: x["name"], x.get("name"), "name" in x, a list
-    of names, a model's field. The keys of the answers it builds don't count."""
+    """Every id-like name this code reads something by, with its line: x["name"], x.get("name"),
+    "name" in x, a list of names, a model's field. The keys of the answers it builds don't count."""
     nodes = list(ast.walk(ast.parse(source)))
     written = {id(k) for n in nodes if isinstance(n, ast.Dict) for k in n.keys}
     written |= {id(n.slice) for n in nodes if isinstance(n, ast.Subscript) and isinstance(n.ctx, ast.Store)}
-    names = {n.value for n in nodes if isinstance(n, ast.Constant) and id(n) not in written}
-    names |= {n.target.id for n in nodes if isinstance(n, ast.AnnAssign) and isinstance(n.target, ast.Name)}
-    return {n for n in names if isinstance(n, str) and n.isidentifier()
-            and n.endswith(("_id", "_ids", "_uid", "_uids"))}
+    names = {(n.value, n.lineno) for n in nodes if isinstance(n, ast.Constant) and id(n) not in written}
+    names |= {(n.target.id, n.lineno) for n in nodes if isinstance(n, ast.AnnAssign) and isinstance(n.target, ast.Name)}
+    return {(n, line) for n, line in names if isinstance(n, str) and _id_like(n)}
+
+
+def test_the_scan_sees_every_way_to_read_an_id():
+    found = _ids_read('b.get("a_id"); b["b_ids"]; "c_uid" in b; f(b, "d_uids")\n'
+                      'b["ids"]; b.get("series"); b.pop("earlier")\n'
+                      '{"out_id": 1, "ids": 2}; o["out_id"] = o["series"] = 1\n'
+                      'class M(BaseModel):\n    e_id: int\n    ids: list[int]')
+    assert found == {("a_id", 1), ("b_ids", 1), ("c_uid", 1), ("d_uids", 1), ("ids", 2), ("series", 2),
+                     ("earlier", 2), ("e_id", 5), ("ids", 6)}
 
 
 def test_the_check_knows_every_id_a_router_reads():
-    assert _ids_read('b.get("a_id"); b["b_ids"]; "c_uid" in b; f(b, "d_uids"); {"out_id": 1}; o["out_id"] = 1\n'
-                     'class M(BaseModel):\n    e_id: int') == {"a_id", "b_ids", "c_uid", "d_uids", "e_id"}
-    routers = [ROOT / "medvault" / f for f in ("app.py", "uploads.py", "volume3d_api.py")]
-    routers += (ROOT / "medvault").glob("*/api.py")
-    assert len(routers) >= 8
-    for path in routers:
-        unknown = _ids_read(path.read_text(encoding="utf-8")) - _known() - NOT_RECORDS
-        unknown -= NOT_RECORDS_IN.get(path.relative_to(ROOT / "medvault").as_posix(), set())
-        assert not unknown, f"{path} reads {unknown}: add it to guard.FIELDS, or to NOT_RECORDS if it isn't a record"
+    """In every module that has an endpoint, whatever it is called. A name that is checked at one address
+    only (guard.ROUTE_FIELDS) may be read by the function for that address and nowhere else."""
+    routers = {}
+    for route, original in _routes():
+        if isinstance(original, routing.APIRoute):
+            endpoint = inspect.unwrap(original.endpoint)
+            lines, first = inspect.getsourcelines(endpoint)
+            routers.setdefault(endpoint.__module__, []).append(
+                (range(first, first + len(lines)), guard.ROUTE_FIELDS.get(route.path, ())))
+    assert {"medvault.app", "medvault.uploads", "medvault.volume3d_api", "medvault.tags.api"} <= set(routers)
+    for module, endpoints in routers.items():
+        unknown = {f"{name} (line {line})" for name, line in _ids_read(inspect.getsource(sys.modules[module]))
+                   if name not in set(guard.FIELDS) | NOT_RECORDS | NOT_RECORDS_IN.get(module, set())
+                   and not any(line in lines and name in names for lines, names in endpoints)}
+        assert not unknown, (f"{module} reads {unknown}: add it to guard.FIELDS (or ROUTE_FIELDS for this address), "
+                             "or to NOT_RECORDS if it isn't a record")
 
 
 def test_the_check_knows_every_id_the_assistant_reads_from_the_screen():
     screen = re.compile(r'\bctx(?:\.get\(|\[)"(\w+)"')
     for path in (ROOT / "medvault" / "assistant").glob("*.py"):
-        names = set(screen.findall(path.read_text(encoding="utf-8")))
+        names = set(filter(_id_like, screen.findall(path.read_text(encoding="utf-8"))))
         # profile_id is put there by run_turn, over whatever the browser sent
-        assert {n for n in names if n.endswith(("_id", "_ids", "_uid", "_uids"))} <= _known() | {"profile_id"}, path
+        assert names <= set(guard.FIELDS) | {"profile_id"}, path
 
 
 # ---- settings ----------------------------------------------------------------------------------------------------------------
