@@ -242,7 +242,7 @@ def ask_image(series_uid, i, question, preset="auto", wc=None, ww=None, *, profi
               + (f"{bg}\n" if bg else "") +
               f"{_kind_hint(study, series)}\n\nQuestion from the patient: {question}\n\n"
               f"When you mention a specific spot on the image, put {BOX_FORMAT} right after it.")
-    text = clean_repeats(ollama_client.chat(prompt, images=[png], system=SYSTEM))
+    text = clean_repeats(ollama_client.chat(prompt, images=[png], system=SYSTEM, wait=False))
     db.add_finding(series["study_uid"], series_uid, "question", text, title=question, image_index=i,
                    profile_id=profile_id, now=_where_now(idx))
     return text
@@ -844,7 +844,7 @@ def chat_reply(pid, conv_id, message, include_records=True):
         rec = records_context(pid)
         if rec:
             system += "\n\nThe patient's records in MedVault:\n" + rec
-    text = clean_repeats(ollama_client.chat(message, model=config.TEXT_MODEL, system=system,
+    text = clean_repeats(ollama_client.chat(message, model=config.TEXT_MODEL, system=system, wait=False,
                                             history=history, temperature=0.4,
                                             max_tokens=1500, num_ctx=16384))
     # saved only once the AI has answered, so a failed request doesn't leave a dangling question

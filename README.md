@@ -131,6 +131,8 @@ MedVault shares the CPU and the graphics card with everything else you run:
   programs' models) and waits until enough GPU memory is free. While another program holds
   the GPU, Activity says "Waiting for the GPU"; after 30 minutes it skips that step.
 - AI models are released 30 seconds after use (`MEDVAULT_OLLAMA_KEEP_ALIVE`).
+- When you ask something, MedVault doesn't wait for room: what doesn't fit on the graphics card runs from normal memory,
+  which is slower. Closing games and other AI programs makes answers faster.
 - A study is mapped first, then MedGemma reads it, so the two never share the GPU.
 
 ### Ollama on this PC isn't found

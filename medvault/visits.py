@@ -145,7 +145,7 @@ def write_page(story, who=""):
         + "\n".join(f"- {name}: {what}" for name, _, what in PARTS)
         + "\n\nThe conditions, medicines, allergies and operations in their health record are added to the page "
           "separately, so don't ask for those in 'missing'.")
-    answer = ollama_client.chat(prompt, system=SYSTEM, max_tokens=2500, schema=SCHEMA)
+    answer = ollama_client.chat(prompt, system=SYSTEM, max_tokens=2500, schema=SCHEMA, wait=False)
     try:
         got = json.loads(answer)
         return {name: _tidy(got.get(name), many) for name, many, _ in PARTS}

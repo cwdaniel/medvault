@@ -50,12 +50,25 @@ def _keep_alive_value():
         return v
 
 
-def _before_load(model):
+def _before_load(model, wait=True, tell=None):
     """Every request: wait for a running TotalSegmentator to finish, and for room for `model`
-    on the shared GPU (gpu.GpuBusy if it never comes)."""
+    on the shared GPU (gpu.GpuBusy if it never comes). wait=False: somebody is waiting for the answer, so
+    don't wait for room; Ollama puts what doesn't fit in normal memory. tell(text) gets what is going on."""
     from . import gpu
-    with gpu._lock:
-        gpu.room_for_model(model)
+    if wait:
+        with gpu._lock:
+            gpu.room_for_model(model)
+        return
+    tell = tell or (lambda text: None)
+    if gpu._mapping.is_set():
+        tell("A scan is being mapped. Your question is next")
+        while gpu._mapping.is_set():
+            time.sleep(0.5)
+    need = model_vram_mb(model)
+    if need:
+        free = gpu.free_mb()
+        tell("Starting the AI model" if free is None or free >= need else
+             f"Starting the AI model. It's slower right now: other programs leave {free / 1000:.0f} GB of the graphics card free, and it wants {need / 1000:.0f} GB")
 
 
 def _reset_cache():
@@ -122,10 +135,10 @@ def tool_model(names=None):
     return None
 
 
-def chat_tools(messages, tools, model, think=None, temperature=0.2, num_ctx=32768, max_tokens=2500):
+def chat_tools(messages, tools, model, think=None, temperature=0.2, num_ctx=32768, max_tokens=2500, tell=None):
     """One tool-calling turn: the model's reply message ({role, content, tool_calls?}). `think`
     defaults to config.TOOL_THINK (thinking models reason before choosing a tool)."""
-    _before_load(model)
+    _before_load(model, wait=False, tell=tell)
     body = {"model": model, "messages": messages, "tools": tools, "stream": False,
             "keep_alive": _keep_alive_value(),
             "think": config.TOOL_THINK if think is None else bool(think),
@@ -183,13 +196,13 @@ def status():
 
 
 def chat(prompt, images=None, model=None, system=None, temperature=0.2,
-         max_tokens=1200, history=None, num_ctx=8192, schema=None, repeat_penalty=1.15):
+         max_tokens=1200, history=None, num_ctx=8192, schema=None, repeat_penalty=1.15, wait=True):
     """One reply from the model. `history` = earlier [{role, content}] turns for a conversation.
 
     `max_tokens` caps the reply and `repeat_penalty` discourages the model from getting stuck
     repeating one sentence (which it otherwise does until it runs out of context). `schema`: a JSON
     schema the reply has to follow. A copy or a list, where the same words come back for good reason, needs
-    a `repeat_penalty` of 1."""
+    a `repeat_penalty` of 1. `wait`: False when somebody is waiting for the answer (_before_load)."""
     model = model or (config.VISION_MODEL if images else config.TEXT_MODEL)
     msgs = []
     if system:
@@ -199,7 +212,7 @@ def chat(prompt, images=None, model=None, system=None, temperature=0.2,
     if images:
         user["images"] = [base64.b64encode(b).decode() for b in images]
     msgs.append(user)
-    _before_load(model)
+    _before_load(model, wait=wait)
     try:
         r = requests.post(
             f"{base_url()}/api/chat",

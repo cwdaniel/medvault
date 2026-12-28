@@ -7,7 +7,8 @@ system RAM and the whole PC stutters. So before TotalSegmentator starts, MedVaul
   2. waits until enough GPU memory is free (another program may be using it), and
   3. runs it with a capped number of CPU threads (config.THREADS),
 one TotalSegmentator at a time across the whole app (reserve()). Every Ollama request waits for
-a running TotalSegmentator and for room for its model first (ollama_client._before_load).
+a running TotalSegmentator, and in the background for room for its model too (ollama_client._before_load).
+While somebody waits for an answer it goes ahead: Ollama puts what doesn't fit in normal memory.
 """
 import contextlib
 import logging
@@ -21,6 +22,7 @@ from . import config
 log = logging.getLogger("medvault.gpu")
 
 _lock = threading.Lock()      # one TotalSegmentator at a time (AI job and Assistant alike)
+_mapping = threading.Event()  # one is running right now, and not only waiting for room
 _POLL_S = 5
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
@@ -85,7 +87,11 @@ def reserve(progress=None):
     with _lock:
         ollama_client.unload_ours()
         wait_for_room(config.GPU_NEED_MB, progress)
-        yield
+        _mapping.set()
+        try:
+            yield
+        finally:
+            _mapping.clear()
 
 
 def run_reserved(args, timeout=None):

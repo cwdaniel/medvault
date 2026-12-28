@@ -102,7 +102,7 @@ def test_the_ai_is_told_which_shape_to_answer_in(mv, monkeypatch):
         def json(self):
             return {"message": {"content": "{}"}}
     monkeypatch.setattr(ollama_client.requests, "post", lambda url, json, **k: sent.append(json) or Answer())
-    monkeypatch.setattr(ollama_client, "_before_load", lambda model: None)
+    monkeypatch.setattr(ollama_client, "_before_load", lambda model, **k: None)
     ollama_client.chat("x", schema={"type": "object"})
     ollama_client.chat("x")
     assert sent[0]["format"] == {"type": "object"} and "format" not in sent[1]

@@ -130,7 +130,7 @@ def run_turn(pid, conv_id, message, ctx, on_step=None, model=None):
     reply = ""
     nudged = False
     for _ in range(MAX_ROUNDS):
-        m = ollama_client.chat_tools(msgs, tools.TOOLS, model)
+        m = ollama_client.chat_tools(msgs, tools.TOOLS, model, tell=lambda text: emit({"tool": "", "title": text}))
         calls = m.get("tool_calls") or []
         content = (m.get("content") or "").strip()
         if not calls and not steps and not nudged and ACTION_RE.search(message):

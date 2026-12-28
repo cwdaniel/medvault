@@ -1,4 +1,5 @@
 """Sharing the PC: CPU thread limits, Ollama keep-alive / unloading, and waiting for GPU room."""
+import threading
 import importlib.util
 import subprocess
 from pathlib import Path
@@ -350,7 +351,7 @@ def test_chat_waits_for_mapping_and_room_before_loading(ollama_calls, monkeypatc
                                                                                 real_post(url, json, timeout))[1])
     ollama_client.chat("hi", model="m1")
     ollama_client.chat_tools([{"role": "user", "content": "x"}], [], "m2")
-    assert order == ["lock", ("room", "m1"), "unlock", "post", "lock", ("room", "m2"), "unlock", "post"]
+    assert order == ["lock", ("room", "m1"), "unlock", "post", "post"]       # the Assistant: somebody is waiting
 
 
 # --- only unload what MedVault loaded recently ------------------------------------------------
@@ -389,3 +390,17 @@ def test_process_thread_limits(monkeypatch):
         assert os.environ["OMP_NUM_THREADS"] == "3"
     finally:
         sitk.ProcessObject.SetGlobalDefaultNumberOfThreads(before)
+
+
+def test_somebody_who_asks_does_not_wait_for_room(ollama_calls, monkeypatch):
+    monkeypatch.setattr(gpu, "room_for_model", _busy)
+    monkeypatch.setattr(gpu, "free_mb", lambda: 22_600)
+    monkeypatch.setattr(ollama_client, "model_vram_mb", lambda model: 23_900)
+    told = []
+    with gpu._lock:         # something in the background is waiting for room
+        ollama_client._before_load("m", wait=False, tell=told.append)
+    assert len(told) == 1 and "23 GB of the graphics card free" in told[0] and "24 GB" in told[0]
+    gpu._mapping.set()
+    threading.Timer(0.6, gpu._mapping.clear).start()
+    ollama_client._before_load("m", wait=False, tell=told.append)
+    assert told[1].startswith("A scan is being mapped") and not gpu._mapping.is_set()
