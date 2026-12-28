@@ -63,6 +63,8 @@ CASES = {
     ("GET", "/api/jobs"): lambda v: {},
     ("GET", "/api/mychart"): lambda v: {},
     ("GET", "/api/mychart/hospitals"): lambda v: {},
+    ("GET", "/api/mychart/setup"): lambda v: {},
+    ("PUT", "/api/mychart/setup"): lambda v: {"json": {"sandbox": ""}},
     ("POST", "/api/mychart/connect"): lambda v: {"json": {"hospital": "none"}},
     ("POST", "/api/mychart/finish"): lambda v: {"json": {"state": v["mychart_state"], "code": "c"}},
     ("POST", "/api/mychart/{link_id}/fetch"): _path(link_id="mychart_link"),
@@ -207,7 +209,7 @@ CASES = {
 }
 LEAVE = ("POST", "/api/profiles/{pid}/leave")
 CREATOR_ONLY = {(m, p) for m, p in CASES if p.startswith("/api/profiles/")} - {("PUT", "/api/profiles/{pid}"), LEAVE}
-SERVER_OWNER_ONLY = {("POST", "/api/import")}
+SERVER_OWNER_ONLY = {("POST", "/api/import"), ("GET", "/api/mychart/setup"), ("PUT", "/api/mychart/setup")}
 
 ITEMS = ("POST", "/api/reports/{rid}/items")
 ITEM = ("PUT", "/api/reports/{rid}/items/{iid}")
@@ -321,6 +323,7 @@ def two_logins(prepared, monkeypatch):
     monkeypatch.setattr(synthseg, "available", lambda fresh=True: True)
     monkeypatch.setattr(epic, "hospitals", lambda: [{"id": "none", "name": "Hospital", "base": "https://hospital.example"}])
     monkeypatch.setattr(epic, "sign_in", lambda *a: ("https://hospital.example/authorize", "https://hospital.example/token"))
+    monkeypatch.setattr(epic, "knows", lambda base: "yes")
     monkeypatch.setattr(mychart, "finish", lambda *a: ({"profile_id": 1, "hospital": "Hospital"}, None))
     monkeypatch.setattr(mychart, "_q", jobs.queue.Queue())
     for name in ("_import_q", "_ai_q", "_compare_q", "_mesh_q"):

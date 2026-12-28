@@ -12,14 +12,14 @@ import re
 import threading
 import time
 import uuid
-from urllib.parse import urlencode
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 import jwt
 import requests
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 
-from .. import config
+from .. import config, db
 
 log = logging.getLogger("medvault.mychart")
 
@@ -38,13 +38,22 @@ class SignInAgain(Refused):
     """The permission has run out or was taken away."""
 
 
+def from_settings(which):
+    """The ID in .env or config.env, which the app can't change."""
+    return config.EPIC_SANDBOX_CLIENT_ID if which == "sandbox" else config.EPIC_CLIENT_ID
+
+
+def own_id(which):
+    """MedVault's own ID at Epic: "sandbox" for its test hospital, "production" for the real ones. "" without one."""
+    return from_settings(which) or db.setting(f"epic_{which}_id")
+
+
+def keep_id(which, value):
+    db.set_setting(f"epic_{which}_id", value)
+
+
 def client_id(base):
-    """MedVault's own number at Epic, from the settings. "" when there is none."""
-    return config.EPIC_SANDBOX_CLIENT_ID if base == SANDBOX["base"] else config.EPIC_CLIENT_ID
-
-
-def ready():
-    return bool(config.EPIC_CLIENT_ID or config.EPIC_SANDBOX_CLIENT_ID)
+    return own_id("sandbox" if base == SANDBOX["base"] else "production")
 
 
 def can_return():
@@ -80,8 +89,8 @@ def hospitals():
                 ({"id": x["id"], "name": x["name"], "base": x["address"].rstrip("/")} for x in entries
                  if x.get("name") and x.get("address", "").lower().startswith("https://")), key=lambda h: h["name"].lower())
             _list["at"] = time.time()
-        found = list(_list["hospitals"]) if config.EPIC_CLIENT_ID else []
-    return ([SANDBOX] if config.EPIC_SANDBOX_CLIENT_ID else []) + found
+        found = list(_list["hospitals"])
+    return ([SANDBOX] if own_id("sandbox") else []) + (found if own_id("production") else [])
 
 
 # ---- signing in ----------------------------------------------------------------------------------
@@ -97,9 +106,9 @@ def _answer(r):
     return got
 
 
-def sign_in(base, state, verifier):
+def sign_in(base, state, verifier, timeout=TIMEOUT_S):
     """(the address of the hospital's sign-in page, the address to get tokens from)"""
-    r = requests.get(f"{base}/.well-known/smart-configuration", headers={"Accept": "application/json"}, timeout=TIMEOUT_S)
+    r = requests.get(f"{base}/.well-known/smart-configuration", headers={"Accept": "application/json"}, timeout=timeout)
     if not r.ok:
         raise Refused("This hospital's server doesn't offer signing in right now")
     smart = _answer(r)
@@ -110,6 +119,19 @@ def sign_in(base, state, verifier):
     return f"{page}{'&' if '?' in page else '?'}" + urlencode({
         "response_type": "code", "client_id": client_id(base), "redirect_uri": return_url(), "state": state,
         "scope": "openid fhirUser", "aud": base, "code_challenge": challenge, "code_challenge_method": "S256"}), tokens
+
+
+def knows(base):
+    """Whether a hospital's server knows MedVault's ID, which takes a while after registering: "yes", "no", "address" (yes, but
+    Epic was given another return address), or "unsure". It is seen from what its sign-in page does; nobody signs in."""
+    try:
+        r = requests.get(sign_in(base, "check", "check", 15)[0], timeout=15, allow_redirects=False)
+    except (requests.RequestException, Refused):
+        return "unsure"
+    if 300 <= r.status_code < 400:
+        error = parse_qs(urlsplit(r.headers.get("Location", "")).query).get("error")
+        return "yes" if not error else "address" if error == ["4"] else "unsure"
+    return "no" if "OAuth2 Error" in r.text else "unsure"
 
 
 def trade(token_url, base, code, verifier):

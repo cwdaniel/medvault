@@ -159,6 +159,10 @@ CREATE TABLE IF NOT EXISTS records (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS ix_records_key ON records(profile_id, key);
 CREATE INDEX IF NOT EXISTS ix_records_file ON records(file_id);
+CREATE TABLE IF NOT EXISTS settings (        -- of this server, set in the app: MedVault's IDs at Epic
+    key           TEXT PRIMARY KEY,
+    value         TEXT
+);
 CREATE TABLE IF NOT EXISTS mychart_links (   -- connections to a hospital's MyChart, see mychart/sync.py
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     profile_id    INTEGER,
@@ -504,6 +508,15 @@ def insert_for_study(table, fields):
 
 def insert_for_profile(table, fields, c=None):
     return insert_while("profiles", "id", fields.get("profile_id"), table, fields, c)
+
+
+def setting(key):
+    row = one("SELECT value FROM settings WHERE key=?", (key,))
+    return row["value"] if row else ""
+
+
+def set_setting(key, value):
+    execute("INSERT INTO settings (key, value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, value))
 
 
 def study_exists(study_uid):

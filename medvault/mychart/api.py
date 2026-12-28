@@ -1,6 +1,8 @@
 """Connecting a person to their MyChart.
 
   GET    /api/mychart                   the connections, and whether this server is registered with Epic
+  GET    /api/mychart/setup             registering MedVault with Epic: the IDs, and whether Epic knows them yet
+  PUT    /api/mychart/setup             {sandbox} or {production}: the ID Epic gave
   GET    /api/mychart/hospitals?q=      by name
   POST   /api/mychart/connect           {hospital, zone}: the address of the hospital's sign-in page
   GET    /mychart/callback              where the hospital sends the browser; it goes on to the dashboard
@@ -8,7 +10,10 @@
   POST   /api/mychart/{link_id}/fetch   look for something new; also the yes to "these are X's records"
   DELETE /api/mychart/{link_id}?records=true    forget it; and what came from it"""
 import logging
+import random
+import re
 import secrets
+from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlencode
 
 import requests
@@ -16,7 +21,8 @@ from fastapi import APIRouter, Body, Depends, HTTPException
 from fastapi.responses import RedirectResponse
 
 from .. import config, db
-from ..profiles.guard import current_profile, found
+from ..profiles import access
+from ..profiles.guard import Viewer, current_profile, found, viewer
 from . import epic, sync
 
 log = logging.getLogger("medvault.mychart")
@@ -36,8 +42,50 @@ def _ask(what):
 
 @router.get("/api/mychart")
 def connections(pid: int = Depends(current_profile)):
-    return {"ready": epic.ready(), "paste": not epic.can_return(), "return_url": epic.return_url(), "links": sync.listed(pid)}
+    return {"ready": bool(epic.own_id("production")), "trying": bool(epic.own_id("sandbox")),
+            "paste": not epic.can_return(), "return_url": epic.return_url(), "links": sync.listed(pid)}
 
+
+# ---- registering with Epic, once for this server --------------------------------------------------
+
+def _server_owner(v: Viewer = Depends(viewer)):
+    if not access.is_server_owner(v):
+        raise HTTPException(403, "Only whoever runs this server can register it with Epic")
+
+
+@router.get("/api/mychart/setup", dependencies=[Depends(_server_owner)])
+def setup():
+    """The IDs, and what the hospitals' servers say about them: Epic takes hours to a day or two to tell them all."""
+    out = {which: {"id": epic.own_id(which), "fixed": bool(epic.from_settings(which)), "known": None}
+           for which in ("sandbox", "production")}
+    if out["sandbox"]["id"]:
+        out["sandbox"]["known"] = epic.knows(epic.SANDBOX["base"])
+    if out["production"]["id"]:
+        real = [h["base"] for h in _ask(epic.hospitals) if h["id"] != "sandbox"]
+        with ThreadPoolExecutor(5) as pool:
+            said = [x for x in pool.map(epic.knows, random.sample(real, min(5, len(real)))) if x != "unsure"]
+        out["production"].update(asked=len(said), yes=said.count("yes"),
+                                 known=next((x for x in ("address", "yes", "no") if x in said), "unsure"))
+    return out
+
+
+@router.put("/api/mychart/setup", dependencies=[Depends(_server_owner)])
+def save_setup(body: dict = Body(...)):
+    for which in ("sandbox", "production"):
+        if which not in body:
+            continue
+        value = body[which].strip().lower() if isinstance(body[which], str) else None
+        if value is None or (value and not re.fullmatch("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", value)):
+            raise HTTPException(400, "That isn't an ID from Epic. It looks like d45049c3-3441-40ef-ab4d-b9cd86a17225.")
+        if epic.from_settings(which):
+            raise HTTPException(400, "This ID is set in MedVault's settings file (.env or config.env). Change it there.")
+        if value and value == epic.own_id("production" if which == "sandbox" else "sandbox"):
+            raise HTTPException(400, "That's the other ID. Epic shows two: one for the sandbox and one for production.")
+        epic.keep_id(which, value)
+    return {"ok": True}
+
+
+# ---- connecting ----------------------------------------------------------------------------------
 
 @router.get("/api/mychart/hospitals")
 def hospitals(q: str = ""):
@@ -51,6 +99,12 @@ def connect(body: dict = Body(...), pid: int = Depends(current_profile)):
     hospital = next((h for h in _ask(epic.hospitals) if h["id"] == body.get("hospital")), None)
     if not hospital:
         raise HTTPException(400, "Pick a hospital from the list")
+    known = epic.knows(hospital["base"])        # better said here than by an error on the hospital's page
+    if known == "no":
+        raise HTTPException(409, f"{hospital['name']} doesn't know this MedVault yet. After registering with Epic that can take "
+                                 "up to two days. Try again later.")
+    if known == "address":
+        raise HTTPException(409, f"Epic has another return address for this MedVault. It has to be exactly {epic.return_url()}")
     state, verifier, zone = secrets.token_urlsafe(24), secrets.token_urlsafe(48), body.get("zone")
     url, token_url = _ask(lambda: epic.sign_in(hospital["base"], state, verifier))
     found(sync.begin(pid, hospital, zone[:60] if isinstance(zone, str) else "", state, verifier, token_url))

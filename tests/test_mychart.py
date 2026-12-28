@@ -37,6 +37,7 @@ class Hospital:
     def __init__(self):
         self.codes, self.tokens, self.keys, self.asked, self.registers, self.down = {}, set(), {}, [], True, False
         self.refuse, self.notes = set(), {"n1": "<html><style>p{}</style><p>Headaches &amp; nausea.</p><ul><li>Keep a diary</li></ul></html>"}
+        self.knows, self.returns = {"medvault-at-epic"}, epic.return_url()
         self.patient = {"resourceType": "Patient", "id": "P1", "birthDate": "2015-03-01", "name": [{"use": "official", "text": "Emma Test"}]}
         self.medicines = [("ibuprofen 200 mg tablet", "active", "2026-01-01"), ("amoxicillin 250 mg", "completed", "2025-02-01")]
 
@@ -51,14 +52,25 @@ class Hospital:
         self.tokens.add(t)
         return self.answer({"access_token": t, "token_type": "Bearer", "expires_in": 3600, "patient": "P1"})
 
-    def get(self, url, params=None, headers=None, timeout=None):
+    def get(self, url, params=None, headers=None, timeout=None, allow_redirects=True):
         if self.down:
             raise requests.ConnectionError()
+        if url.startswith((f"{OAUTH}/authorize?", "https://fhir.epic.com/authorize?")):
+            asked = {k: v[0] for k, v in parse_qs(urlsplit(url).query).items()}
+            if asked["client_id"] not in self.knows:
+                return self.answer(b"<title>OAuth2 Error</title>", kind="text/html")
+            r = self.answer(b"", 302)
+            r.headers["Location"] = f"https://north.example/login?ticket=1{'' if asked['redirect_uri'] == self.returns else '&error=4'}"
+            return r
+        if url == f"{epic.SANDBOX['base']}/.well-known/smart-configuration":
+            return self.answer({"authorization_endpoint": "https://fhir.epic.com/authorize", "token_endpoint": "https://fhir.epic.com/token"})
         if url == epic.HOSPITALS:
             return self.answer({"entry": [{"resource": {"id": "h1", "name": "North Health", "address": f"{BASE}/"}},
                                           {"resource": {"id": "h2", "name": "South Clinic", "address": "https://south.example/api/FHIR/R4"}}]})
         if url == f"{BASE}/.well-known/smart-configuration":
             return self.answer({"authorization_endpoint": f"{OAUTH}/authorize", "token_endpoint": f"{OAUTH}/token"})
+        if url.startswith("https://south.example/"):
+            raise requests.ConnectionError()
         assert url.startswith(BASE + "/"), url       # the token never goes anywhere else
         if headers["Authorization"].removeprefix("Bearer ") not in self.tokens:
             return self.answer({}, 401)
@@ -306,6 +318,42 @@ def test_without_a_number_from_epic(web, monkeypatch):
     assert not web.get("/api/mychart").json()["ready"] and web.get("/api/mychart/hospitals").json()["hospitals"] == []
     monkeypatch.setattr(config, "EPIC_SANDBOX_CLIENT_ID", "x")
     assert [h["id"] for h in web.get("/api/mychart/hospitals").json()["hospitals"]] == ["sandbox"]
+
+
+ID, ID2 = "d45049c3-3441-40ef-ab4d-b9cd86a17225", "11111111-2222-4333-8444-555555555555"
+
+
+def test_the_setup_saves_the_ids_and_sees_when_epic_knows_them(web, monkeypatch):
+    monkeypatch.setattr(config, "EPIC_CLIENT_ID", "")
+    assert web.get("/api/mychart/setup").json() == {w: {"id": "", "fixed": False, "known": None} for w in ("sandbox", "production")}
+    assert web.put("/api/mychart/setup", json={"sandbox": f" {ID.upper()} "}).status_code == 200
+    assert web.get("/api/mychart/setup").json()["sandbox"] == {"id": ID, "fixed": False, "known": "no"}
+    web.north.knows, web.north.returns = {ID, ID2}, "https://typo.example"
+    assert web.get("/api/mychart/setup").json()["sandbox"]["known"] == "address"
+    web.north.returns = epic.return_url()
+    assert web.get("/api/mychart/setup").json()["sandbox"]["known"] == "yes"
+    got = web.get("/api/mychart").json()
+    assert got["trying"] and not got["ready"]
+    web.put("/api/mychart/setup", json={"production": ID2})
+    production = web.get("/api/mychart/setup").json()["production"]       # the other hospital isn't there
+    assert (production["known"], production["yes"], production["asked"]) == ("yes", 1, 1) and web.get("/api/mychart").json()["ready"]
+    web.north.down = True
+    assert web.get("/api/mychart/setup").json()["sandbox"]["known"] == "unsure"
+
+
+def test_the_setup_refuses_what_isnt_an_id(web):
+    for body in ({"sandbox": "hello"}, {"sandbox": 5}, {"production": ID}):       # the last one is in the settings file
+        assert web.put("/api/mychart/setup", json=body).status_code == 400
+    assert web.put("/api/mychart/setup", json={"sandbox": ID}).status_code == 200
+    assert web.get("/api/mychart/setup").json()["production"]["fixed"]
+
+
+def test_a_hospital_that_doesnt_know_medvault_yet(web):
+    web.north.knows = set()
+    r = web.post("/api/mychart/connect", json={"hospital": "h1"})
+    assert r.status_code == 409 and "doesn't know this MedVault yet" in r.json()["detail"]
+    web.north.knows, web.north.returns = {"medvault-at-epic"}, "https://typo.example"
+    assert epic.return_url() in web.post("/api/mychart/connect", json={"hospital": "h1"}).json()["detail"]
 
 
 def test_a_link_out_of_the_hospital_is_not_followed():

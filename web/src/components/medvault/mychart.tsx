@@ -3,7 +3,7 @@
 // Connecting a person to their MyChart (medvault/mychart/api.py). The password is typed on the hospital's own page.
 
 import * as React from "react"
-import { CheckIcon, CopyIcon, ExternalLinkIcon, LinkIcon, Loader2Icon, RefreshCwIcon, UnlinkIcon } from "lucide-react"
+import { ExternalLinkIcon, LinkIcon, Loader2Icon, RefreshCwIcon, UnlinkIcon } from "lucide-react"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
@@ -11,6 +11,7 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { api, enc, isNotFound, post } from "@/lib/api"
 import { cn } from "@/lib/utils"
+import { MyChartSetup } from "./mychart-setup"
 import { usePeople } from "./people"
 
 type Link = {
@@ -22,27 +23,32 @@ type Link = {
 type State = {
   /** this server is registered with Epic */
   ready: boolean
+  /** and so far with its test hospital */
+  trying: boolean
   /** the hospital can't send the browser back here (no https): its last address gets pasted instead */
   paste: boolean
   return_url: string
   links: Link[]
 }
 type Back = { state: string; code: string; error: string }
+/** what the dialog shows: the hospitals, the test hospital straight away, or registering with Epic */
+type Show = "hospitals" | "try" | "setup"
 
 const failed = (e: unknown) => { toast.error((e as Error).message) }
 const fields = (q: URLSearchParams): Back => ({ state: q.get("state") || "", code: q.get("code") || "", error: q.get("error") || "" })
 
-/** what the hospital sent along, if the browser has just come back from there; only once */
-function cameBack(): Back | null {
+/** what the hospital sent along, if the browser has just come back from there; or "try" from the setup. Only once. */
+function cameBack(): Back | "try" | null {
   if (!location.hash.startsWith("#mychart?")) return null
-  const back = fields(new URLSearchParams(location.hash.slice("#mychart?".length)))
+  const q = new URLSearchParams(location.hash.slice("#mychart?".length))
   history.replaceState(null, "", location.pathname + location.search)
-  return back
+  return q.has("try") ? "try" : fields(q)
 }
 
 export function MyChart({ connecting, setConnecting, reload }: { connecting: boolean; setConnecting: (open: boolean) => void; reload: () => void }) {
-  const { person, pick } = usePeople()
+  const { me, person, pick } = usePeople()
   const [state, setState] = React.useState<State | null>(null)
+  const [show, setShow] = React.useState<Show | null>(null)     // null: whatever fits
   const [removing, setRemoving] = React.useState<Link | null>(null)
   const [busy, setBusy] = React.useState(false)
   const load = React.useCallback(() => api<State>("/api/mychart").then(setState).catch(failed), [])
@@ -66,8 +72,11 @@ export function MyChart({ connecting, setConnecting, reload }: { connecting: boo
   }, [person.id, pick, load])
   React.useEffect(() => {
     const back = cameBack()
-    if (back) finish(back).catch(failed)
-  }, [finish])
+    if (back === "try") queueMicrotask(() => { setShow("try"); setConnecting(true) })
+    else if (back) finish(back).catch(failed)
+  }, [finish, setConnecting])
+  const open = (o: boolean) => { setConnecting(o); if (!o) { setShow(null); void load() } }
+  const showing = show ?? (state?.ready || !me.server_owner ? "hospitals" : "setup")
 
   const act = async (what: () => Promise<unknown>) => {
     setBusy(true)
@@ -113,8 +122,11 @@ export function MyChart({ connecting, setConnecting, reload }: { connecting: boo
           ))}
         </div>
       )}
-      <Dialog open={connecting} onOpenChange={setConnecting}>
-        {connecting && state && <Connect state={state} name={person.name} finish={finish} close={() => setConnecting(false)} />}
+      <Dialog open={connecting} onOpenChange={open}>
+        {connecting && state && (showing === "setup"
+          ? <MyChartSetup returnUrl={state.return_url} connect={() => { void load(); setShow("hospitals") }} />
+          : <Connect key={showing} state={state} name={person.name} finish={finish} close={() => open(false)} trying={showing === "try"}
+              setup={me.server_owner ? () => setShow("setup") : undefined} />)}
       </Dialog>
       <Dialog open={!!removing} onOpenChange={(o) => !o && setRemoving(null)}>
         {removing && (
@@ -137,20 +149,26 @@ export function MyChart({ connecting, setConnecting, reload }: { connecting: boo
   )
 }
 
-function Connect({ state, name, finish, close }: { state: State; name: string; finish: (back: Back) => Promise<void>; close: () => void }) {
+function Connect({ state, name, finish, close, trying, setup }: {
+  state: State; name: string; finish: (back: Back) => Promise<void>; close: () => void
+  /** straight to Epic's test hospital */
+  trying: boolean
+  setup?: () => void
+}) {
   const [q, setQ] = React.useState("")
   const [found, setFound] = React.useState<{ hospitals: { id: string; name: string }[]; more: number } | null>(null)
   const [error, setError] = React.useState("")
   const [busy, setBusy] = React.useState("")
   const [url, setUrl] = React.useState("")          // of the hospital's sign-in, when its last address has to be pasted
   const [pasted, setPasted] = React.useState("")
+  const usable = state.ready || trying
   React.useEffect(() => {
-    if (!state.ready) return
+    if (!usable) return
     let now = true
     const t = setTimeout(() => api<NonNullable<typeof found>>(`/api/mychart/hospitals?q=${enc(q)}`)
       .then((f) => { if (now) { setFound(f); setError("") } }).catch((e) => { if (now) setError((e as Error).message) }), q ? 250 : 0)
     return () => { now = false; clearTimeout(t) }
-  }, [q, state.ready])
+  }, [q, usable])
 
   const connect = async (id: string) => {
     setBusy(id)
@@ -171,18 +189,16 @@ function Connect({ state, name, finish, close }: { state: State; name: string; f
     } catch (e) { failed(e); setBusy("") }
   }
 
-  if (!state.ready) {
+  if (!usable) {
     return (
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>Connect MyChart</DialogTitle>
           <DialogDescription>
-            Hospitals only talk to apps that Epic, the company behind MyChart, knows. Whoever runs this server registers MedVault there once, for
-            free. The README explains it under &quot;Connect MyChart&quot;. The address to give Epic is:
+            This MedVault isn&apos;t registered with Epic, the company behind MyChart, yet. Whoever runs this server does that once: MedVault guides
+            them through it when they press this same button. Until then, add the files you can download from MyChart.
           </DialogDescription>
         </DialogHeader>
-        <Copy text={state.return_url} />
-        <p className="text-sm text-muted-foreground">Until then, add the files you can download from MyChart.</p>
       </DialogContent>
     )
   }
@@ -222,29 +238,19 @@ function Connect({ state, name, finish, close }: { state: State; name: string; f
       <div className="grid max-h-[45vh] content-start gap-1 overflow-auto">
         {error ? <p className="text-sm text-destructive">{error}</p> : !found ? <Loader2Icon className="m-4 animate-spin justify-self-center text-muted-foreground" /> : (
           <>
-            {found.hospitals.map((h) => (
+            {found.hospitals.filter((h) => !trying || h.id === "sandbox").map((h) => (
               <Button key={h.id} variant="ghost" className="h-auto justify-start py-2 text-left whitespace-normal" disabled={!!busy} onClick={() => connect(h.id)}>
                 {busy === h.id && <Loader2Icon className="animate-spin" />}{h.name}
               </Button>
             ))}
-            {found.more > 0 && <p className="px-2.5 py-1 text-xs text-muted-foreground">And {found.more} more. Type part of the name.</p>}
+            {found.more > 0 && !trying && <p className="px-2.5 py-1 text-xs text-muted-foreground">And {found.more} more. Type part of the name.</p>}
             {!found.hospitals.length && (
               <p className="p-2.5 text-sm text-muted-foreground">Not found. Try the name of the health system it belongs to, as MyChart&apos;s sign-in page shows it.</p>
             )}
           </>
         )}
       </div>
+      {setup && <Button variant="link" className="justify-self-start px-0 text-muted-foreground" onClick={setup}>Registration with Epic</Button>}
     </DialogContent>
-  )
-}
-
-function Copy({ text }: { text: string }) {
-  const [copied, setCopied] = React.useState(false)
-  return (
-    <div className="flex min-w-0 items-center gap-2">
-      <code className="min-w-0 flex-1 rounded-md bg-muted px-2 py-1.5 text-xs break-all">{text}</code>
-      <Button size="icon-sm" variant="outline" aria-label="Copy" title="Copy"
-        onClick={() => navigator.clipboard.writeText(text).then(() => setCopied(true)).catch(failed)}>{copied ? <CheckIcon /> : <CopyIcon />}</Button>
-    </div>
   )
 }

@@ -26,7 +26,7 @@ from people import add_login, dump_all_tables, login_client, number_from, seed_p
 WORD, OTHER = "quimby", "zephyr"
 # These hold nothing of a person: who can sign in, who is signed in, and the counters that keep a number
 # from being used twice. (`removals` isn't here: it has to be empty again.)
-NOT_THEIRS = ("logins", "sessions", "sqlite_sequence")
+NOT_THEIRS = ("logins", "sessions", "settings", "sqlite_sequence")
 
 
 def _tables():

@@ -193,7 +193,7 @@ folder next to this README (copy very large collections there first).
 If the name or birth date on a disc isn't that of the person who is open, MedVault asks whose scans
 they are. A study that ended up with the wrong person can be moved with the button at its top right.
 
-**Health records** (sidebar): press **Connect MyChart** ([set it up once](#connect-mychart) first), or
+**Health records** (sidebar): press **Connect MyChart** ([more about it](#connect-mychart)), or
 **Add files**, or drop files on the page.
 - **With a file from MyChart or another patient portal:** sign in there in your browser, download your health summary or
   visit records, and add the ZIP or XML as it is. The menu is called something else at every hospital: look
@@ -327,32 +327,40 @@ any hospital that uses MyChart, and look for new ones every day. Everybody conne
 a child or parent they have access to. The password is typed on the hospital's own page; MedVault never sees it.
 
 Hospitals only talk to apps that Epic, the company behind MyChart, knows. So whoever runs this server
-registers it there once. It's free.
+registers their MedVault there once, for free. Press **Connect MyChart** and MedVault guides you through it:
 
-1. Make an account at [fhir.epic.com](https://fhir.epic.com/Developer/Index), then go to **My Apps** and create an app. Your
-   family sees its name when they connect. Application audience: **Patients**. Automatic client distribution: **USCDI v3**.
-2. Add these APIs, the **Read** and the **Search** of each, all **(R4)**, and no others: one that isn't in USCDI v3 stops most
-   hospitals from accepting the app.
+1. **Account:** you make an account on Epic's site for developers and accept its terms. MedVault can't do that for you.
+2. **Form:** MedVault gives you a button for your bookmarks bar that fills in Epic's form. You check the form and save it.
+3. **Test:** you paste the ID Epic gives you. MedVault watches until Epic's test hospital knows it (a few hours at most), and lets
+   you try everything with a made-up patient.
+4. **Go live:** you answer Epic's questions about how data is used, mark the app ready for production, and paste the second ID.
+   Hospitals learn about it within a day or two. After that, everybody here connects by themselves.
 
-       AllergyIntolerance (Patient Chart)        Immunization (Patient Chart)
-       Binary (Clinical Notes)                   MedicationRequest (Signed Medication Order)
-       Binary (Labs)                             Observation (Labs)
-       Condition (Problems)                      Observation (Vital Signs)
-       DiagnosticReport (Results)                Patient (Demographics)
-       DocumentReference (Clinical Notes)        Procedure (Orders)
-       Encounter (Patient Chart)                 Procedure (Surgeries)
+Everybody who runs their own MedVault registers their own: Epic asks that an app's ID isn't passed on. Don't put it in a public
+place such as GitHub.
 
-3. Endpoint URI: the address MedVault shows under **Health records → Connect MyChart**. It has to be the same letter by letter.
-4. Turn on **Can Register Dynamic Clients**, with **JWT Bearer**. That is what lets MedVault look for new records without
-   another sign-in. Leave **confidential client** off.
-5. Save. Then choose SMART on FHIR version **R4**, SMART scope version **v2** and **64-character-limited FHIR IDs**.
-6. Try it first: **Save & Ready for Sandbox** gives you a *non-production* client ID. Put it in `.env` (without Docker:
-   `config.env`) as `MEDVAULT_EPIC_SANDBOX_CLIENT_ID`, and restart MedVault (`docker compose up -d`). After a few hours at most,
-   connect **Epic's test hospital** with a person you add just for this. Epic's test patient signs in as `fhirjason` with
-   `epicepic1`.
-7. Fill in what is left of the form and mark the app **Ready for Production**. From then on only the endpoint URI can be changed.
-   Put the *production* client ID in `MEDVAULT_EPIC_CLIENT_ID` and restart. It can take up to two days until every hospital
-   knows it; until then its sign-in page shows an error.
+<details>
+<summary>By hand: what has to be on Epic's form</summary>
+
+- Application audience **Patients**, automatic client distribution **USCDI v3**.
+- These APIs, the **Read** and the **Search** of each, all **(R4)**, and no others: one that isn't in USCDI v3 stops most hospitals from
+  accepting the app.
+
+      AllergyIntolerance (Patient Chart)        Immunization (Patient Chart)
+      Binary (Clinical Notes)                   MedicationRequest (Signed Medication Order)
+      Binary (Labs)                             Observation (Labs)
+      Condition (Problems)                      Observation (Vital Signs)
+      DiagnosticReport (Results)                Patient (Demographics)
+      DocumentReference (Clinical Notes)        Procedure (Orders)
+      Encounter (Patient Chart)                 Procedure (Surgeries)
+
+- Endpoint URI: the address MedVault shows, letter by letter.
+- **Can Register Dynamic Clients** on, with **JWT Bearer**: that is what lets MedVault look for new records without another sign-in.
+  **Confidential client** off.
+- After saving: SMART on FHIR version **R4**, SMART scope version **v2**, **64-character-limited FHIR IDs**.
+- The IDs can also be set as `MEDVAULT_EPIC_SANDBOX_CLIENT_ID` and `MEDVAULT_EPIC_CLIENT_ID` in `.env` (without Docker: `config.env`).
+
+</details>
 
 The forms at Epic change now and then. [Mere Medical's guide](https://meremedical.co/docs/getting-started/epic-setup), for another
 self-hosted app, describes the same steps in more detail.

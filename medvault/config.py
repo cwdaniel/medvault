@@ -67,8 +67,8 @@ CLIENT_SECRET = _secret(_env("MEDVAULT_CLIENT_SECRET", ""), _env("MEDVAULT_CLIEN
 # Signed out after this long without use, and after this long in any case (at most 24 hours).
 SESSION_IDLE_MIN = _number(_env("MEDVAULT_SESSION_IDLE_MIN", "120"))
 SESSION_MAX_HOURS = _number(_env("MEDVAULT_SESSION_MAX_HOURS", "12"))
-# MyChart: MedVault's own numbers at Epic, from registering it at https://fhir.epic.com (see the README). The
-# sandbox one is for Epic's test hospital.
+# MyChart: MedVault's own IDs at Epic, one for real hospitals and one for Epic's test hospital. Normally empty: the setup
+# in the app (Health records, Connect MyChart) keeps them in the database. What is set here comes first.
 EPIC_CLIENT_ID = _env("MEDVAULT_EPIC_CLIENT_ID", "").strip()
 EPIC_SANDBOX_CLIENT_ID = _env("MEDVAULT_EPIC_SANDBOX_CLIENT_ID", "").strip()
 # Open the dashboard in a browser on start (off in Docker: there is no browser in a container).
