@@ -15,3 +15,6 @@ python-gdcm
 TotalSegmentator
 reportlab>=4.0
 pypdfium2>=4.30
+# connecting to MyChart
+PyJWT[crypto]>=2.8
+tzdata

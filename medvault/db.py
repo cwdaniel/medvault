@@ -141,7 +141,8 @@ CREATE TABLE IF NOT EXISTS record_files (    -- what health records came from, s
 CREATE TABLE IF NOT EXISTS records (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     profile_id    INTEGER,
-    file_id       INTEGER,       -- NULL = typed in
+    file_id       INTEGER,       -- NULL = typed in, or fetched
+    link_id       INTEGER,       -- the MyChart connection that brought it
     kind          TEXT,          -- records/store.py KINDS
     date          TEXT,          -- YYYY-MM-DD, or only as much of it as is known
     title         TEXT,
@@ -158,6 +159,27 @@ CREATE TABLE IF NOT EXISTS records (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS ix_records_key ON records(profile_id, key);
 CREATE INDEX IF NOT EXISTS ix_records_file ON records(file_id);
+CREATE TABLE IF NOT EXISTS mychart_links (   -- connections to a hospital's MyChart, see mychart/sync.py
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    profile_id    INTEGER,
+    hospital      TEXT,
+    base          TEXT,          -- the address of its server
+    token_url     TEXT,
+    zone          TEXT,          -- the time zone the patient's days are in
+    state         TEXT,          -- of a sign-in that isn't finished yet, and so is the verifier
+    verifier      TEXT,
+    patient       TEXT,          -- the hospital's number for whose records these are
+    patient_name  TEXT,
+    birth         TEXT,
+    client_id     TEXT DEFAULT '',           -- this connection's own; '' = its records could be read only once
+    private_key   TEXT DEFAULT '',
+    status        TEXT,
+    message       TEXT,
+    deleted       TEXT DEFAULT '',           -- keys of fetched records somebody deleted here, one per line
+    created_at    REAL,
+    tried_at      REAL,
+    synced_at     REAL
+);
 CREATE TABLE IF NOT EXISTS chat_messages (  -- general "Ask the AI" conversations
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     conv_id       INTEGER,
@@ -379,7 +401,8 @@ def add_columns(c):
     for table, extra in (("measurements", MEASUREMENT_EXTRA_COLS),
                          ("captures", CAPTURE_EXTRA_COLS),
                          ("chat_messages", CHAT_EXTRA_COLS),
-                         ("upload_batches", (("job_id", "INTEGER"),))):
+                         ("upload_batches", (("job_id", "INTEGER"),)),
+                         ("records", (("link_id", "INTEGER"),))):
         have = {r[1] for r in c.execute(f"PRAGMA table_info({table})")}
         for col, decl in extra:
             if col not in have:

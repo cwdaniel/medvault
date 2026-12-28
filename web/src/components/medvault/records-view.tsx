@@ -4,7 +4,7 @@
 // or something is typed in; the local AI reads the documents and can be asked about all of it.
 
 import * as React from "react"
-import { ActivityIcon, ChevronDownIcon, CircleAlertIcon, FileTextIcon, FlaskConicalIcon, Loader2Icon, PencilIcon, PillIcon, PlusIcon, ScanLineIcon, ScissorsIcon, SparklesIcon, StethoscopeIcon, SyringeIcon, Trash2Icon, UploadIcon } from "lucide-react"
+import { ActivityIcon, ChevronDownIcon, CircleAlertIcon, FileTextIcon, FlaskConicalIcon, LinkIcon, Loader2Icon, PencilIcon, PillIcon, PlusIcon, ScanLineIcon, ScissorsIcon, SparklesIcon, StethoscopeIcon, SyringeIcon, Trash2Icon, UploadIcon } from "lucide-react"
 import { toast } from "sonner"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -17,6 +17,7 @@ import { api, post, type Profile } from "@/lib/api"
 import { addFile, KIND, type HealthRecord, type RecordFile, type RecordKind, type Records } from "@/lib/records-api"
 import { cn } from "@/lib/utils"
 import { LabChart, plotted, Sparkline } from "./lab-chart"
+import { MyChart } from "./mychart"
 import { usePeople } from "./people"
 import { useMV } from "./store"
 
@@ -38,6 +39,7 @@ export function RecordsView() {
   const [open, setOpen] = React.useState<Open>(null)
   const [sending, setSending] = React.useState("")
   const [over, setOver] = React.useState(false)
+  const [connecting, setConnecting] = React.useState(false)
   const pick = React.useRef<HTMLInputElement>(null)
 
   const load = React.useCallback(() => api<Records>("/api/records").then(setAll).catch(failed), [])
@@ -82,12 +84,14 @@ export function RecordsView() {
             <p className="text-sm text-muted-foreground">{person.name}&apos;s visits, test results and documents, from every doctor.</p>
           </div>
           <Button variant="outline" onClick={() => setOpen({ add: "visit" })}><PlusIcon /> Write one down</Button>
+          <Button variant="outline" onClick={() => setConnecting(true)}><LinkIcon /> Connect MyChart</Button>
           <Button onClick={() => pick.current?.click()} disabled={!!sending}>
             {sending ? <Loader2Icon className="animate-spin" /> : <UploadIcon />} {sending || "Add files"}
           </Button>
           <input ref={pick} type="file" multiple hidden accept={ACCEPT} onChange={(e) => { void add([...(e.target.files || [])]); e.target.value = "" }} />
         </div>
 
+        <MyChart connecting={connecting} setConnecting={setConnecting} reload={load} />
         {!all ? <Loader2Icon className="m-auto animate-spin text-muted-foreground" />
           : !all.records.length && !all.files.length ? <HowTo />
           : (
@@ -116,7 +120,13 @@ function HowTo() {
   return (
     <div className="grid gap-4 rounded-lg border border-dashed p-5 text-sm leading-relaxed">
       <div>
-        <h3 className="font-semibold">From MyChart or another patient portal</h3>
+        <h3 className="font-semibold">Straight from MyChart</h3>
+        <p className="text-muted-foreground">
+          Press &quot;Connect MyChart&quot;, sign in at your hospital, and MedVault gets the visits, notes, results and medicines, and looks for new ones every day.
+        </p>
+      </div>
+      <div>
+        <h3 className="font-semibold">With a file from MyChart or another patient portal</h3>
         <p className="text-muted-foreground">
           Sign in there in your browser and look for a download of your health summary or visit records, often under Sharing Hub, Document Center or
           Health Summary. Then add the ZIP it gives you here as it is. The names differ from hospital to hospital. If it only offers a PDF, that works too.

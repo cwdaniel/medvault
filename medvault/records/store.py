@@ -59,10 +59,10 @@ def measured(data):
 
 # ---- in ------------------------------------------------------------------------------------------
 
-def _key(r):
+def key_of(r):
     kind, title, day = r["kind"], " ".join(r["title"].lower().split()), r["date"]
-    if kind == "visit" and r.get("id"):
-        return f"visit|{r['id']}"
+    if kind in ("visit", "note", "test") and r.get("id"):
+        return f"{kind}|{r['id']}"
     if kind in NUMBERS:
         return "|".join((kind, day, title, str(r["data"].get("value") or "").lower()))
     if kind in ("allergy", "condition"):
@@ -70,22 +70,22 @@ def _key(r):
     return "|".join((kind, day, title, *((r["doctor"].lower(),) if kind in ("visit", "note") else ())))
 
 
-def add(c, pid, r, file_id=None, asof="", by_ai=False):
+def add(c, pid, r, file_id=None, asof="", by_ai=False, link_id=None):
     """Store one record on the caller's connection. One that is there already is updated, unless what is there is
     newer or was changed by hand; nothing blank ever replaces something."""
     data = measured(r["data"]) if r["kind"] in NUMBERS else r["data"]
     now = time.time()
     texts = ", ".join(f"{k}=CASE WHEN excluded.{k}<>'' THEN excluded.{k} ELSE records.{k} END" for k in TEXTS)
     c.execute(
-        "INSERT INTO records (profile_id, file_id, kind, date, title, doctor, place, body, data, by_ai, edited, asof, "
-        "key, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,0,?,?,?,?) "
+        "INSERT INTO records (profile_id, file_id, link_id, kind, date, title, doctor, place, body, data, by_ai, edited, "
+        "asof, key, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,0,?,?,?,?) "
         f"ON CONFLICT (profile_id, key) DO UPDATE SET {texts}, asof=excluded.asof, updated_at=excluded.updated_at, "
         "data=json_patch(records.data, excluded.data), "
-        "by_ai=MIN(records.by_ai, excluded.by_ai), file_id=CASE WHEN excluded.body<>'' OR records.file_id IS NULL "
-        "THEN excluded.file_id ELSE records.file_id END "
+        "by_ai=MIN(records.by_ai, excluded.by_ai), file_id=CASE WHEN excluded.file_id IS NOT NULL AND (excluded.body<>'' "
+        "OR records.file_id IS NULL) THEN excluded.file_id ELSE records.file_id END "
         "WHERE records.edited=0 AND excluded.asof>=records.asof AND excluded.by_ai<=records.by_ai",
-        (pid, file_id, r["kind"], r["date"], r["title"], r["doctor"], r["place"], r["body"],
-         json.dumps(data, ensure_ascii=False), int(by_ai), asof, _key(r), now, now))
+        (pid, file_id, link_id, r["kind"], r["date"], r["title"], r["doctor"], r["place"], r["body"],
+         json.dumps(data, ensure_ascii=False), int(by_ai), asof, key_of(r), now, now))
 
 
 def add_file(pid, name, kind, sha, content, *, text="", status="done", then=None):
@@ -122,7 +122,7 @@ def _row(r):
     return r
 
 
-_SHOWN = "id, file_id, kind, date, title, doctor, place, data, by_ai, asof"
+_SHOWN = "id, file_id, link_id, kind, date, title, doctor, place, data, by_ai, asof"
 
 
 def get(record_id):
@@ -221,6 +221,15 @@ def change(record_id, texts, data=None):
         return True
 
 
+def delete(record_id):
+    """One record. The connection it came from is told, or it would be back tomorrow."""
+    with db.conn() as c:
+        c.execute("BEGIN IMMEDIATE")
+        c.execute("UPDATE mychart_links SET deleted = deleted || (SELECT key FROM records WHERE id=?1) || char(10) "
+                  "WHERE id = (SELECT link_id FROM records WHERE id=?1)", (record_id,))
+        c.execute("DELETE FROM records WHERE id=?", (record_id,))
+
+
 def delete_file(file_id):
     """The original and everything that came from it."""
     with removal.delete() as (c, gone):
@@ -232,6 +241,6 @@ def delete_file(file_id):
 def delete_for_profile(c, pid):
     """Every row, on the caller's connection. Returns the files that go with them."""
     gone = [p for (fid,) in c.execute("SELECT id FROM record_files WHERE profile_id=?", (pid,)) for p in folder().glob(f"{fid}.*")]
-    for table in ("records", "record_files"):
+    for table in ("records", "record_files", "mychart_links"):
         c.execute(f"DELETE FROM {table} WHERE profile_id=?", (pid,))
     return gone

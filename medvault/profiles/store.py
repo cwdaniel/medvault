@@ -56,6 +56,17 @@ def set_info(pid, values):
     return True
 
 
+def somebody_else(pid, name, birth):
+    """Records say who they are about. The question to ask before they go to this person, or None if it is them."""
+    born = get_info(pid)["dob"]
+    person = (get_profile(pid) or {}).get("name") or ""
+    same = birth == born if born and birth else any(w in name.lower().replace(",", " ").split() for w in person.lower().split())
+    if same or not name:
+        return None
+    return (f"These records are about {name}{f', born {birth}' if birth else ''}. "
+            f"Add them to the records of {person or 'this person'}?")
+
+
 def fill_in_birth_date(pid, dob):
     """Unless they have one. One statement, so nothing typed in at this moment is lost."""
     db.execute("INSERT INTO profile_info(profile_id, key, value) SELECT id, 'dob', ? FROM profiles WHERE id=? "

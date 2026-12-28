@@ -147,8 +147,9 @@ export const setPerson = (id: number | null) => { person = id }
  * when nobody is signed in (any more). */
 export async function request(url: string, opts: RequestInit = {}): Promise<Response> {
   const headers = new Headers(opts.headers)
-  // the list of people, and what is done to one of them, isn't about whoever is open
-  if (person != null && !/^\/api\/(me|profiles|sign-out)\b/.test(url)) headers.set("X-Profile", String(person))
+  // the list of people, what is done to one of them, and a sign-in that knows itself who it is for aren't about
+  // whoever is open
+  if (person != null && !/^\/api\/(me|profiles|sign-out|mychart\/finish)\b/.test(url)) headers.set("X-Profile", String(person))
   const r = await fetch(url, { ...opts, headers })
   if (r.status === 401) location.assign(new URL(`/login?next=${encodeURIComponent(location.pathname + location.search + location.hash)}`, location.origin))
   return r

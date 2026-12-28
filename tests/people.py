@@ -50,7 +50,8 @@ def number_from(first):
     """Every kind of record gets numbers of its own from here on (reports from first + 100, items
     from first + 200 ...), so a number looked up as the wrong kind of record finds nothing."""
     tables = ("profiles", "reports", "report_items", "compare_sets", "tags", "measurements",
-              "saved_views", "captures", "chats", "jobs", "profile_shares", "visits", "records", "record_files")
+              "saved_views", "captures", "chats", "jobs", "profile_shares", "visits", "records", "record_files",
+              "mychart_links")
     with db.conn() as c:
         for n, table in enumerate(tables):
             c.execute("DELETE FROM sqlite_sequence WHERE name=?", (table,))
@@ -127,6 +128,10 @@ def seed_profile(login_id, word, shared_with=None):
         record_store.add(c, pid, {"kind": "visit", "title": f"{word} visit", "date": "2025-01-01", "doctor": word, "place": word,
                                   "body": f"{word} said", "data": {"about": [word]}}, fid)
     v["record_file"] = record_store.add_file(pid, f"{word}.txt", "txt", word, f"{word} letter".encode(), text=f"{word} letter", then=keep)
+    v["mychart_state"] = f"{word}-state"
+    v["mychart_link"] = db.insert_for_profile("mychart_links", {
+        "profile_id": pid, "hospital": f"{word} hospital", "base": "https://hospital.example/api/FHIR/R4", "state": v["mychart_state"],
+        "patient_name": word, "private_key": word, "status": "done", "message": "", "created_at": 1, "tried_at": 1})
     v["record"] = db.one("SELECT id FROM records WHERE profile_id=?", (pid,))["id"]
     v["job"] = db.new_job("import", f"{word} disc", f"Reading {word}", profile_id=pid)
     v["upload"] = f"{pid:032x}"

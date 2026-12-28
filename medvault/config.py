@@ -67,6 +67,10 @@ CLIENT_SECRET = _secret(_env("MEDVAULT_CLIENT_SECRET", ""), _env("MEDVAULT_CLIEN
 # Signed out after this long without use, and after this long in any case (at most 24 hours).
 SESSION_IDLE_MIN = _number(_env("MEDVAULT_SESSION_IDLE_MIN", "120"))
 SESSION_MAX_HOURS = _number(_env("MEDVAULT_SESSION_MAX_HOURS", "12"))
+# MyChart: MedVault's own numbers at Epic, from registering it at https://fhir.epic.com (see the README). The
+# sandbox one is for Epic's test hospital.
+EPIC_CLIENT_ID = _env("MEDVAULT_EPIC_CLIENT_ID", "").strip()
+EPIC_SANDBOX_CLIENT_ID = _env("MEDVAULT_EPIC_SANDBOX_CLIENT_ID", "").strip()
 # Open the dashboard in a browser on start (off in Docker: there is no browser in a container).
 OPEN_BROWSER = _env("MEDVAULT_OPEN_BROWSER", "1") == "1"
 # Folders the Import dialog's Browse list starts from (comma list). Empty = this PC's drives.

@@ -5,6 +5,8 @@ export type RecordKind = "visit" | "note" | "lab" | "test" | "procedure" | "vacc
 
 export type HealthRecord = {
   id: number; file_id: number | null; kind: RecordKind
+  /** the MyChart connection that brought it */
+  link_id: number | null
   /** YYYY-MM-DD, or only as much of it as is known */
   date: string
   title: string; doctor: string; place: string

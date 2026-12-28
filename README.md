@@ -13,8 +13,8 @@ opens them in one dashboard in your browser, and has AI look them over:
   click to name structures.
 - **One viewer for everything**: CT, MRI, X-ray and fluoroscopy (e.g. swallow study) cine
   loops. No more per-CD viewer programs.
-- **Health records**: visits, blood tests, reports and letters from every doctor in one place, from a
-  MyChart download, PDFs or photos. The local AI reads them and answers questions about them.
+- **Health records**: visits, blood tests, reports and letters from every doctor in one place, straight
+  from MyChart, or from downloads, PDFs and photos. The local AI reads them and answers questions about them.
 - **Prepare for a visit**: describe what's going on in your own words, and the local AI turns it
   into one page your doctor can read quickly.
 - **For the whole family**: everybody has their own records, behind a login
@@ -193,8 +193,9 @@ folder next to this README (copy very large collections there first).
 If the name or birth date on a disc isn't that of the person who is open, MedVault asks whose scans
 they are. A study that ended up with the wrong person can be moved with the button at its top right.
 
-**Health records** (sidebar): press **Add files**, or drop files on the page.
-- **From MyChart or another patient portal:** sign in there in your browser, download your health summary or
+**Health records** (sidebar): press **Connect MyChart** ([set it up once](#connect-mychart) first), or
+**Add files**, or drop files on the page.
+- **With a file from MyChart or another patient portal:** sign in there in your browser, download your health summary or
   visit records, and add the ZIP or XML as it is. The menu is called something else at every hospital: look
   under Sharing Hub, Document Center or Health Summary. MedVault reads visits, notes, lab results,
   medicines, allergies, conditions, procedures and vaccines straight from the file, without the AI. A newer
@@ -207,8 +208,8 @@ they are. A study that ended up with the wrong person can be moved with the butt
 
 **Lab results** shows every test over time with its normal range. **Medicines and conditions** offers to copy
 what the files say into **Health info**. The Assistant can look all of it up: "what did the cardiologist say
-in March?", "how has my cholesterol changed?". MedVault doesn't connect to a hospital by itself: nothing is
-fetched, and nothing is sent.
+in March?", "how has my cholesterol changed?". MedVault only talks to the hospitals you connect, and only reads
+there: nothing about you is sent to them or to anybody else.
 
 **Prepare for a visit** (sidebar): write what's going on the way you'd say it, and press **Write the
 page**. The AI only puts your words in order: main concern, details, what you tried, your questions. It
@@ -318,6 +319,56 @@ MedVault can line up the same kind of scan from different dates (for example a b
 **AI comparison.** **Compare with AI** asks the local vision model to describe the two images. It is a description, not a diagnosis, and it can be wrong.
 
 **Add slices and export the PDF.** Write an optional note, then press **Add to report**: pick a report or start a new one. Open **Reports** in the sidebar to see your report: edit the title and "About this appointment / my questions", add notes, reorder or remove slices, then press **Download PDF**. The PDF has a cover page (the studies and scanners compared), one block per slice, a colour legend on difference pictures, and a footer on every page. Nothing leaves your PC except the file you download and hand over yourself.
+
+## Connect MyChart
+
+MedVault can get visits, notes, results, medicines, allergies, conditions, vaccines and procedures straight from
+any hospital that uses MyChart, and look for new ones every day. Everybody connects their own MyChart, or that of
+a child or parent they have access to. The password is typed on the hospital's own page; MedVault never sees it.
+
+Hospitals only talk to apps that Epic, the company behind MyChart, knows. So whoever runs this server
+registers it there once. It's free.
+
+1. Make an account at [fhir.epic.com](https://fhir.epic.com/Developer/Index), then go to **My Apps** and create an app. Your
+   family sees its name when they connect. Application audience: **Patients**. Automatic client distribution: **USCDI v3**.
+2. Add these APIs, the **Read** and the **Search** of each, all **(R4)**, and no others: one that isn't in USCDI v3 stops most
+   hospitals from accepting the app.
+
+       AllergyIntolerance (Patient Chart)        Immunization (Patient Chart)
+       Binary (Clinical Notes)                   MedicationRequest (Signed Medication Order)
+       Binary (Labs)                             Observation (Labs)
+       Condition (Problems)                      Observation (Vital Signs)
+       DiagnosticReport (Results)                Patient (Demographics)
+       DocumentReference (Clinical Notes)        Procedure (Orders)
+       Encounter (Patient Chart)                 Procedure (Surgeries)
+
+3. Endpoint URI: the address MedVault shows under **Health records → Connect MyChart**. It has to be the same letter by letter.
+4. Turn on **Can Register Dynamic Clients**, with **JWT Bearer**. That is what lets MedVault look for new records without
+   another sign-in. Leave **confidential client** off.
+5. Save. Then choose SMART on FHIR version **R4**, SMART scope version **v2** and **64-character-limited FHIR IDs**.
+6. Try it first: **Save & Ready for Sandbox** gives you a *non-production* client ID. Put it in `.env` (without Docker:
+   `config.env`) as `MEDVAULT_EPIC_SANDBOX_CLIENT_ID`, and restart MedVault (`docker compose up -d`). After a few hours at most,
+   connect **Epic's test hospital** with a person you add just for this. Epic's test patient signs in as `fhirjason` with
+   `epicepic1`.
+7. Fill in what is left of the form and mark the app **Ready for Production**. From then on only the endpoint URI can be changed.
+   Put the *production* client ID in `MEDVAULT_EPIC_CLIENT_ID` and restart. It can take up to two days until every hospital
+   knows it; until then its sign-in page shows an error.
+
+The forms at Epic change now and then. [Mere Medical's guide](https://meremedical.co/docs/getting-started/epic-setup), for another
+self-hosted app, describes the same steps in more detail.
+
+- **Without an https address** (`MEDVAULT_PUBLIC_URL`) the hospital can't send your browser back to MedVault. Connecting still works:
+  the last page doesn't open, and you paste its address into MedVault.
+- When MyChart asks how long to allow access, the longest choice means the fewest sign-ins. When it has run out, MedVault says so.
+- Some hospitals only allow one look per sign-in. MedVault then says **Connect again** instead of **Check now**.
+- What you change or delete in MedVault stays that way; nothing is changed at the hospital.
+- **Disconnect** forgets the connection, and deletes what came from it if you want. To take the permission back at the hospital
+  too, remove the app in MyChart under linked apps.
+- Each connection has its own key, stored in `medvault.db`. Whoever has a copy of that file or of a backup can read these
+  records at the hospital until you take the permission back.
+- Scans aren't part of this: download them from MyChart and add the ZIP.
+
+---
 
 ## Files and settings
 

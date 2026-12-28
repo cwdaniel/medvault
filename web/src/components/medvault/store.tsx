@@ -448,7 +448,7 @@ export function MVProvider({ children }: { children: React.ReactNode }) {
       const [head, id] = h.slice(1).split("/")
       if (h === "#chat") { started.current = true; openChat() }
       else if (h === "#questions") { started.current = true; openQuestions() }
-      else if (h === "#records") { started.current = true; openRecords() }
+      else if (h === "#records" || h.startsWith("#mychart?")) { started.current = true; openRecords() }
       else if (head === "visits") { started.current = true; openVisits(num(id)) }
       else if (head === "compare") { started.current = true; openCompare(num(id)) }
       else if (head === "report" || head === "reports") { started.current = true; openReport(num(id)) }

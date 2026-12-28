@@ -29,12 +29,14 @@ _PROFILE_OF = {
     "visit": "SELECT profile_id FROM visits WHERE id=?",
     "record": "SELECT profile_id FROM records WHERE id=?",
     "record_file": "SELECT profile_id FROM record_files WHERE id=?",
+    "mychart_link": "SELECT profile_id FROM mychart_links WHERE id=?",
+    "mychart_state": "SELECT profile_id FROM mychart_links WHERE state=?",
     "job": "SELECT profile_id FROM jobs WHERE id=?",
     "upload": "SELECT profile_id FROM upload_batches WHERE id=?",
     "share": "SELECT profile_id FROM profile_shares WHERE id=?",
     "profile": "SELECT id FROM profiles WHERE id=?",
 }
-_TEXT = ("study", "series", "upload")     # the rest are numbered
+_TEXT = ("study", "series", "upload", "mychart_state")     # the rest are numbered
 
 
 def readings(kind, value):

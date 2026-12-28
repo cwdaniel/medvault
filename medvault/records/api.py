@@ -167,14 +167,10 @@ def _store(files, pid, anyway):
 
 def _is_theirs(docs, pid):
     """A summary says who it is about. Ask before somebody's records go to another person of the family."""
-    born = profile_store.get_info(pid)["dob"]
-    person = (profile_store.get_profile(pid) or {}).get("name") or ""
     for doc in docs:
-        same = doc["birth"] == born if born and doc["birth"] else any(
-            w in doc["name"].lower().split() for w in person.lower().split())
-        if doc["name"] and not same:
-            who = f"{doc['name']}, born {doc['birth']}" if doc["birth"] else doc["name"]
-            raise HTTPException(409, f"This file is about {who}. Add it to the records of {person or 'this person'}?")
+        question = profile_store.somebody_else(pid, doc["name"], doc["birth"])
+        if question:
+            raise HTTPException(409, question)
 
 
 @router.get("/files/{file_id}")
@@ -277,5 +273,5 @@ def save(record_id: int, body: dict = Body(...)):
 
 @router.delete("/{record_id}")
 def delete(record_id: int):
-    db.execute("DELETE FROM records WHERE id=?", (record_id,))
+    store.delete(record_id)
     return {"ok": True}

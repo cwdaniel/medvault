@@ -15,6 +15,7 @@ from fastapi import routing
 from conftest import phantom, write_series
 from medvault import analysis, app as medapp, config, db, imaging, jobs, ollama_client, synthseg
 from medvault.compare import prepare
+from medvault.mychart import epic, sync as mychart
 from medvault.profiles import guard
 from medvault.profiles.disc import Patient
 from medvault.profiles.guard import MULTI_PROFILE, PUBLIC_ROUTES, SIGNED_IN_ONLY
@@ -41,7 +42,7 @@ def _ask(names, **parts):
 
 IDS = ("profile", "study", "series", "old_study", "old_series", "compare_set", "tag", "measurement",
        "view", "capture", "report", "report_item", "chat", "job", "upload", "share", "visit",
-       "record", "record_file")
+       "record", "record_file", "mychart_link", "mychart_state")
 SERIES, STUDY, SET, PERSON = {"uid": "series"}, {"uid": "study"}, {"set_id": "compare_set"}, {"pid": "profile"}
 EARLIER = {"params": lambda v: {"earlier": v["old_series"], "i": 5}}
 PNG = {"content": lambda v: PICTURE, "headers": lambda v: {"content-type": "image/png"}}
@@ -60,6 +61,12 @@ CASES = {
     ("DELETE", "/api/chats/{conv_id}"): _path(conv_id="chat"),
     ("POST", "/api/chat"): lambda v: {"json": {"conv_id": v["chat"], "message": "hi"}},
     ("GET", "/api/jobs"): lambda v: {},
+    ("GET", "/api/mychart"): lambda v: {},
+    ("GET", "/api/mychart/hospitals"): lambda v: {},
+    ("POST", "/api/mychart/connect"): lambda v: {"json": {"hospital": "none"}},
+    ("POST", "/api/mychart/finish"): lambda v: {"json": {"state": v["mychart_state"], "code": "c"}},
+    ("POST", "/api/mychart/{link_id}/fetch"): _path(link_id="mychart_link"),
+    ("DELETE", "/api/mychart/{link_id}"): _path(link_id="mychart_link"),
     ("GET", "/api/records"): lambda v: {},
     ("POST", "/api/records"): lambda v: {"json": {"kind": "visit", "title": "x"}},
     ("GET", "/api/records/{record_id}"): _path(record_id="record"),
@@ -312,6 +319,10 @@ def two_logins(prepared, monkeypatch):
     monkeypatch.setattr(analysis, "can_segment_mr", lambda row: None)
     monkeypatch.setattr(synthseg, "why_not", lambda row: None)
     monkeypatch.setattr(synthseg, "available", lambda fresh=True: True)
+    monkeypatch.setattr(epic, "hospitals", lambda: [{"id": "none", "name": "Hospital", "base": "https://hospital.example"}])
+    monkeypatch.setattr(epic, "sign_in", lambda *a: ("https://hospital.example/authorize", "https://hospital.example/token"))
+    monkeypatch.setattr(mychart, "finish", lambda *a: ({"profile_id": 1, "hospital": "Hospital"}, None))
+    monkeypatch.setattr(mychart, "_q", jobs.queue.Queue())
     for name in ("_import_q", "_ai_q", "_compare_q", "_mesh_q"):
         monkeypatch.setattr(jobs, name, jobs.queue.Queue())
     for name in ("_mr_pending", "_ss_pending", "_mesh_pending"):

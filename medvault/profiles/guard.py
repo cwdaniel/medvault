@@ -16,6 +16,7 @@ from .access import Viewer
 
 # Anybody may ask these, signed in or not.
 PUBLIC_ROUTES = {("GET", "/"), ("GET", "/api/health"), ("GET", "/login"), ("GET", "/auth/medvault/callback"),
+                 ("GET", "/mychart/callback"),      # only sends the browser on; /api/mychart/finish does the rest
                  ("GET", "/auth/{path:path}"), ("POST", "/auth/{path:path}")}
 # These need a login but no profile, and nothing in the request is checked: they say nothing about any
 # person, or (/api/me) only about those the login may open. /api/folders shows folders on the server, and
@@ -33,7 +34,8 @@ FILE_BODIES = {("PUT", "/api/uploads/{bid}/files"), ("POST", "/api/captures"), (
 # study under /api/studies/ and a series everywhere else:
 PATH = {"conv_id": "chat", "set_id": "compare_set", "rid": "report", "iid": "report_item",
         "mid": "measurement", "tag_id": "tag", "vid": "view", "cid": "capture", "bid": "upload",
-        "job_id": "job", "visit_id": "visit", "record_id": "record", "file_id": "record_file", "pid": "profile", "share_id": "share"}
+        "job_id": "job", "visit_id": "visit", "record_id": "record", "file_id": "record_file",
+        "link_id": "mychart_link", "pid": "profile", "share_id": "share"}
 # In the query, at the top of a JSON body, and in the body's "context" (what is on screen):
 FIELDS = {"study_uid": "study", "series_uid": "series", "series": "series", "earlier": "series",
           "reference_series_uid": "series", "target_series_uid": "series", "series_uids": "series",
@@ -42,7 +44,7 @@ FIELDS = {"study_uid": "study", "series_uid": "series", "series": "series", "ear
           "conv_id": "chat", "item_ids": "report_item", "share_id": "share"}
 # Names that mean something at one address only.
 ROUTE_FIELDS = {"/api/tags/order": {"ids": "tag"}, "/api/imports/{job_id}/answer": {"answers": "profile"},
-                "/api/studies/{uid}/move": {"profile_id": "profile"}}
+                "/api/studies/{uid}/move": {"profile_id": "profile"}, "/api/mychart/finish": {"state": "mychart_state"}}
 
 # 18 digits is the most that still fits in the database's integers
 _ID = re.compile(r"[0-9]{1,18}")
