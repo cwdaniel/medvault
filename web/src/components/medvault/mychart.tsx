@@ -213,9 +213,10 @@ function Connect({ state, name, finish, close, trying, setup }: {
           <Button nativeButton={false} className="justify-self-start" render={<a href={url} target="_blank" rel="noopener noreferrer" />}><ExternalLinkIcon /> Open the sign-in page</Button>
           <p>Sign in, pick {name} if it asks whose records to share, and allow access for as long as you can.</p>
           <p>
-            At the end that tab shows a page that can&apos;t be opened. That&apos;s expected: this MedVault has no https address for the hospital to
-            return to. Copy the whole address of that page and paste it here:
+            At the end that tab shows an error such as &quot;This site can&apos;t provide a secure connection&quot;. That&apos;s expected, and you&apos;re
+            nearly done: in its address bar, change <b>https</b> at the start to <b>http</b> and press Enter. MedVault opens and does the rest.
           </p>
+          <p className="text-muted-foreground">If that doesn&apos;t work, for example on another device, copy the whole address of that page and paste it here:</p>
           <div className="grid gap-1.5">
             <Label htmlFor="mv-mychart-back">Address of that page</Label>
             <Input id="mv-mychart-back" value={pasted} onChange={(e) => setPasted(e.target.value)} autoComplete="off" placeholder={`${state.return_url}?code=`} />

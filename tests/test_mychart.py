@@ -320,6 +320,12 @@ def test_without_a_number_from_epic(web, monkeypatch):
     assert [h["id"] for h in web.get("/api/mychart/hospitals").json()["hospitals"]] == ["sandbox"]
 
 
+def test_the_last_page_opened_with_http_goes_on_to_medvault(web):
+    """What changing https to http in the browser's address bar comes down to."""
+    r = web.get("/mychart/callback?code=abc&state=xyz", headers={"Host": "localhost:8765"}, follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"].startswith(f"{config.PUBLIC_URL}/#mychart?code=abc&state=xyz")
+
+
 ID, ID2 = "d45049c3-3441-40ef-ab4d-b9cd86a17225", "11111111-2222-4333-8444-555555555555"
 
 

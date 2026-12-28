@@ -370,7 +370,8 @@ The forms at Epic change now and then. [Mere Medical's guide](https://meremedica
 self-hosted app, describes the same steps in more detail.
 
 - **Without an https address** (`MEDVAULT_PUBLIC_URL`) the hospital can't send your browser back to MedVault. Connecting still works:
-  the last page doesn't open, and you paste its address into MedVault.
+  the last page shows an error such as "This site can't provide a secure connection". In its address bar, change `https` to `http`
+  and press Enter, or paste its address into MedVault.
 - When MyChart asks how long to allow access, the longest choice means the fewest sign-ins. When it has run out, MedVault says so.
 - Some hospitals only allow one look per sign-in. MedVault then says **Connect again** instead of **Check now**.
 - What you change or delete in MedVault stays that way; nothing is changed at the hospital.
