@@ -336,7 +336,10 @@ registers their MedVault there once, for free. Press **Connect MyChart** and Med
 3. **Test:** you paste the ID Epic gives you. MedVault watches until Epic's test hospital knows it (a few hours at most), and lets
    you try everything with a made-up patient.
 4. **Go live:** you answer Epic's questions about how data is used, mark the app ready for production, and paste the second ID.
-   Hospitals learn about it within a day or two. After that, everybody here connects by themselves.
+   After that, everybody here connects by themselves.
+
+**It isn't instant.** After the last step, each hospital takes up to two days to learn your MedVault's ID. Pick the ones you use right
+away: MedVault checks them every half hour and tells you in the app when each one is ready to connect.
 
 Everybody who runs their own MedVault registers their own: Epic asks that an app's ID isn't passed on. Don't put it in a public
 place such as GitHub.

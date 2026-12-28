@@ -354,10 +354,27 @@ def test_the_setup_refuses_what_isnt_an_id(web):
     assert web.get("/api/mychart/setup").json()["production"]["fixed"]
 
 
-def test_a_hospital_that_doesnt_know_medvault_yet(web):
+def test_a_hospital_that_isnt_ready_yet_is_watched_until_it_is(web):
     web.north.knows = set()
-    r = web.post("/api/mychart/connect", json={"hospital": "h1"})
-    assert r.status_code == 409 and "doesn't know this MedVault yet" in r.json()["detail"]
+    for _ in range(2):      # picking it twice is waiting for it once
+        assert web.post("/api/mychart/connect", json={"hospital": "h1"}).json() == {"waiting": True}
+    link, = web.get("/api/mychart").json()["links"]
+    assert (link["hospital"], link["status"]) == ("North Health", "waiting")
+    assert sync.waiting() == [] and sync.waiting(time.time() + sync.LOOK_S + 1) == [link["id"]] and sync.due() == []
+    look = lambda: web.post(f"/api/mychart/{link['id']}/fetch", json={}).status_code == 200 and web.get("/api/mychart").json()["links"][0]
+    assert look()["message"] == sync.NOT_YET
+    db.execute("UPDATE mychart_links SET created_at=created_at-3*86400")
+    assert "Ready for Production" in look()["message"] and epic.return_url() in look()["message"]
+    web.north.down = True
+    assert look()["status"] == "waiting"
+    web.north.down, web.north.knows = False, {"medvault-at-epic"}
+    assert look()["status"] == "ready"
+    assert "url" in web.post("/api/mychart/connect", json={"hospital": link["base"]}).json()      # the button next to it
+    web.connect()
+    assert [x["status"] for x in web.get("/api/mychart").json()["links"]] == ["done"]
+
+
+def test_a_wrong_return_address_is_said(web):
     web.north.knows, web.north.returns = {"medvault-at-epic"}, "https://typo.example"
     assert epic.return_url() in web.post("/api/mychart/connect", json={"hospital": "h1"}).json()["detail"]
 

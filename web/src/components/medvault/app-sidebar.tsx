@@ -6,12 +6,13 @@ import * as React from "react"
 import { ClipboardListIcon, Columns2Icon, FileTextIcon, FolderHeartIcon, FolderOpenIcon, HeartPulseIcon, MessageCircleQuestionMarkIcon, MessageSquareTextIcon, ScanLineIcon, LoaderIcon, CircleAlertIcon, CheckIcon } from "lucide-react"
 import {
   Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupContent, SidebarGroupLabel,
-  SidebarHeader, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarRail, useSidebar,
+  SidebarHeader, SidebarMenu, SidebarMenuBadge, SidebarMenuButton, SidebarMenuItem, SidebarRail, useSidebar,
 } from "@/components/ui/sidebar"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { fmtDate } from "@/lib/api"
 import { cn } from "@/lib/utils"
+import { useReadyHospitals } from "./mychart-news"
 import { Account, PersonSwitcher } from "./people"
 import { useMV } from "./store"
 
@@ -20,6 +21,7 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
   // on a phone the sidebar is a sheet over the page: close it once something is picked, or the
   // study / view that just opened stays hidden behind it
   const { isMobile, setOpenMobile } = useSidebar()
+  const ready = useReadyHospitals()
   const go = (f: () => unknown) => () => { f(); if (isMobile) setOpenMobile(false) }
   return (
     <Sidebar collapsible="offcanvas" {...props}>
@@ -49,6 +51,7 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
                   tooltip="Visits, lab results, tests and documents from every doctor">
                   <FolderHeartIcon /> <span>Health records</span>
                 </SidebarMenuButton>
+                {ready > 0 && <SidebarMenuBadge className="bg-ok/15 text-ok" title="Hospitals you can connect now">{ready}</SidebarMenuBadge>}
               </SidebarMenuItem>
               <SidebarMenuItem>
                 <SidebarMenuButton isActive={view.kind === "visits"} onClick={go(() => openVisits())}

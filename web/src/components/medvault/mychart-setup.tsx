@@ -40,7 +40,7 @@ const Out = ({ to, children }: { to: string; children: React.ReactNode }) => (
 )
 
 export function MyChartSetup({ returnUrl, connect }: { returnUrl: string; connect: () => void }) {
-  const { reload, pick, person } = usePeople()
+  const { reload, pick } = usePeople()
   const [setup, setSetup] = React.useState<Setup | null>(null)
   const [step, setStep] = React.useState<number | null>(null)
   const [error, setError] = React.useState("")
@@ -79,7 +79,8 @@ export function MyChartSetup({ returnUrl, connect }: { returnUrl: string; connec
         <DialogTitle>Set up MyChart</DialogTitle>
         <DialogDescription>
           Hospitals only talk to apps that Epic, the company behind MyChart, knows. You register your MedVault there once, for free, and then
-          everybody here can connect their own MyChart.
+          everybody here can connect their own MyChart. It isn&apos;t instant: after the last step, each hospital takes up to two days to learn
+          your MedVault&apos;s ID. MedVault watches yours and tells you when it&apos;s ready.
         </DialogDescription>
       </DialogHeader>
       <ol className="flex flex-wrap gap-1.5">
@@ -164,7 +165,7 @@ export function MyChartSetup({ returnUrl, connect }: { returnUrl: string; connec
               </p>
               <EpicId key={setup.production.id} label="Production client ID" now={setup.production} busy={busy} save={(id) => save("production", id)} />
               <Says known={setup.production.known} returnUrl={returnUrl}
-                yes={`${setup.production.yes} of the ${setup.production.asked} hospitals MedVault just asked know it.${setup.production.yes === setup.production.asked ? "" : " The others follow within a day or two."}`}
+                yes={`${setup.production.yes} of the ${setup.production.asked} hospitals MedVault just asked know it.${setup.production.yes === setup.production.asked ? "" : " The others follow within a day or two."} Choose yours now, and MedVault tells you when each one is ready.`}
                 no={`The hospitals don't know this ID yet. They only hear of it once the app is marked Ready for Production at Epic; from then on it can take up to two days. If it takes longer, check that the endpoint URI at Epic is exactly ${returnUrl}`} />
             </>
           )}
@@ -174,7 +175,7 @@ export function MyChartSetup({ returnUrl, connect }: { returnUrl: string; connec
         <DialogFooter>
           {at > 0 && <Button variant="outline" className="sm:mr-auto" onClick={() => setStep(at - 1)}>Back</Button>}
           {at < 3 ? <Button variant={at === 2 && !setup.sandbox.id ? "outline" : "default"} onClick={() => setStep(at + 1)}>Next</Button>
-            : <Button disabled={!setup.production.id} onClick={connect}>Connect {person.name}&apos;s MyChart</Button>}
+            : <Button disabled={!setup.production.id} onClick={connect}>Choose your hospitals</Button>}
         </DialogFooter>
       )}
     </DialogContent>

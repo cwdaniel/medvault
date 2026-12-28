@@ -3,7 +3,8 @@ day from then on, and when somebody asks.
 
 A connection's status: "signing in" (the browser is at the hospital), "asking" (it is about somebody with another
 name or birth date: whose records are these?), "fetching", "done", "error", or "signed out" (the permission has
-run out)."""
+run out). Before all that a hospital can be "waiting" (it doesn't know MedVault's ID yet, which takes up to two days after
+registering with Epic) and then "ready"."""
 import logging
 import queue
 import threading
@@ -18,6 +19,8 @@ from . import epic, fhir
 
 log = logging.getLogger("medvault.mychart")
 DAY = 24 * 3600
+LOOK_S = 1800         # between two looks at a hospital somebody is waiting for
+NOT_YET = "Doesn't know your MedVault yet. MedVault keeps checking and tells you."
 
 _q = queue.Queue()
 _tokens = {}        # connection -> the token of its sign-in, which isn't kept anywhere else
@@ -35,11 +38,15 @@ def start():
 
 
 def _worker():
+    pause = 5       # soon after the start, then every quarter of an hour
     while True:
         try:
             try:
-                todo = [_q.get(timeout=900)]
+                todo = [_q.get(timeout=pause)]
             except queue.Empty:
+                pause = 900
+                for link in waiting():
+                    look_for(link)
                 todo = due()
             for link in todo:
                 fetch(link)
@@ -52,6 +59,43 @@ def due(now=None):
     return [x["id"] for x in db.rows(
         "SELECT id FROM mychart_links WHERE client_id<>'' AND status IN ('done', 'error') AND tried_at<?", ((now or time.time()) - DAY,))]
 
+
+# ---- hospitals that aren't ready yet ---------------------------------------------------------------
+
+def wait_for(pid, hospital):
+    """Keep an eye on a hospital that doesn't know MedVault yet. None if the person has been deleted."""
+    now = time.time()
+    there = db.one("SELECT id FROM mychart_links WHERE profile_id=? AND base=? AND status IN ('waiting', 'ready')", (pid, hospital["base"]))
+    if there:
+        db.execute("UPDATE mychart_links SET status='waiting', message=?, tried_at=? WHERE id=?", (NOT_YET, now, there["id"]))
+        return there["id"]
+    return db.insert_for_profile("mychart_links", {"profile_id": pid, "hospital": hospital["name"], "base": hospital["base"],
+                                                   "status": "waiting", "message": NOT_YET, "created_at": now, "tried_at": now})
+
+
+def waiting(now=None):
+    return [x["id"] for x in db.rows("SELECT id FROM mychart_links WHERE status='waiting' AND tried_at<?", ((now or time.time()) - LOOK_S,))]
+
+
+def look_for(link_id):
+    link = db.one("SELECT base, created_at FROM mychart_links WHERE id=? AND status='waiting'", (link_id,))
+    if not link:
+        return
+    known, now = epic.knows(link["base"]), time.time()
+    if known == "yes":
+        message = "Ready. Sign in to MyChart to connect it."
+    elif known == "address":
+        message = f"Epic has another endpoint URI for your MedVault. It has to be exactly {epic.return_url()}"
+    elif known == "no" and now - link["created_at"] > 2 * DAY:
+        message = ("Still doesn't know your MedVault after two days. Check on your app's page at Epic that it is marked Ready for "
+                   f"Production, and that the endpoint URI is exactly {epic.return_url()}")
+    else:
+        message = NOT_YET
+    db.execute("UPDATE mychart_links SET status=?, message=?, tried_at=? WHERE id=? AND status='waiting'",
+               ("ready" if known == "yes" else "waiting", message, now, link_id))
+
+
+# ---- fetching --------------------------------------------------------------------------------------
 
 def enqueue(link_id, token=None):
     if token:
@@ -113,7 +157,7 @@ def _end(link_id, status, message):
 def listed(pid):
     """What the page may know: nothing that opens anything."""
     return [{**x, "lasting": bool(x["lasting"])} for x in db.rows(
-        "SELECT id, hospital, patient_name, status, message, synced_at, client_id<>'' AS lasting FROM mychart_links "
+        "SELECT id, hospital, base, patient_name, status, message, synced_at, tried_at, client_id<>'' AS lasting FROM mychart_links "
         "WHERE profile_id=? AND status<>'signing in' ORDER BY id", (pid,))]
 
 
@@ -157,6 +201,7 @@ def finish(state, code):
         done = c.execute("UPDATE mychart_links SET patient=?, patient_name=?, birth=?, client_id=?, private_key=?, zone=?, state=NULL, verifier=NULL, "
                          "status='asking', message=? WHERE id=?",
                          (link["patient"], name, birth, link["client_id"], link["private_key"], link["zone"], question or "", link["id"])).rowcount
+        c.execute("DELETE FROM mychart_links WHERE profile_id=? AND base=? AND status IN ('waiting', 'ready')", (link["profile_id"], link["base"]))
     if not done:
         raise epic.Refused("This connection was removed in the meantime")
     keep = {"access_token": server.token, "expires_in": int(server.until - time.time()) + 60}

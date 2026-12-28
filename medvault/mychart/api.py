@@ -4,7 +4,8 @@
   GET    /api/mychart/setup             registering MedVault with Epic: the IDs, and whether Epic knows them yet
   PUT    /api/mychart/setup             {sandbox} or {production}: the ID Epic gave
   GET    /api/mychart/hospitals?q=      by name
-  POST   /api/mychart/connect           {hospital, zone}: the address of the hospital's sign-in page
+  POST   /api/mychart/connect           {hospital, zone}: the address of the hospital's sign-in page, or {waiting: true} if it doesn't
+                                        know MedVault yet: then it is watched, and turns "ready" in the connections
   GET    /mychart/callback              where the hospital sends the browser; it goes on to the dashboard
   POST   /api/mychart/finish            {state, code}: what came back with it
   POST   /api/mychart/{link_id}/fetch   look for something new; also the yes to "these are X's records"
@@ -96,14 +97,13 @@ def hospitals(q: str = ""):
 
 @router.post("/api/mychart/connect")
 def connect(body: dict = Body(...), pid: int = Depends(current_profile)):
-    hospital = next((h for h in _ask(epic.hospitals) if h["id"] == body.get("hospital")), None)
+    hospital = next((h for h in _ask(epic.hospitals) if body.get("hospital") in (h["id"], h["base"])), None)
     if not hospital:
         raise HTTPException(400, "Pick a hospital from the list")
     known = epic.knows(hospital["base"])        # better said here than by an error on the hospital's page
     if known == "no":
-        raise HTTPException(409, f"{hospital['name']} doesn't know this MedVault yet. Hospitals only hear of it once the app "
-                                 "is marked Ready for Production at Epic. From then on it can take up to two days. If it takes "
-                                 f"longer, check that the endpoint URI at Epic is exactly {epic.return_url()}")
+        found(sync.wait_for(pid, hospital))
+        return {"waiting": True}
     if known == "address":
         raise HTTPException(409, f"Epic has another return address for this MedVault. It has to be exactly {epic.return_url()}")
     state, verifier, zone = secrets.token_urlsafe(24), secrets.token_urlsafe(48), body.get("zone")
@@ -134,6 +134,8 @@ def fetch(link_id: int):
         sync.confirm(link_id)
     elif link["status"] in ("done", "error"):
         sync.enqueue(link_id)
+    elif link["status"] == "waiting":
+        sync.look_for(link_id)
     else:
         raise HTTPException(409, "It's fetching already" if link["status"] == "fetching" else "Connect again first")
     return {"ok": True}
