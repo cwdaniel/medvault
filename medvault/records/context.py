@@ -80,6 +80,11 @@ def search(pid, words="", kind="", since="", until="", most=40):
     return out
 
 
+def of_visit(pid, visit_id):
+    """Lines about everything that was part of a visit."""
+    return [line(r) for r in store.connected(store.listed(pid)) if r["visit_id"] == visit_id]
+
+
 def history(pid, name):
     """[(test, [its results, oldest first])] of the tests whose name has all these words."""
     words = str(name or "").lower().split()

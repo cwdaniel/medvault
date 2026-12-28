@@ -44,7 +44,8 @@ FIELDS = {"study_uid": "study", "series_uid": "series", "series": "series", "ear
           "conv_id": "chat", "item_ids": "report_item", "share_id": "share"}
 # Names that mean something at one address only.
 ROUTE_FIELDS = {"/api/tags/order": {"ids": "tag"}, "/api/imports/{job_id}/answer": {"answers": "profile"},
-                "/api/studies/{uid}/move": {"profile_id": "profile"}, "/api/mychart/finish": {"state": "mychart_state"}}
+                "/api/studies/{uid}/move": {"profile_id": "profile"}, "/api/mychart/finish": {"state": "mychart_state"},
+                "/api/records/questions": {"record_ids": "record"}}
 
 # 18 digits is the most that still fits in the database's integers
 _ID = re.compile(r"[0-9]{1,18}")

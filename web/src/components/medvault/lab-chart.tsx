@@ -1,20 +1,13 @@
 "use client"
 
 // One test over time: a line through its results, with the normal range behind it, and a mark for each hospital when there
-// are several. Results that aren't a plain number ("<0.5", "negative") or have another unit are only in the table under it.
+// are several. Which results can be compared is decided on the server (medvault/records/store.py); the others are only in the table.
 
 import * as React from "react"
 import type { HealthRecord } from "@/lib/records-api"
-import { unitOf } from "@/lib/units"
 
 /** a day in ms; "2026" and "2026-01" count from their first day */
-const time = (day: string) => Date.parse(`${day}-01-01`.slice(0, 10))
-
-export function plotted(points: HealthRecord[]) {
-  const unit = (p?: HealthRecord) => unitOf(p?.data.unit, points.find((x) => x.data.loinc)?.data.loinc)
-  const last = unit(points.findLast((p) => p.data.num != null))
-  return points.filter((p) => p.data.num != null && p.date && unit(p) === last)
-}
+export const time = (day: string) => Date.parse(`${day}-01-01`.slice(0, 10))
 
 /** the hospitals of these results */
 export const placesOf = (points: HealthRecord[]) => [...new Set(points.map((p) => p.place))]
@@ -47,7 +40,7 @@ function ticks(from: number, to: number) {
 }
 
 export function Sparkline({ points }: { points: HealthRecord[] }) {
-  const some = plotted(points).slice(-12)
+  const some = points.slice(-12)
   if (some.length < 2) return null
   const values = some.map((p) => p.data.num!)
   const low = Math.min(...values), high = Math.max(...values)
@@ -60,8 +53,9 @@ export function Sparkline({ points }: { points: HealthRecord[] }) {
   )
 }
 
-export function LabChart({ name, points, places }: { name: string; points: HealthRecord[]; places: string[] }) {
-  const some = plotted(points), several = placesOf(some).length > 1
+/** points: those that can be compared (Test.plot). span: the time it covers, for charts that are read together. at: a result to point out. */
+export function LabChart({ name, points: some, places, span, at }: { name: string; points: HealthRecord[]; places: string[]; span?: [number, number]; at?: number }) {
+  const several = placesOf(some).length > 1
   const box = React.useRef<HTMLDivElement>(null)
   const [width, setWidth] = React.useState(0)
   const [on, setOn] = React.useState<number | null>(null)
@@ -83,7 +77,7 @@ export function LabChart({ name, points, places }: { name: string; points: Healt
     return a === b ? [a - 1, b + 1] as const : [a, b] as const
   })())
   const [y0, y1] = [y[0], y.at(-1)!]
-  const [t0, t1] = [time(some[0].date), time(last.date)]
+  const [t0, t1] = span || [time(some[0].date), time(last.date)]
   const X = (p: HealthRecord, i: number) => LEFT + (width - LEFT - RIGHT) * (t1 > t0 ? (time(p.date) - t0) / (t1 - t0) : i / (some.length - 1))
   const Y = (v: number) => TOP + (H - TOP - BOTTOM) * (1 - (v - y0) / (y1 - y0))
   const xs = some.map(X)
@@ -114,8 +108,9 @@ export function LabChart({ name, points, places }: { name: string; points: Healt
               <text x={LEFT - 8} y={Y(v)} dy="0.35em" textAnchor="end" className="fill-muted-foreground text-[11px] tabular-nums">{v.toLocaleString()}</text>
             </g>
           ))}
-          <text x={LEFT} y={H - 8} className="fill-muted-foreground text-[11px]">{some[0].date}</text>
-          <text x={width - RIGHT} y={H - 8} textAnchor="end" className="fill-muted-foreground text-[11px]">{last.date}</text>
+          <text x={LEFT} y={H - 8} className="fill-muted-foreground text-[11px]">{span ? new Date(t0).toISOString().slice(0, 10) : some[0].date}</text>
+          <text x={width - RIGHT} y={H - 8} textAnchor="end" className="fill-muted-foreground text-[11px]">{span ? new Date(t1).toISOString().slice(0, 10) : last.date}</text>
+          {some.map((p, i) => p.id === at && <line key="at" x1={xs[i]} x2={xs[i]} y1={TOP} y2={H - BOTTOM} strokeDasharray="3 3" className="stroke-foreground/50" />)}
           {hit && <line x1={xs[on!]} x2={xs[on!]} y1={TOP} y2={H - BOTTOM} className="stroke-muted-foreground/60" />}
           <polyline points={some.map((p, i) => `${xs[i]},${Y(values[i])}`).join(" ")} fill="none" strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" className={several ? "stroke-muted-foreground/60" : "stroke-info"} />
           {some.map((p, i) => several ? (

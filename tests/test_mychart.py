@@ -108,6 +108,7 @@ class Hospital:
                 {"resourceType": "Encounter", "id": "e2", "status": "cancelled", "type": [{"text": "Office Visit"}]}))
         if path == "DocumentReference":
             return self.answer(bundle(*({"resourceType": "DocumentReference", "id": id, "status": "current", "type": {"text": "Progress Notes"}, "date": "2025-01-05T15:00:00Z",
+                                         "context": {"encounter": [{"reference": f"{BASE}/Encounter/e1"}]},
                                          "author": [{"display": "Ann Lee, MD"}], "content": [
                                              {"attachment": {"contentType": "text/rtf", "url": "Binary/rtf"}},
                                              {"attachment": {"contentType": "text/html", "url": f"Binary/{id}"}}]} for id in self.notes)))
@@ -204,7 +205,7 @@ def test_connecting_brings_everything_in(web):
     assert link["status"] == "done" and link["message"] == "13 new records" and link["lasting"] and link["synced_at"]
     got = {(r["kind"], r["title"]): r for r in web.all()}
     visit = got["visit", "Office Visit"]        # half past eight in the evening of the 5th, where the patient is
-    assert (visit["date"], visit["doctor"], visit["place"], visit["data"]) == ("2026-01-05", "Ann Lee, MD", "North Clinic", {"about": ["Headache"], "with": ["Bob Ray, RN"]})
+    assert (visit["date"], visit["doctor"], visit["place"], visit["data"]) == ("2026-01-05", "Ann Lee, MD", "North Clinic", {"about": ["Headache"], "with": ["Bob Ray, RN"], "visit": "e1"})
     a1c = got["lab", "Hemoglobin A1c"]["data"]
     assert (a1c["value"], a1c["unit"], a1c["range"], a1c["flag"], a1c["panel"], a1c["loinc"]) == ("5.9", "%", "4.0 - 5.6", "high", "Diabetes panel", "4548-4")
     assert got["lab", "Strep test"]["data"]["value"] == "Negative" and ("lab", "Potassium") not in got
@@ -215,6 +216,21 @@ def test_connecting_brings_everything_in(web):
     assert got["allergy", "Penicillin"]["data"]["reaction"] == "Hives" and got["condition", "Asthma"]["date"] == "2020-05-01"
     assert ("vaccine", "Influenza") in got and got["procedure", "Tonsillectomy"]["date"] == "2021-04-02"
     assert not any(r["by_ai"] for r in got.values())
+    # the hospital says which visit the note is from, though its date is another; the rest is by the day
+    assert (got["note", "Progress Notes"]["visit_id"], got["note", "Progress Notes"]["visit_by"]) == (visit["id"], "hospital")
+    assert {(got[k]["visit_id"], got[k]["visit_by"]) for k in (("test", "XR KNEE LEFT"), ("vital", "BP"))} == {(visit["id"], "day")}
+    assert got["procedure", "Tonsillectomy"]["visit_id"] is visit["visit_id"] is None
+
+
+def test_records_from_before_learn_which_visit_they_belong_to(web):
+    web.connect()
+    db.execute("UPDATE records SET data=json_remove(data, '$.visit')")
+    note, = web.all("note")
+    assert note["visit_id"] is None and note["body"]
+    web.north.asked.clear()
+    web.post(f"/api/mychart/{web.link()['id']}/fetch", json={})
+    again, = web.all("note")
+    assert again["visit_by"] == "hospital" and again["body"] == note["body"] and "Binary/n1" not in web.north.asked
 
 
 def test_the_page_never_gets_what_opens_the_records(web):

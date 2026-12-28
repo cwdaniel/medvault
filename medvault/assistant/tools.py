@@ -95,7 +95,7 @@ TOOLS = [
            "kind": {"type": "string", "enum": list(record_store.KINDS)},
            "from_date": {"type": "string", "description": "YYYY-MM-DD"},
            "to_date": {"type": "string", "description": "YYYY-MM-DD"}}),
-    _tool("read_record", "The whole text of one health record.",
+    _tool("read_record", "The whole text of one health record; of a visit also everything that belongs to it: results, notes, reports, medicines.",
           {"id": {"type": "integer", "description": "the number after 'record' in what the other tools gave"}}, ["id"]),
     _tool("provider_details", "The patient's doctors and other providers: specialty, office, phone, and for those that were looked up what is public: "
           "training, certifications, languages, patients' reviews, money from drug and device companies, research, hospitals, what they do and prescribe most.",
@@ -770,7 +770,7 @@ def t_lab_results(args, ctx):
         return ok(NO_RECORDS)
     if name:
         return ok("\n".join(f"{t['name']}, oldest first:\n" + "\n".join(records.line(p) for p in t["points"][-40:])
-                            for t in tests[:12]))
+                            + (f"\nWhat changed: {t['trend']['text']}." if t["trend"] else "") for t in tests[:12]))
     latest = sorted((t["points"][-1] for t in tests), key=lambda r: r["date"], reverse=True)
     latest.sort(key=lambda r: r["data"].get("flag") in (None, "", "normal"))
     return ok("\n".join(records.line(r) for r in latest[:80]))
@@ -789,7 +789,8 @@ def t_read_record(args, ctx):
         return err("id must be a record's number.")
     if not r or r["profile_id"] != ctx["profile_id"]:      # somebody else's reads like a missing one
         return err("No record with that number; use search_records.")
-    return ok(f"{records.line(r, 0)}\n{r['body'][:12000]}")
+    more = records.of_visit(ctx["profile_id"], r["id"]) if r["kind"] == "visit" else []
+    return ok(f"{records.line(r, 0)}\n{r['body'][:12000]}" + ("\nPart of this visit:\n" + "\n".join(more[:80]) if more else ""))
 
 
 def t_provider_details(args, ctx):

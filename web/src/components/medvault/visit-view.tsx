@@ -11,8 +11,10 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
 import { api, post } from "@/lib/api"
+import type { HealthRecord, Question, Records } from "@/lib/records-api"
 import { usePeople } from "./people"
 import { useMV } from "./store"
+import { aboutVisit, asStory, Questions } from "./visit-questions"
 
 type Texts = Record<"doctor" | "visit_date" | "story" | "concern" | "details" | "tried" | "also" | "questions" | "hoping" | "missing", string>
 type Visit = Texts & { id: number; health: { label: string; value: string }[] }
@@ -67,6 +69,36 @@ function VisitList({ open }: { open: (id: number) => void }) {
       ))}
       {rows && !rows.length && <p className="text-sm text-muted-foreground">No visits yet.</p>}
     </>
+  )
+}
+
+/** What the AI finds to ask about a visit that was: the ones that are kept go into this page. */
+function FromEarlier({ doctor, add }: { doctor: string; add: (about: string, some: Question[]) => void }) {
+  const [all, setAll] = React.useState<HealthRecord[] | null>(null)
+  const [busy, setBusy] = React.useState(false)
+  const [id, setId] = React.useState("")
+  const load = async () => {
+    setBusy(true)
+    try { setAll((await api<Records>("/api/records")).records.filter((r) => r.kind === "visit").sort((a, b) => b.date.localeCompare(a.date))) }
+    catch (e) { toast.error((e as Error).message) } finally { setBusy(false) }
+  }
+  if (!all) return <Button variant="outline" className="justify-self-start" onClick={load} disabled={busy}>{busy && <Loader2Icon className="animate-spin" />} Add questions from an earlier visit</Button>
+  if (!all.length) return <p className="text-sm text-muted-foreground">There are no visits in Health records yet.</p>
+  const v = all.find((r) => String(r.id) === id)
+  const theirs = all.filter((r) => doctor.trim() && r.doctor.toLowerCase().includes(doctor.trim().toLowerCase()))
+  const option = (r: HealthRecord) => <option key={r.id} value={r.id}>{[r.date || "No date", r.title, r.doctor].filter(Boolean).join(", ")}</option>
+  return (
+    <section className="grid gap-3 rounded-lg border bg-card p-3">
+      <div className="grid gap-1.5">
+        <Label htmlFor="mv-visit-earlier">Questions from an earlier visit</Label>
+        <select id="mv-visit-earlier" value={id} onChange={(e) => setId(e.target.value)} className="h-8 w-full min-w-0 rounded-lg border border-input bg-background px-2 text-sm">
+          <option value="">Pick the visit</option>
+          {theirs.length > 0 && <optgroup label={`With ${doctor.trim()}`}>{theirs.map(option)}</optgroup>}
+          <optgroup label={theirs.length ? "Others" : "All visits"}>{all.filter((r) => !theirs.includes(r)).map(option)}</optgroup>
+        </select>
+      </div>
+      {v && <Questions key={v.id} url={`/api/records/${v.id}/questions`} kept={v.data.questions} about={aboutVisit(v)} take={(some) => { add(aboutVisit(v), some); setId("") }} />}
+    </section>
   )
 }
 
@@ -165,6 +197,12 @@ function VisitEditor({ id, back }: { id: number; back: () => void }) {
           In an emergency, such as chest pain, trouble breathing or sudden weakness, don&apos;t wait for the visit. Call your emergency number.
         </p>
       </div>
+
+      <FromEarlier doctor={v.doctor} add={(about, some) => {
+        set({ story: [v.story.trim(), asStory(about, some)].filter(Boolean).join("\n\n").slice(0, 10000),
+          questions: [v.questions.trim(), ...some.map((q) => q.question)].filter(Boolean).join("\n").slice(0, 5000) })
+        toast.success(some.length === 1 ? "Added the question" : `Added ${some.length} questions`)
+      }} />
 
       {missing.length > 0 && (
         <section className="grid gap-3 rounded-lg border border-dashed p-3">

@@ -39,13 +39,14 @@ function States({ states, choose, busy }: { states: string[]; choose: (some: str
   )
 }
 
-export function Providers({ records, show }: { records: HealthRecord[]; show: Show }) {
+/** find: a name to start with */
+export function Providers({ find = "", records, show }: { find?: string; records: HealthRecord[]; show: Show }) {
   const { person } = usePeople()
   const [all, setAll] = React.useState<Provider[] | null>(null)
   const [states, setStates] = React.useState<string[]>(() => {      // the ones of last time
     try { return JSON.parse(localStorage.getItem("mv-provider-states") || "[]") } catch { return [] }
   })
-  const [words, setWords] = React.useState("")
+  const [words, setWords] = React.useState(find)
   const [busy, setBusy] = React.useState(false)
   const load = React.useCallback(() => api<Provider[]>("/api/records/providers").then(setAll).catch(failed), [])
   React.useEffect(() => { void load() }, [load])

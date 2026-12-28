@@ -5,10 +5,11 @@ the same hospital brings what is new and updates the rest instead of adding ever
 import json
 import re
 import time
-from datetime import date
+from datetime import date, timedelta
 
 from .. import config, db, removal
 from . import providers
+from .units import unit_of
 
 KINDS = ("visit", "note", "lab", "test", "procedure", "vaccine", "medication", "allergy", "condition", "vital",
          "document", "other")
@@ -165,8 +166,9 @@ SAME_TEST = {"26464-8": "6690-2", "804-5": "6690-2", "26453-1": "789-8", "20570-
 
 
 def series(rows):
-    """The results of `rows` test by test: [{name, kind, points}], points oldest first. Hospitals call the same
-    test differently; its LOINC code, where there is one, brings those together."""
+    """The results of `rows` test by test: [{name, kind, points, plot, trend}], points oldest first. Hospitals call the
+    same test differently; its LOINC code, where there is one, brings those together. plot: the points that can be
+    compared, so numbers with a date and the unit of the newest; trend: what has changed."""
     rows = [r for r in rows if r["kind"] in NUMBERS]
     code_of = {r["title"].lower(): r["data"]["loinc"] for r in rows if r["data"].get("loinc")}
     tests = {}
@@ -174,8 +176,79 @@ def series(rows):
         name = r["title"].lower()
         code = r["data"].get("loinc") or code_of.get(name) or name
         tests.setdefault((r["kind"], SAME_TEST.get(code, code)), []).append(r)
-    return sorted(({"name": points[-1]["title"], "kind": kind, "points": points}
+    return sorted(({"name": points[-1]["title"], "kind": kind, "points": points, "plot": (plot := _comparable(points)),
+                    "trend": trend(plot) if plot and plot[-1] is points[-1] else None}
                    for (kind, _), points in tests.items()), key=lambda t: t["name"].lower())
+
+
+def _comparable(points):
+    loinc = next((p["data"]["loinc"] for p in points if p["data"].get("loinc")), "")
+    some = [p for p in points if p["data"].get("num") is not None and p["date"]]
+    return [p for p in some if unit_of(p["data"].get("unit"), loinc) == unit_of(some[-1]["data"].get("unit"), loinc)]
+
+
+def trend(points):
+    """What the newest of these results says next to those before it: {text, dir, run}; None for a single one. It says
+    only what the numbers do, not whether that is good or bad. run: how many of the last results went one way."""
+    if len(points) < 2:
+        return None
+    nums = [p["data"]["num"] for p in points]
+    moves = [(b > a) - (b < a) for a, b in zip(nums, nums[1:])]
+    run = 1
+    while moves[-1] and run <= len(moves) and moves[-run] == moves[-1]:
+        run += 1
+    last, before, first = points[-1], points[-2], points[-run]
+    said = [f"{'Up from' if moves[-1] > 0 else 'Down from' if moves[-1] < 0 else 'Same as'} {before['data']['value']} on {before['date']}"]
+    if run > 2:
+        said.append(f"{'Rising' if moves[-1] > 0 else 'Falling'} over the last {run} results, from {first['data']['value']} on {first['date']}")
+    flags = [p["data"].get("flag") or "" for p in points]
+    flag = flags[-1]
+    if flag in ("high", "low", "abnormal"):
+        times = next((i for i, f in enumerate(reversed(flags)) if f != flag), len(flags))
+        name = "Outside the range" if flag == "abnormal" else flag.capitalize()
+        said.append(f"{name} {times} times in a row" if times > 1 else f"{name} again" if flag in flags[:-1] else f"{name} for the first time here")
+    elif flag == "normal" and flags[-2] in ("high", "low", "abnormal"):
+        said.append("Back in the normal range")
+    return {"text": ". ".join(said), "dir": "up" if moves[-1] > 0 else "down" if moves[-1] < 0 else "same", "run": run if run > 2 else 0}
+
+
+# ---- what belongs to which visit -----------------------------------------------------------------
+
+BY_DAY = ("note", "lab", "test", "procedure", "vaccine", "medication", "vital", "document")
+
+
+def connected(rows):
+    """Tells each record which visit it was part of: visit_id, and visit_by, "hospital" when the hospital says so and
+    "day" when it doesn't and only one visit of that day fits. Both are None for the rest."""
+    visits = [r for r in rows if r["kind"] == "visit"]
+    number = {r["data"]["visit"]: r["id"] for r in visits if r["data"].get("visit")}
+    on = {}
+    for v in visits:
+        for day in _days(v["date"], v["data"].get("until")):
+            on.setdefault(day, []).append(v)
+    for r in rows:
+        r["visit_id"] = r["visit_by"] = None
+        if r["kind"] == "visit":
+            continue
+        if r["data"].get("visit") in number:
+            r["visit_id"], r["visit_by"] = number[r["data"]["visit"]], "hospital"
+        elif r["kind"] in BY_DAY:
+            fit = [v for v in on.get(r["date"], []) if None in (v["link_id"], r["link_id"]) or v["link_id"] == r["link_id"]]
+            if len(fit) > 1:
+                who = (providers.person(r["doctor"]) or {}).get("key")
+                fit = [v for v in fit if who and who == (providers.person(v["doctor"]) or {}).get("key")]
+            if len(fit) == 1:
+                r["visit_id"], r["visit_by"] = fit[0]["id"], "day"
+    return rows
+
+
+def _days(first, last):
+    """Every day of a visit: a stay in the hospital has several."""
+    if len(first) != 10:
+        return []
+    start = date.fromisoformat(first)
+    n = (date.fromisoformat(last) - start).days if last and len(last) == 10 else 0
+    return [(start + timedelta(days=i)).isoformat() for i in range(min(max(n, 0), 90) + 1)]
 
 
 INFO = {"medication": "medications", "allergy": "allergies", "condition": "conditions"}

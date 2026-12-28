@@ -139,7 +139,9 @@ def listed(pid):
             who = person(name)
             if not who:
                 continue
-            p = out.setdefault(who["key"], {"key": who["key"], "name": name, "places": [], "records": 0, "visits": 0, "last": r["date"], "ids": []})
+            p = out.setdefault(who["key"], {"key": who["key"], "name": name, "places": [], "records": 0, "visits": 0, "last": r["date"], "ids": [], "names": []})
+            if name not in p["names"]:
+                p["names"].append(name)
             if r["id"] in p["ids"][-1:]:
                 continue
             p["ids"].append(r["id"])
@@ -153,7 +155,7 @@ def listed(pid):
         data = json.loads(r["data"])
         name, place = data.pop("name", ""), data.pop("place", "")
         if r["key"] not in out and data.get("role"):
-            out[r["key"]] = {"key": r["key"], "name": name, "places": [place] if place else [], "records": 0, "visits": 0, "last": "", "ids": []}
+            out[r["key"]] = {"key": r["key"], "name": name, "places": [place] if place else [], "records": 0, "visits": 0, "last": "", "ids": [], "names": [name]}
         if r["key"] in out:
             out[r["key"]].update(data, npi=r["npi"], source=r["source"])
     some = sorted(out.values(), key=lambda p: p["last"], reverse=True)

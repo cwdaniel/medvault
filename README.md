@@ -20,8 +20,8 @@ opens them in one dashboard in your browser, and has AI look them over:
 - **For the whole family**: everybody has their own records, behind a login
   ([Keycloak](https://www.keycloak.org/)).
 
-Your scans, your records and the AI stay on your PC, and the dashboard only listens on `127.0.0.1`. MedVault only
-contacts the hospitals you connect, and public sources about a doctor when you look one up.
+Your scans, your records and the AI stay on your PC. Started with `start.bat`, the other devices in your home can open the
+dashboard with a password; otherwise it only listens on `127.0.0.1`. MedVault only contacts the hospitals you connect, and public sources about a doctor when you look one up.
 
 > AI output from research models. It misses things and invents things. The
 > radiologist's report is the reference — use this to understand your images and
@@ -217,7 +217,18 @@ they are. A study that ended up with the wrong person can be moved with the butt
 - **A ZIP with scans** (DICOM images) is imported like a folder of scans.
 - **Write one down** is for what a doctor said, or anything else you want to keep.
 
-**Lab results** shows every test over time with its normal range. **Medicines and conditions** offers to copy
+**Visits** has every visit, and a page for each with all that belongs to it: who was there, the results next to the ones before and
+since, reports, notes, medicines, and scans of that day. Every result and note also leads back to its visit. MyChart says which
+visit something belongs to. Where it doesn't, MedVault goes by the day, if only one visit fits, and marks it **same day**. For records
+fetched before MedVault asked for this, press **Check now** next to the hospital. Point at a doctor's name, or tap it, for a card about them.
+
+**What to ask about this visit** has the local AI read the visit with its notes and results, and propose questions, sorted by
+what shouldn't wait, what is for the next visit, and what a message is enough for. The ones you keep become a page under **Prepare for a visit**.
+The AI can sort them wrong: if something worries you, call.
+
+**Lab results** shows every test over time with its normal range, and what has changed: up or down from the last one, rising or
+falling several times in a row, back in the range. MedVault works that out itself, not the AI. Tick several tests to see them on one timeline, or to
+get questions about them. **Medicines and conditions** offers to copy
 what the files say into **Health info**. The Assistant can look all of it up: "what did the cardiologist say
 in March?", "how has my cholesterol changed?". MedVault only talks to the hospitals you connect, and only reads
 there: nothing about you is sent to them or to anybody else.
@@ -247,7 +258,7 @@ plans, implants, pharmacy fills, referrals and more.
 page**. The AI only puts your words in order: main concern, details, what you tried, your questions. It
 also lists what the doctor will probably ask that you didn't mention, so you can answer that beforehand.
 Medications and allergies are copied from **Health info**, not written by the AI. Check the page, change
-what isn't right, and print it or save it as a PDF.
+what isn't right, and print it or save it as a PDF. **Add questions from an earlier visit** brings in what the AI finds to ask about a visit you had.
 
 **Viewer:**
 - Mouse wheel or arrow keys: move through slices/frames

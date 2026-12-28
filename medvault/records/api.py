@@ -3,6 +3,8 @@
   GET    /api/records                       everything, without the long texts, and the files
   POST   /api/records                       something typed in
   GET / PUT / DELETE /api/records/{id}
+  POST   /api/records/{id}/questions        have the AI propose what to ask the doctor about a visit
+  POST   /api/records/questions             ... or about some results
   GET / PUT /api/records/providers          who the doctors in them are; say which one it is
   POST   /api/records/providers/look-up     ask the public list of providers about them
   POST   /api/records/providers/public      ask public sources about one of them: payments, research, sanctions ...
@@ -26,11 +28,11 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, Response
 from starlette.concurrency import run_in_threadpool
 
-from .. import db, importer, jobs, uploads
+from .. import db, importer, jobs, ollama_client, uploads
 from ..compare.report_pdf import safe_filename
 from ..profiles import store as profile_store
 from ..profiles.guard import Viewer, current_profile, found, viewer
-from . import ccda, pages, providers, public, reader, store
+from . import ccda, pages, providers, public, questions, reader, store
 
 log = logging.getLogger("medvault.records")
 router = APIRouter(prefix="/api/records")
@@ -220,9 +222,9 @@ def checked(file_id: int):
 
 @router.get("")
 def list_records(pid: int = Depends(current_profile)):
-    rows = store.listed(pid)
+    rows = store.connected(store.listed(pid))
     return {"records": rows, "files": store.files(pid), "tests": [
-        {**t, "points": [p["id"] for p in t["points"]]} for t in store.series(rows)],
+        {**t, **{k: [p["id"] for p in t[k]] for k in ("points", "plot")}} for t in store.series(rows)],
         "not_in_info": store.not_in_info(rows, profile_store.get_info(pid))}
 
 
@@ -266,6 +268,29 @@ def create(body: dict = Body(...), pid: int = Depends(current_profile)):
         "key": f"typed|{uuid.uuid4().hex}", "created_at": now, "updated_at": now}))
     store.change(rid, {}, data)
     return found(store.get(rid))
+
+
+def _propose(pid, **about):
+    try:
+        return questions.propose(pid, **about)
+    except ollama_client.OllamaError as e:
+        raise HTTPException(503, str(e)) from e
+
+
+@router.post("/questions")
+def questions_about(body: dict = Body(...), pid: int = Depends(current_profile)):
+    ids = body.get("record_ids")
+    if not isinstance(ids, list) or not 0 < len(ids) <= 40 or not all(type(i) is int for i in ids):
+        raise HTTPException(400, "Pick up to 40 results")
+    return {"list": _propose(pid, ids=ids)}
+
+
+@router.post("/{record_id}/questions")
+def questions_of_visit(record_id: int, pid: int = Depends(current_profile)):
+    r = found(store.get(record_id))
+    if r["kind"] != "visit":
+        raise HTTPException(400, "That isn't a visit")
+    return questions.keep(record_id, _propose(pid, visit=record_id))
 
 
 @router.get("/providers")

@@ -23,8 +23,17 @@ export type HealthRecord = {
     reaction?: string; severity?: string; about?: string[]; pages?: [number, number]
     /** who else was at the visit */
     with?: string[]
+    /** the hospital's own number of the visit; the last day of a longer one */
+    visit?: string; until?: string
+    /** what the AI proposed to ask about this visit */
+    questions?: { day: string; list: Question[] }
   }
+  /** in the list: the visit it was part of. "day": the hospital didn't say, and it is the only one that fits */
+  visit_id?: number | null; visit_by?: "hospital" | "day" | null
 }
+export type Question = { question: string; why: string; when: "soon" | "visit" | "message"; record: number | null }
+/** what the newest result says next to those before it; run: how many of the last ones went one way, 0 if fewer than 3 */
+export type Trend = { text: string; dir: "up" | "down" | "same"; run: number }
 export type RecordFile = {
   id: number; name: string; kind: string; status: "waiting" | "reading" | "done" | "error"; message: string
   created_at: number; records: number; unchecked: number
@@ -33,7 +42,7 @@ export type Records = {
   records: HealthRecord[]
   files: RecordFile[]
   /** the results test by test, oldest first */
-  tests: { name: string; kind: "lab" | "vital"; points: number[] }[]
+  tests: { name: string; kind: "lab" | "vital"; points: number[]; /** those that can be compared, so in the same unit */ plot: number[]; trend: Trend | null }[]
   not_in_info: { id: number; field: "medications" | "allergies" | "conditions"; text: string }[]
 }
 /** one entry of the public list of providers */
@@ -71,6 +80,8 @@ export type PublicRecord = {
 }
 export type Provider = Partial<Listing> & {
   key: string; name: string; places: string[]; records: number; visits: number
+  /** every way it is written in the records */
+  names: string[]
   /** the records they are in */
   ids: number[]
   /** the date of the newest record with their name */
