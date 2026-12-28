@@ -161,8 +161,16 @@ instead of seconds. The AI models need a capable GPU or a lot of patience either
 4. **Double-click `setup.bat`.** It creates a private Python environment, installs PyTorch
    for NVIDIA RTX 50-series cards (CUDA 12.8), TotalSegmentator, DICOM decoders and the app,
    and builds the dashboard. At the end it should print `CUDA available: True` and your GPU.
-5. **Double-click `start.bat`.** Your browser opens at http://127.0.0.1:8765. There is no login this way,
-   and MedVault answers this PC only.
+5. **Double-click `start.bat`.** Your browser opens at http://127.0.0.1:8765. There is no login this way.
+
+**Phones and other computers at home:** MedVault's window shows the address to open, such as `http://192.168.1.20:8765`, and
+the password it asks for there. A device stays signed in for 30 days.
+- **Everybody with the password sees every profile** and can change and delete things. For a login per person, use
+  [Docker](#run-with-docker-recommended).
+- **Your own password:** set `MEDVAULT_HOME_PASSWORD` in `config.env`. **Only this PC:** set `MEDVAULT_HOST=127.0.0.1` there.
+- **It doesn't open?** Windows asks once whether Python may use the network: allow it. A VPN on either device, or a guest
+  Wi-Fi, can also keep them apart.
+- **It isn't encrypted** (`http`), so use it only on a network you trust, and don't forward the port on your router.
 
 Optional: `install_autostart.bat` starts MedVault every time you log in (start.bat only;
 with Docker, Docker restarts it). For brain detail without running MedVault itself in Docker,

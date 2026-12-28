@@ -11,7 +11,7 @@ from . import (analysis, config, db, folders, imaging, jobs, ollama_client, synt
                volume3d_api)
 from .assistant import agent as assistant_agent, api as assistant_api
 from .assistant.api import chat_refused
-from .auth import keycloak, sessions
+from .auth import home, keycloak, sessions
 from .compare import api as compare_api
 from .measure import api as measure_api
 from .profiles import access, api as profiles_api, guard, move, store as profile_store
@@ -52,6 +52,8 @@ NOT_BUILT_HTML = """<!doctype html>
 def index(request: Request):
     if config.LOGIN and not sessions.find(request.cookies.get(sessions.COOKIE), background=True):
         return RedirectResponse(f"{config.PUBLIC_URL}/login", 303)
+    if home.on() and not home.knows_it(request):
+        return RedirectResponse("/login", 303)
     if (WEB_OUT / "index.html").exists():
         return FileResponse(WEB_OUT / "index.html")
     return HTMLResponse(NOT_BUILT_HTML, status_code=503)
@@ -398,6 +400,7 @@ app.include_router(mychart_api.router)
 app.include_router(profiles_api.router)
 app.include_router(profiles_api.sharing)
 app.include_router(keycloak.router)
+app.include_router(home.router)
 
 
 class Page(StaticFiles):

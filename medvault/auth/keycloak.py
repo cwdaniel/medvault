@@ -15,7 +15,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 from .. import config
-from . import sessions
+from . import home, sessions
 
 log = logging.getLogger("medvault.auth")
 router = APIRouter()
@@ -34,11 +34,6 @@ def _callback():
     return f"{config.PUBLIC_URL}/auth/medvault/callback"
 
 
-def _on_this_site(path):
-    """Where to go after signing in: only ever a page of MedVault."""
-    return path if re.fullmatch(r"/(?![/\\])[^\\\x00-\x1f]*", path or "") else "/"
-
-
 def _login_on():
     if not config.LOGIN:
         raise HTTPException(404, "Not found")
@@ -51,15 +46,15 @@ def _sorry(text, status):
 
 
 @router.get("/login")
-def login(next: str = "/"):
+def login(request: Request, next: str = "/"):
     if not config.LOGIN:
-        return RedirectResponse("/", 303)
+        return home.page(request, next)
     state, verifier = secrets.token_urlsafe(24), secrets.token_urlsafe(48)
     challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
     r = RedirectResponse(f"{config.PUBLIC_URL}/auth/{OIDC}/auth?" + urlencode({
         "client_id": "medvault", "response_type": "code", "scope": "openid", "state": state,
         "redirect_uri": _callback(), "code_challenge": challenge, "code_challenge_method": "S256"}), 303)
-    started = base64.urlsafe_b64encode(json.dumps([state, verifier, _on_this_site(next)]).encode()).decode()
+    started = base64.urlsafe_b64encode(json.dumps([state, verifier, home.on_this_site(next)]).encode()).decode()
     r.set_cookie(STARTED, started, max_age=1800, path="/auth", httponly=True, samesite="lax", secure=_https())
     return r
 

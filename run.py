@@ -12,6 +12,7 @@ from medvault import gpu
 gpu.limit_process_threads()   # before numpy/SimpleITK start their thread pools: share the CPU
 
 from medvault import app as appmod, config, db, importer, jobs, removal, uploads, volume3d  # noqa: E402
+from medvault.auth import home  # noqa: E402
 from medvault.mychart import sync as mychart  # noqa: E402
 from medvault.profiles import migrate  # noqa: E402
 from medvault.records import reader  # noqa: E402
@@ -55,9 +56,16 @@ def main():
     jobs.start()
     reader.start()
     mychart.start()
-    url = f"http://{config.HOST}:{config.PORT}"
+    everywhere = config.HOST in ("0.0.0.0", "::", "")
+    url = f"http://{'127.0.0.1' if everywhere else config.HOST}:{config.PORT}"
     print(f"\n  MedVault is running at {url}\n  Data folder: {config.DATA_DIR}\n"
           f"  Close this window to stop.\n")
+    if home.on():
+        password = home.password()
+        threading.Thread(target=lambda: print(
+            "  On phones and other computers at home, open  "
+            + "  or  ".join(f"http://{a}:{config.PORT}" for a in home.addresses())
+            + f"\n  Password: {password}\n", flush=True), daemon=True).start()
     if config.OPEN_BROWSER:
         threading.Thread(target=lambda: (time.sleep(1.5), webbrowser.open(url)), daemon=True).start()
     uvicorn.run(appmod.app, host=config.HOST, port=config.PORT, log_level="warning")

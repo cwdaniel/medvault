@@ -10,12 +10,12 @@ from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 from .. import config, db
-from ..auth import sessions
+from ..auth import home, sessions
 from . import access
 from .access import Viewer
 
 # Anybody may ask these, signed in or not.
-PUBLIC_ROUTES = {("GET", "/"), ("GET", "/api/health"), ("GET", "/login"), ("GET", "/auth/medvault/callback"),
+PUBLIC_ROUTES = {("GET", "/"), ("GET", "/api/health"), ("GET", "/login"), ("POST", "/login"), ("GET", "/auth/medvault/callback"),
                  ("GET", "/mychart/callback"),      # only sends the browser on; /api/mychart/finish does the rest
                  ("GET", "/auth/{path:path}"), ("POST", "/auth/{path:path}")}
 # These need a login but no profile, and nothing in the request is checked: they say nothing about any
@@ -48,7 +48,6 @@ ROUTE_FIELDS = {"/api/tags/order": {"ids": "tag"}, "/api/imports/{job_id}/answer
 
 # 18 digits is the most that still fits in the database's integers
 _ID = re.compile(r"[0-9]{1,18}")
-_LOCAL = ("localhost", "127.0.0.1", "[::1]")
 
 
 class NotFound(HTTPException):
@@ -75,7 +74,10 @@ async def check(request: Request) -> None:
     if route in PUBLIC_ROUTES:
         return
     if not config.LOGIN:
-        _refuse_other_hosts(request)
+        if home.on():
+            home.check(request)
+        else:
+            _refuse_other_hosts(request)
         request.state.viewer = Viewer(None, everyone=True)
         if route in SIGNED_IN_ONLY:
             return _refuse_other_sites(request)
@@ -135,9 +137,7 @@ def _signed_in(request, c):
 def _refuse_other_hosts(request):
     """Without login only this PC is answered. A website can point its own name at 127.0.0.1 and have
     a browser here ask on its behalf; the name it asked for gives that away."""
-    hosts = request.headers.getlist("host")
-    asked = config.address(f"http://{hosts[0]}") if len(hosts) == 1 else None
-    if not asked or asked[1] not in _LOCAL:
+    if home.asked_for(request) not in home.LOCAL:
         raise HTTPException(421, "Without login, MedVault only answers at localhost or 127.0.0.1")
 
 
@@ -146,9 +146,10 @@ def _refuse_other_sites(request):
     if request.method in ("GET", "HEAD"):
         return
     public = config.address(config.PUBLIC_URL)
+    ours = home.LOCAL if not home.on() or home.this_pc(request) else (home.asked_for(request),)
     for origin in request.headers.getlist("origin"):
         came_from = config.address(origin)
-        if not came_from or (came_from != public if config.LOGIN else came_from[1] not in _LOCAL):
+        if not came_from or (came_from != public if config.LOGIN else came_from[1] not in ours):
             raise HTTPException(403, "That came from another website")
     if "cross-site" in request.headers.getlist("sec-fetch-site"):
         raise HTTPException(403, "That came from another website")

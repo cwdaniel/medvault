@@ -16,7 +16,7 @@ from fastapi import routing
 from starlette.requests import Request
 
 from medvault import app as medapp, config, db, ollama_client, uploads
-from medvault.auth import sessions
+from medvault.auth import home, sessions
 from medvault.measure import store as measure_store
 from medvault.profiles import access, guard, store as profile_store
 from medvault.profiles.access import Viewer
@@ -674,13 +674,15 @@ def test_right_login_settings(monkeypatch):
         assert _problem(monkeypatch, **{**GOOD, "PUBLIC_URL": local}) is None, local
 
 
-def test_without_login_it_only_listens_on_this_pc(monkeypatch):
+def test_without_login_other_devices_need_a_password(monkeypatch):
     for host in ("127.0.0.1", "localhost", "::1"):
         assert _problem(monkeypatch, LOGIN=False, HOST=host) is None, host
-    for host in ("0.0.0.0", "", "::", "192.168.1.5", "my-pc", "127.0.0.1.evil.example"):
-        assert "MEDVAULT_HOST" in _problem(monkeypatch, LOGIN=False, HOST=host), host
-        assert _problem(monkeypatch, docker="1", LOGIN=False, HOST=host) is None
-        assert "MEDVAULT_HOST" in _problem(monkeypatch, docker="0", LOGIN=False, HOST=host)
+        assert not config.home_network()
+    for host in ("0.0.0.0", "", "::", "192.168.1.5", "my-pc", "127.0.0.1.evil.example"):     # other devices: with a password
+        for own, fine in (("", True), ("short", False), ("long enough", True)):
+            assert (_problem(monkeypatch, LOGIN=False, HOST=host, HOME_PASSWORD=own) is None) == fine, (host, own)
+            assert config.home_network() and home.on()
+        assert _problem(monkeypatch, docker="1", LOGIN=False, HOST=host) is None and not home.on()
     assert "MEDVAULT_IN_DOCKER=1" in (ROOT / "Dockerfile").read_text(encoding="utf-8")
 
 
@@ -721,7 +723,7 @@ def test_settings_come_from_the_environment(tmp_path):
 
 @pytest.mark.parametrize("env, setting", [
     ({"MEDVAULT_LOGIN": "1"}, "MEDVAULT_KEYCLOAK_URL"), ({"MEDVAULT_LOGIN": "on"}, "MEDVAULT_LOGIN"),
-    ({"MEDVAULT_HOST": "0.0.0.0"}, "MEDVAULT_HOST"),
+    ({"MEDVAULT_HOST": "0.0.0.0", "MEDVAULT_HOME_PASSWORD": "short"}, "MEDVAULT_HOME_PASSWORD"),
 ])
 def test_medvault_does_not_start_with_wrong_settings(tmp_path, env, setting):
     r = _start(tmp_path, **env)

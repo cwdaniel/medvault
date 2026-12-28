@@ -53,8 +53,11 @@ LIBRARY_DIR = DATA_DIR / "library"      # organised copies: <study>/<series>/<in
 RESULTS_DIR = DATA_DIR / "results"      # TotalSegmentator output etc.
 DB_PATH = DATA_DIR / "medvault.db"
 
-# Dashboard address. 127.0.0.1 = only this PC can open it (keep it that way).
+# Dashboard address. 127.0.0.1 = only this PC can open it. 0.0.0.0 (what start.bat sets) = every device at home,
+# with a password (auth/home.py).
 HOST = _env("MEDVAULT_HOST", "127.0.0.1")
+# That password. Empty = MedVault makes one up and shows it in its window.
+HOME_PASSWORD = _env("MEDVAULT_HOME_PASSWORD", "").strip()
 PORT = int(_env("MEDVAULT_PORT", "8765"))
 # Login: people sign in with Keycloak and see only the profiles that are theirs or shared with them.
 # "1" or "0". Anything else counts as on here, and check_login_settings refuses to start with it.
@@ -149,6 +152,12 @@ def _only_this_pc(host):
         return False
 
 
+def home_network():
+    """Whether it listens to more than this PC. In Docker it has to listen on everything, and compose decides who
+    can reach it."""
+    return not _only_this_pc(HOST) and _env("MEDVAULT_IN_DOCKER", "") != "1"
+
+
 def _web_address(url):
     try:
         return urlsplit(url).scheme in ("http", "https") and bool(urlsplit(url).hostname)
@@ -162,11 +171,9 @@ def check_login_settings():
     if login not in ("0", "1"):
         raise SettingsError(f'MEDVAULT_LOGIN is "{login}". Set it to 1 (people sign in) or 0 (no login).')
     if not LOGIN:
-        # in Docker it has to listen on everything, and compose decides who can reach it
-        if not _only_this_pc(HOST) and _env("MEDVAULT_IN_DOCKER", "") != "1":
-            raise SettingsError(
-                f'MEDVAULT_HOST is "{HOST}", so other devices could open every scan without signing in. '
-                "Set MEDVAULT_HOST to 127.0.0.1, or turn login on with MEDVAULT_LOGIN=1.")
+        if home_network() and HOME_PASSWORD and len(HOME_PASSWORD) < 8:
+            raise SettingsError("MEDVAULT_HOME_PASSWORD is too short: other devices open every record with it. Use at "
+                                "least 8 characters, or leave it empty and MedVault makes one up.")
         return
     problems = []
     if not _web_address(KEYCLOAK_URL):

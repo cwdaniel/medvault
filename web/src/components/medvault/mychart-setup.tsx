@@ -30,7 +30,8 @@ export function Copy({ text, label }: { text: string; label?: string }) {
       {label && <span className="w-28 shrink-0 text-muted-foreground">{label}</span>}
       <code className="min-w-0 flex-1 rounded-md bg-muted px-2 py-1.5 text-xs break-words">{text}</code>
       <Button type="button" size="icon-sm" variant="outline" aria-label={`Copy ${label || ""}`} title="Copy"
-        onClick={() => navigator.clipboard.writeText(text).then(() => setCopied(true)).catch(failed)}>{copied ? <CheckIcon /> : <CopyIcon />}</Button>
+        // browsers only let a page copy on this PC or over https
+        onClick={() => !navigator.clipboard ? void toast.info("Select the text and copy it. This browser doesn't let MedVault do it.") : void navigator.clipboard.writeText(text).then(() => setCopied(true)).catch(failed)}>{copied ? <CheckIcon /> : <CopyIcon />}</Button>
     </div>
   )
 }
