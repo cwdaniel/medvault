@@ -131,7 +131,7 @@ def knows(base):
     if 300 <= r.status_code < 400:
         error = parse_qs(urlsplit(r.headers.get("Location", "")).query).get("error")
         return "yes" if not error else "address" if error == ["4"] else "unsure"
-    return "no" if "OAuth2 Error" in r.text else "unsure"
+    return "no" if "OAuth2 Error" in r.text else "unsure"       # some may say this about a wrong return address too
 
 
 def trade(token_url, base, code, verifier):
