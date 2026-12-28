@@ -329,7 +329,9 @@ a child or parent they have access to. The password is typed on the hospital's o
 Hospitals only talk to apps that Epic, the company behind MyChart, knows. So whoever runs this server
 registers their MedVault there once, for free. Press **Connect MyChart** and MedVault guides you through it:
 
-1. **Account:** you make an account on Epic's site for developers and accept its terms. MedVault can't do that for you.
+1. **Account:** you make an account on Epic's site for developers and accept its terms. MedVault can't do that for you. Epic
+   recommends a business email address, but takes a personal one: press Submit again. By
+   [its privacy policy](https://open.epic.com/Home/PrivacyPolicy), Epic may give your contact details to hospitals and regulators.
 2. **Form:** MedVault gives you a button for your bookmarks bar that fills in Epic's form. You check the form and save it.
 3. **Test:** you paste the ID Epic gives you. MedVault watches until Epic's test hospital knows it (a few hours at most), and lets
    you try everything with a made-up patient.

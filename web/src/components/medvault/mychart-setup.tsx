@@ -94,6 +94,15 @@ export function MyChartSetup({ returnUrl, connect }: { returnUrl: string; connec
             <>
               <p>Make an account on Epic&apos;s site for developers. You don&apos;t have to be one. MedVault can&apos;t do this part for you: Epic wants to know who you are, and its terms are yours to accept.</p>
               <Out to="https://fhir.epic.com/Developer/Index">Open Epic&apos;s site</Out>
+              <ul className="grid list-disc gap-1.5 pl-5">
+                <li>The form asks for a company. If you don&apos;t have one, give your own name.</li>
+                <li>With a personal email address, Epic says it recommends a business one. That&apos;s only advice: press Submit again and it goes through.</li>
+                <li>Epic then sends you an email. Follow the link in it to confirm your address.</li>
+              </ul>
+              <p className="text-muted-foreground">
+                By its privacy policy, Epic may give your contact details to hospitals and regulators. A public listing is something you&apos;d have to
+                ask and pay for. None of your health records are part of this.
+              </p>
               <p>Come back when you&apos;re signed in there.</p>
             </>
           )}
