@@ -120,9 +120,16 @@ export function MyChartSetup({ returnUrl, connect }: { returnUrl: string; connec
                 </li>
                 <li><div className="grid gap-2">On Epic&apos;s site, open Build Apps and create a new app.<Out to="https://fhir.epic.com/Developer/Apps">Open Build Apps</Out></div></li>
                 <li>On the form, press the button in your bookmarks bar. It fills in what it can and tells you what is left.</li>
+                <li>Look for the line that says the app will be <b>automatically downloaded</b> to customers. If it isn&apos;t there, an API is on the list that
+                  shouldn&apos;t be.</li>
                 <li>Check it against the list below and save it. More fields appear: press the button once more.</li>
                 <li>Press <b>Save &amp; Ready for Sandbox</b>. Epic then shows two client IDs.</li>
               </ol>
+              <p className="rounded-lg bg-muted p-3">
+                <b>Registered already, and MedVault should read more?</b> A live app can&apos;t be changed, so make a second one the same way. Drag the button above to
+                the bookmarks bar again first: the one there has the old list. Paste the new IDs over the old ones in the next steps, and leave the old app at Epic
+                as it is. Once a hospital knows the new ID, connect it again.
+              </p>
               <details className="rounded-lg border p-3">
                 <summary className="cursor-pointer font-medium">What has to be on the form</summary>
                 <div className="mt-3 grid gap-2">

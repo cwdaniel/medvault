@@ -9,6 +9,7 @@
   GET    /mychart/callback              where the hospital sends the browser; it goes on to the dashboard
   POST   /api/mychart/finish            {state, code}: what came back with it
   POST   /api/mychart/{link_id}/fetch   look for something new; also the yes to "these are X's records"
+  GET    /api/mychart/{link_id}/fhir/{path}      anything the hospital shares, straight from its server (README: Build on it)
   DELETE /api/mychart/{link_id}?records=true    forget it; and what came from it"""
 import logging
 import random
@@ -18,8 +19,8 @@ from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlencode
 
 import requests
-from fastapi import APIRouter, Body, Depends, HTTPException
-from fastapi.responses import RedirectResponse
+from fastapi import APIRouter, Body, Depends, HTTPException, Request
+from fastapi.responses import RedirectResponse, Response
 
 from .. import config, db
 from ..profiles import access
@@ -82,6 +83,8 @@ def save_setup(body: dict = Body(...)):
             raise HTTPException(400, "This ID is set in MedVault's settings file (.env or config.env). Change it there.")
         if value and value == epic.own_id("production" if which == "sandbox" else "sandbox"):
             raise HTTPException(400, "That's the other ID. Epic shows two: one for the sandbox and one for production.")
+        if which == "production" and value != epic.own_id(which):
+            sync.start_over()
         epic.keep_id(which, value)
     return {"ok": True}
 
@@ -139,6 +142,28 @@ def fetch(link_id: int):
     else:
         raise HTTPException(409, "It's fetching already" if link["status"] == "fetching" else "Connect again first")
     return {"ok": True}
+
+
+DIRECTORY = {"Practitioner", "PractitionerRole", "Location", "Organization", "Medication"}      # of the hospital, not of a patient
+
+
+@router.get("/api/mychart/{link_id}/fhir/{path:path}")
+def live(link_id: int, path: str, request: Request):
+    """What the hospital answers right now, for whatever people build themselves: "Goal" is a list of all of this
+    person's, "Practitioner/abc" is one thing, "Patient" is the person. It only reads, and only at this hospital."""
+    asked = re.fullmatch(r"([A-Za-z]+)(/[A-Za-z0-9][A-Za-z0-9.-]*)?", path)
+    if not asked:
+        raise HTTPException(400, "Ask for something like Goal, Observation?category=laboratory or Practitioner/{id}")
+    link = found(db.one("SELECT * FROM mychart_links WHERE id=?", (link_id,)))
+    if not link["patient"] or link["status"] == "asking":
+        raise HTTPException(409, "Connect this hospital first")
+    server, kind = epic.Server(link), asked[1]
+    if kind == "Binary" and asked[2]:
+        return Response(_ask(lambda: server.document(path)), media_type="application/octet-stream", headers={"Content-Disposition": "attachment"})
+    if asked[2] or kind == "Patient":
+        return _ask(lambda: server.read(path if asked[2] else f"Patient/{server.patient}"))
+    ask = {k: v for k, v in request.query_params.items() if k not in ("self", "kind")}
+    return _ask(lambda: server.search(kind, **({"patient": None} if kind in DIRECTORY else {}), **ask))
 
 
 @router.delete("/api/mychart/{link_id}")

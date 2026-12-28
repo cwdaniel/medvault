@@ -8,8 +8,11 @@ from datetime import date, datetime, timedelta
 from html.parser import HTMLParser
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from ..records import store
+import requests
+
+from ..records import providers, store
 from ..records.ccda import FLAGS, LONG, _unit
+from . import extras
 from .epic import Refused, SignInAgain
 
 log = logging.getLogger("medvault.mychart")
@@ -93,11 +96,13 @@ def plain(data, kind="text/html"):
 
 class Reader:
     """known: the keys of the records that are here already, or that somebody deleted here. The text of a known note
-    is only fetched again while it is recent enough to be still being written."""
+    is only fetched again while it is recent enough to be still being written. doctors: those already known
+    (records/providers.py)."""
 
-    def __init__(self, server, place, zone_name="", known=(), tell=lambda what: None):
+    def __init__(self, server, place, zone_name="", known=(), tell=lambda what: None, doctors=()):
         self.server, self.place, self.zone, self.known, self.tell = server, place, zone(zone_name), set(known), tell
         self.records, self.missed = [], []
+        self.met, self.doctors, self.providers = {}, set(doctors), {}      # a doctor's name -> their number here; what the hospital says about them
 
     def everything(self):
         steps = (("visits", self.visits), ("doctors' notes", self.notes), ("test results", self.results),
@@ -114,7 +119,84 @@ class Reader:
                 self.missed.append(what)
         if len(self.missed) == len(steps):
             raise Refused("The hospital's server didn't share anything. Connect again, and allow MedVault everything on its list.")
+        self.extras()
+        self.directory()
         return self.records
+
+    def who(self, people):
+        name = _who(people)
+        ref = next((str(p.get("reference") or "") for p in people or [] if p.get("display")), "")
+        if name and "Practitioner/" in ref:
+            self.met.setdefault(name, ref.rsplit("/", 1)[-1])
+        return name
+
+    def _say(self, name, **more):
+        self.providers.setdefault(name, {"place": self.place}).update({k: v for k, v in more.items() if v})
+
+    def extras(self):
+        """What there is no page for (extras.py). Not every hospital has or shares all of it, and that is no error."""
+        self.tell("Getting everything else")
+        seen = set()
+        for kind, ask, what, names in extras.KINDS:
+            try:
+                found = self.server.search(kind, **ask)
+            except (Refused, requests.RequestException) as e:
+                log.info("%s %s: %s", kind, ask, type(e).__name__)
+                continue
+            for x in found:
+                about = x.get("category") if isinstance(x.get("category"), list) else []
+                if x.get("status") in VOID or (kind, x.get("id")) in seen or _codes(about) & extras.ELSEWHERE:
+                    continue
+                seen.add((kind, x.get("id")))
+                title = next(filter(None, (extras.said(x.get(n), self.day) for n in names)), what)
+                value = " ".join(self.value(x)).strip() if kind == "Observation" else ""
+                people = [x.get("requester") or {}, *((p.get("actor") or p) for p in x.get("performer") or [] if isinstance(p, dict))]
+                self.add("other", f"{title}: {value}" if value and len(value) < 120 else title, self.when(x, *extras.DATES), doctor=self.who(people),
+                         body=extras.lines(x, self.day), id=f"{kind}/{x.get('id')}", what=what)
+
+    def directory(self):
+        """Who is on the care team, and what the hospital's directory says about everybody new. The records are
+        here by now: without permission for this, there is just less to know."""
+        try:
+            for team in self.server.search("CareTeam"):
+                for m in team.get("participant") or [] if team.get("status") in (None, "active") else []:
+                    name = self.who([m.get("member") or {}])
+                    if name in self.met:
+                        self._say(name, role=_said(_first(m.get("role"))))
+        except (Refused, requests.RequestException) as e:
+            log.info("care team: %s", type(e).__name__)
+        new, no = [(n, id) for n, id in self.met.items() if (providers.person(n) or {}).get("key") not in {None, *self.doctors}], 0
+        for i, (name, id) in enumerate(new):
+            self.tell(f"Getting your providers, {i + 1} of {len(new)}")
+            try:
+                x = self.server.read(f"Practitioner/{id}")
+            except (Refused, requests.RequestException) as e:
+                log.info("a provider: %s", type(e).__name__)
+                no += 1
+                if no == 3:
+                    return
+                continue
+            no = 0
+            self._say(name, npi=next((str(n["value"]) for n in x.get("identifier") or [] if n.get("system") in providers.NPI and n.get("value")), ""), **self._reach(x))
+            try:
+                for e in self.server.read(f"PractitionerRole?practitioner={id}").get("entry") or []:
+                    role = e.get("resource") or {}
+                    if role.get("resourceType") == "PractitionerRole":
+                        at = next((str(a.get("reference") or "") for a in role.get("location") or []), "")
+                        office = self._reach(self.server.read(f"Location/{at.rsplit('/', 1)[-1]}")) if at else {}
+                        self._say(name, **office, **{k: v for k, v in self._reach(role).items() if k not in office},
+                                  specialty=next(filter(None, map(_said, role.get("specialty") or [])), ""))
+                        break
+            except (Refused, requests.RequestException) as e:
+                log.info("a provider's office: %s", type(e).__name__)
+
+    def _reach(self, x):
+        """{address, phone, fax}, of what there is"""
+        a, tel = x.get("address") or {}, x.get("telecom") or []
+        a = _first(a) if isinstance(a, list) else a
+        said = {"address": providers.address(a.get("line") or [], a.get("city"), a.get("state"), a.get("postalCode")) if a else "",
+                **{k: next((_line(t.get("value")) for t in tel if t.get("system") == k), "") for k in ("phone", "fax")}}
+        return {k: v for k, v in said.items() if v}
 
     def day(self, stamp):
         """The day it was where the patient is: these times are in UTC, and an evening's visit is tomorrow there."""
@@ -159,7 +241,7 @@ class Reader:
                            if i.get("system") and i.get("value")), "") or v.get("id", "")
             where = [p.get("location") or {} for p in v.get("location") or []]
             self.add("visit", next(filter(None, map(_said, v.get("type") or [])), "") or _line((v.get("class") or {}).get("display")) or "Visit",
-                     self.when(v, "period"), doctor=_who([p.get("individual") or {} for p in v.get("participant") or []]),
+                     self.when(v, "period"), doctor=self.who([p.get("individual") or {} for p in v.get("participant") or []]),
                      place=_who(where), id=number, about=[x for x in dict.fromkeys(why) if x][:10])
 
     def _text_of(self, attachments):
@@ -188,7 +270,7 @@ class Reader:
                 lost += 1
                 continue
             if text:
-                self.add("note", _said(n.get("type")) or n.get("description") or "Note", day, doctor=_who(n.get("author")), body=text, id=n["id"])
+                self.add("note", _said(n.get("type")) or n.get("description") or "Note", day, doctor=self.who(n.get("author")), body=text, id=n["id"])
         if lost:
             self.missed.append(f"{lost} of {len(all_)} doctors' notes")
 
@@ -214,7 +296,7 @@ class Reader:
                 log.info("a report's text: %s", e)
             text += [t if name == title or len(words) == 1 else f"## {name}\n{t}" for name, t in words]
             if any(text):
-                self.add("test", title or "Test report", day, doctor=_who(r.get("performer")), body="\n\n".join(filter(None, text)), id=r["id"])
+                self.add("test", title or "Test report", day, doctor=self.who(r.get("performer")), body="\n\n".join(filter(None, text)), id=r["id"])
         for id, o in found.items():
             if id not in told:
                 self.measure("lab", o, panel_of.get(id, ""))
@@ -235,11 +317,11 @@ class Reader:
         day = self.when(o, "effectiveDateTime", "effectivePeriod", "effectiveInstant", "issued")
         note = "\n".join(filter(None, (str(n.get("text") or "").strip() for n in o.get("note") or [])))
         if self._is_text(o):
-            self.add("test", name, day, doctor=_who(o.get("performer")), body="\n\n".join(filter(None, (value, note))), id=o["id"])
+            self.add("test", name, day, doctor=self.who(o.get("performer")), body="\n\n".join(filter(None, (value, note))), id=o["id"])
             return
         says = _first(o.get("interpretation"))
         flag = next((FLAGS[c.upper()] for c in _codes([says]) if c.upper() in FLAGS), "")
-        self.add(kind, name, day, doctor=_who(o.get("performer")), body=note, value=value, unit=unit, range=self.range(o),
+        self.add(kind, name, day, doctor=self.who(o.get("performer")), body=note, value=value, unit=unit, range=self.range(o),
                  panel=panel if panel != name else "", flag=flag or {"high": "high", "low": "low", "abnormal": "abnormal", "normal": "normal"}.get(_said(says).lower(), ""),
                  loinc=next((c.get("code") for c in (o.get("code") or {}).get("coding") or [] if c.get("system") == "http://loinc.org"), ""))
 
@@ -280,7 +362,7 @@ class Reader:
                 newest[name.lower()] = (now, start, name, m)
         for now, start, name, m in newest.values():
             dose = _first(m.get("dosageInstruction"))
-            self.add("medication", name, start, doctor=_who([m.get("requester") or {}]), state="current" if now else "past",
+            self.add("medication", name, start, doctor=self.who([m.get("requester") or {}]), state="current" if now else "past",
                      how=_line(dose.get("patientInstruction") or dose.get("text"))[:500])
 
     def allergies(self):
@@ -303,13 +385,13 @@ class Reader:
         for v in self.server.search("Immunization"):
             if v.get("status") not in VOID:
                 self.add("vaccine", _said(v.get("vaccineCode")), self.when(v, "occurrenceDateTime"),
-                         doctor=_who([p.get("actor") or {} for p in v.get("performer") or []]))
+                         doctor=self.who([p.get("actor") or {} for p in v.get("performer") or []]))
 
     def procedures(self):
         for p in self.server.search("Procedure"):
             if p.get("status") not in VOID:
                 self.add("procedure", _said(p.get("code")), self.when(p, "performedDateTime", "performedPeriod"),
-                         doctor=_who([x.get("actor") or {} for x in p.get("performer") or []]))
+                         doctor=self.who([x.get("actor") or {} for x in p.get("performer") or []]))
 
 
 def person(server):

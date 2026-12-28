@@ -8,9 +8,10 @@ import time
 from datetime import date
 
 from .. import config, db, removal
+from . import providers
 
 KINDS = ("visit", "note", "lab", "test", "procedure", "vaccine", "medication", "allergy", "condition", "vital",
-         "document")
+         "document", "other")
 TEXTS = ("date", "title", "doctor", "place", "body")
 NUMBERS = ("lab", "vital")
 _DAY = re.compile(r"\d{4}(-\d\d(-\d\d)?)?")
@@ -61,7 +62,7 @@ def measured(data):
 
 def key_of(r):
     kind, title, day = r["kind"], " ".join(r["title"].lower().split()), r["date"]
-    if kind in ("visit", "note", "test") and r.get("id"):
+    if kind in ("visit", "note", "test", "other") and r.get("id"):
         return f"{kind}|{r['id']}"
     if kind in NUMBERS:
         return "|".join((kind, day, title, str(r["data"].get("value") or "").lower()))
@@ -242,13 +243,16 @@ def delete_file(file_id):
     """The original and everything that came from it."""
     with removal.delete() as (c, gone):
         gone += folder().glob(f"{int(file_id)}.*")
+        whose = c.execute("SELECT profile_id FROM record_files WHERE id=?", (file_id,)).fetchone()
         c.execute("DELETE FROM records WHERE file_id=?", (file_id,))
+        if whose:
+            providers.tidy(c, whose[0])
         c.execute("DELETE FROM record_files WHERE id=?", (file_id,))
 
 
 def delete_for_profile(c, pid):
     """Every row, on the caller's connection. Returns the files that go with them."""
     gone = [p for (fid,) in c.execute("SELECT id FROM record_files WHERE profile_id=?", (pid,)) for p in folder().glob(f"{fid}.*")]
-    for table in ("records", "record_files", "mychart_links"):
+    for table in ("records", "record_files", "providers", "mychart_links"):
         c.execute(f"DELETE FROM {table} WHERE profile_id=?", (pid,))
     return gone

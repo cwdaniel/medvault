@@ -14,6 +14,9 @@ sees your password. It then reads:
 - your name and date of birth, to check whose records these are
 - visits, clinical notes, test results and vital signs
 - medicines, allergies, conditions, vaccines and procedures
+- your providers and care team, and what the hospital's directory says about them
+- everything else MyChart shares with an app: insurance, care plans and goals, implants and devices, pharmacy fills, orders and referrals,
+  questionnaires, lifestyle, and the family and contacts on your record
 
 It only reads. It changes nothing at the hospital.
 
@@ -23,12 +26,15 @@ If you allow lasting access, MedVault looks for new records about once a day, un
 
 - To show you your records, and to anybody you share them with in MedVault.
 - To answer your questions and prepare for visits with an AI model that runs on the operator's own equipment.
+- For tools that people in your household build on top of it.
 
 Nothing else. Your data isn't sold, isn't used for advertising, and isn't used to train AI models.
 
 ## Where it is, and who can see it
 
-- Your data is stored on the operator's server. MedVault sends it to nobody else.
+- Your data is stored on the operator's server. MedVault sends it to nobody else, with one exception that somebody has to press a button for:
+  looking up a provider sends their name and a state, or their NPI, to the US government's public list of providers (NPPES). It says
+  nothing about whose provider that is.
 - In MedVault, you see it, and so do the people a profile is shared with.
 - The operator can read the files on the server, because MedVault doesn't encrypt them. Only connect to a MedVault run by somebody
   you trust.

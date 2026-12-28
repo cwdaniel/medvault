@@ -19,6 +19,7 @@ from medvault.mychart import epic, sync as mychart
 from medvault.profiles import guard
 from medvault.profiles.disc import Patient
 from medvault.profiles.guard import MULTI_PROFILE, PUBLIC_ROUTES, SIGNED_IN_ONLY
+from medvault.records import providers
 from people import (CAMERA, add_login, api_client, dump_all_tables, login_client, number_from, seed_profile,
                     share, stored_files)
 
@@ -69,8 +70,12 @@ CASES = {
     ("POST", "/api/mychart/finish"): lambda v: {"json": {"state": v["mychart_state"], "code": "c"}},
     ("POST", "/api/mychart/{link_id}/fetch"): _path(link_id="mychart_link"),
     ("DELETE", "/api/mychart/{link_id}"): _path(link_id="mychart_link"),
+    ("GET", "/api/mychart/{link_id}/fhir/{path:path}"): _path(link_id="mychart_link", path="Goal"),
     ("GET", "/api/records"): lambda v: {},
     ("POST", "/api/records"): lambda v: {"json": {"kind": "visit", "title": "x"}},
+    ("GET", "/api/records/providers"): lambda v: {},
+    ("PUT", "/api/records/providers"): lambda v: {"json": {"key": f"ann {v.get('name', '')}".lower(), "npi": ""}},
+    ("POST", "/api/records/providers/look-up"): lambda v: {"json": {"state": "OH"}},
     ("GET", "/api/records/{record_id}"): _path(record_id="record"),
     ("PUT", "/api/records/{record_id}"): _ask({"record_id": "record"}, json=lambda v: {"body": "x"}),
     ("DELETE", "/api/records/{record_id}"): _path(record_id="record"),
@@ -263,7 +268,7 @@ only_names_a_person = pytest.mark.parametrize(
 def call(client, route, args, profile=None):
     method, template = route
     headers = {**args.get("headers", {}), **({} if profile is None else {"X-Profile": str(profile)})}
-    return client.request(method, template.format(**args.get("path", {})), headers=headers,
+    return client.request(method, template.replace(":path}", "}").format(**args.get("path", {})), headers=headers,
                           **{k: v for k, v in args.items() if k in ("params", "json", "content")})
 
 
@@ -326,6 +331,8 @@ def two_logins(prepared, monkeypatch):
     monkeypatch.setattr(epic, "knows", lambda base: "yes")
     monkeypatch.setattr(mychart, "finish", lambda *a: ({"profile_id": 1, "hospital": "Hospital"}, None))
     monkeypatch.setattr(mychart, "_q", jobs.queue.Queue())
+    monkeypatch.setattr(epic.Server, "search", lambda self, kind, **ask: [])
+    monkeypatch.setattr(providers, "_ask", lambda **what: [])
     for name in ("_import_q", "_ai_q", "_compare_q", "_mesh_q"):
         monkeypatch.setattr(jobs, name, jobs.queue.Queue())
     for name in ("_mr_pending", "_ss_pending", "_mesh_pending"):

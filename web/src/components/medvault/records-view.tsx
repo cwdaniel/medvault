@@ -19,6 +19,7 @@ import { cn } from "@/lib/utils"
 import { LabChart, Legend, placesOf, plotted, Sparkline } from "./lab-chart"
 import { MyChart } from "./mychart"
 import { usePeople } from "./people"
+import { Providers } from "./providers"
 import { useMV } from "./store"
 
 const ACCEPT = ".zip,.xml,.pdf,.txt,.md,image/jpeg,image/png"
@@ -100,11 +101,15 @@ export function RecordsView() {
                 <TabsTrigger value="time">Timeline</TabsTrigger>
                 <TabsTrigger value="labs">Lab results</TabsTrigger>
                 <TabsTrigger value="health">Medicines and conditions{all.not_in_info.length > 0 && <Badge variant="secondary">{all.not_in_info.length}</Badge>}</TabsTrigger>
+                <TabsTrigger value="providers">Providers</TabsTrigger>
+                {all.records.some((r) => r.kind === "other") && <TabsTrigger value="other">Everything else</TabsTrigger>}
                 <TabsTrigger value="files">Files{all.files.some((f) => f.unchecked || f.status === "error") && <Badge className="bg-flag/15 text-flag">Check</Badge>}</TabsTrigger>
               </TabsList>
               <TabsContent value="time"><Timeline all={all} open={setOpen} /></TabsContent>
               <TabsContent value="labs"><Labs all={all} open={setOpen} ask={ask} /></TabsContent>
               <TabsContent value="health"><Health all={all} open={setOpen} reload={load} /></TabsContent>
+              <TabsContent value="providers"><Providers /></TabsContent>
+              <TabsContent value="other"><Others records={all.records} open={setOpen} /></TabsContent>
               <TabsContent value="files"><Files files={all.files} reload={load} /></TabsContent>
             </Tabs>
           )}
@@ -327,6 +332,41 @@ function Labs({ all, open, ask }: { all: Records; open: (o: Open) => void; ask: 
   )
 }
 
+// ---- everything else --------------------------------------------------------------------------------
+
+/** What MyChart shares and nothing here has a page for (medvault/mychart/extras.py). */
+function Others({ records, open }: { records: HealthRecord[]; open: (o: Open) => void }) {
+  const [words, setWords] = React.useState("")
+  const groups = new Map<string, HealthRecord[]>()
+  for (const r of records) {
+    if (r.kind !== "other" || !words.toLowerCase().split(/\s+/).every((w) => [r.title, r.body, r.place, r.doctor, r.data.what].join(" ").toLowerCase().includes(w))) continue
+    const what = r.data.what || KIND.other
+    groups.set(what, [...(groups.get(what) || []), r])
+  }
+  return (
+    <div className="grid gap-2">
+      <Input value={words} onChange={(e) => setWords(e.target.value)} placeholder="Find anything else MyChart shares" aria-label="Find" />
+      {[...groups].sort(([a], [b]) => a.localeCompare(b)).map(([what, some]) => (
+        <details key={what} open={!!words || some.length <= 8} className="rounded-lg border bg-card">
+          <summary className="cursor-pointer p-3 text-sm font-medium">{what} <span className="font-normal text-muted-foreground">{some.length.toLocaleString()}</span></summary>
+          <ul className="border-t p-1">
+            {some.slice(0, 300).map((r) => (
+              <li key={r.id}>
+                <button onClick={() => open({ id: r.id })} className="grid w-full gap-0.5 rounded-md p-2 text-left text-sm hover:bg-accent">
+                  <span className="break-words">{r.title}</span>
+                  <span className="text-xs text-muted-foreground">{[r.date || "No date", r.doctor, r.place].filter(Boolean).join(" · ")}</span>
+                </button>
+              </li>
+            ))}
+            {some.length > 300 && <li className="p-2 text-xs text-muted-foreground">Only the newest 300. Search to find older ones.</li>}
+          </ul>
+        </details>
+      ))}
+      {!groups.size && <p className="text-sm text-muted-foreground">Nothing found.</p>}
+    </div>
+  )
+}
+
 // ---- medicines, allergies, conditions -------------------------------------------------------------
 
 function Health({ all, open, reload }: { all: Records; open: (o: Open) => void; reload: () => void }) {
@@ -502,7 +542,7 @@ function RecordWindow({ open, close, reload, ask }: { open: NonNullable<Open>; c
     <DialogContent className="max-h-[90vh] overflow-auto sm:max-w-2xl">
       <DialogHeader>
         <DialogTitle className="pr-6 break-words">{r?.title || "Opening"}</DialogTitle>
-        <DialogDescription>{r && [KIND[r.kind], r.date || "No date", r.doctor, r.place].filter(Boolean).join(" · ")}</DialogDescription>
+        <DialogDescription>{r && [r.data.what || KIND[r.kind], r.date || "No date", r.doctor, r.place].filter(Boolean).join(" · ")}</DialogDescription>
       </DialogHeader>
       {!r ? <Loader2Icon className="m-auto animate-spin text-muted-foreground" /> : (
         <div className="grid min-w-0 gap-3 text-sm">
@@ -530,7 +570,7 @@ function RecordWindow({ open, close, reload, ask }: { open: NonNullable<Open>; c
           {r.file_id != null && <Button variant="outline" onClick={() => openOriginal(r.file_id!, r.data.pages?.[0])}>Original</Button>}
           <Button variant="outline" onClick={() => setT({ title: r.title, date: r.date, doctor: r.doctor, place: r.place, body: r.body,
             value: r.data.value || "", unit: r.data.unit || "", range: r.data.range || "" })}><PencilIcon /> Change</Button>
-          <Button onClick={() => { close(); ask(`Explain this from my health records in plain language, and what I should ask my doctor about it: ${KIND[r.kind].toLowerCase()} "${r.title}"${r.date ? ` of ${r.date}` : ""} (record ${r.id}).`) }}>
+          <Button onClick={() => { close(); ask(`Explain this from my health records in plain language, and what I should ask my doctor about it: ${(r.data.what || KIND[r.kind]).toLowerCase()} "${r.title}"${r.date ? ` of ${r.date}` : ""} (record ${r.id}).`) }}>
             <SparklesIcon /> Ask the AI</Button>
         </DialogFooter>
       )}

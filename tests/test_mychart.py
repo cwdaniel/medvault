@@ -95,14 +95,14 @@ class Hospital:
         if path == "Observation?page=2":
             return self.answer(bundle(lab("o2", "Impression", "No fracture is seen. " * 10), lab("o3", "Strep test", "Negative", loinc="6557-3"),
                                       lab("o4", "Potassium", {}, loinc="2823-3")))
-        if path == "Observation":
+        if path == "Observation" and params["category"] == "vital-signs":
             return self.answer(bundle({"resourceType": "Observation", "id": "v1", "status": "final", "effectiveDateTime": "2026-01-05", "code": {"text": "BP"},
                                        "component": [{"code": {"text": "Systolic"}, "valueQuantity": {"value": 110, "unit": "mm[Hg]"}},
                                                      {"code": {"text": "Diastolic"}, "valueQuantity": {"value": 70, "unit": "mm[Hg]"}}]}))
         if path == "Encounter":
             return self.answer(bundle(
                 {"resourceType": "Encounter", "id": "e1", "status": "finished", "type": [{"text": "Office Visit"}], "identifier": [{"system": CSN, "value": "77"}],
-                 "period": {"start": "2026-01-06T01:30:00Z"}, "participant": [{"individual": {"display": "Ann Lee, MD"}}],
+                 "period": {"start": "2026-01-06T01:30:00Z"}, "participant": [{"individual": {"display": "Ann Lee, MD", "reference": "Practitioner/dr1"}}],
                  "location": [{"location": {"display": "North Clinic"}}], "reasonCode": [{"text": "Headache"}]},
                 {"resourceType": "Encounter", "id": "e2", "status": "cancelled", "type": [{"text": "Office Visit"}]}))
         if path == "DocumentReference":
@@ -121,12 +121,27 @@ class Hospital:
         if path == "AllergyIntolerance":
             return self.answer(bundle({"resourceType": "AllergyIntolerance", "id": "a1", "code": {"text": "Penicillin"}, "clinicalStatus": {"coding": [{"code": "active"}]},
                                        "reaction": [{"manifestation": [{"text": "Hives"}], "severity": "moderate"}]}))
-        if path == "Condition":
+        if path == "Condition" and params["category"] == "problem-list-item":
             return self.answer(bundle({"resourceType": "Condition", "id": "c1", "code": {"text": "Asthma"}, "onsetDateTime": "2020-05-01", "clinicalStatus": {"coding": [{"code": "active"}]}}))
         if path == "Immunization":
             return self.answer(bundle({"resourceType": "Immunization", "id": "i1", "status": "completed", "vaccineCode": {"text": "Influenza"}, "occurrenceDateTime": "2025-10-01"}))
         if path == "Procedure":
             return self.answer(bundle({"resourceType": "Procedure", "id": "p1", "status": "completed", "code": {"text": "Tonsillectomy"}, "performedPeriod": {"start": "2021-04-02"}}))
+        if path == "CareTeam":
+            return self.answer(bundle({"resourceType": "CareTeam", "id": "t1", "status": "active", "participant": [
+                {"role": [{"text": "Primary Care Provider"}], "member": {"display": "Bo Ray, DO", "reference": "Practitioner/dr2"}}]}))
+        if path in ("Practitioner/dr1", "Practitioner/dr2"):
+            return self.answer({"resourceType": "Practitioner", "id": path[-3:], "identifier": [{"system": "http://hl7.org/fhir/sid/us-npi", "value": f"100000000{path[-1]}"}]})
+        if path == "PractitionerRole?practitioner=dr1":
+            return self.answer(bundle({"resourceType": "PractitionerRole", "id": "r1", "specialty": [{"text": "Neurology"}], "location": [{"reference": "Location/l1"}]}))
+        if path == "PractitionerRole?practitioner=dr2":
+            return self.answer(bundle())
+        if path == "Location/l1":
+            return self.answer({"resourceType": "Location", "id": "l1", "telecom": [{"system": "phone", "value": "513-555-0100"}],
+                                "address": {"line": ["1 Main St"], "city": "Cincinnati", "state": "OH", "postalCode": "45219"}})
+        if path == "Coverage":
+            return self.answer(bundle({"resourceType": "Coverage", "id": "k1", "status": "active", "subscriberId": "X12", "payor": [{"display": "Good Health Plan"}],
+                                       "period": {"start": "2025-01-01", "end": "2025-12-31"}, "class": [{"type": {"text": "Group"}, "value": "77"}]}))
         return self.answer({}, 404)
 
     def post(self, url, data=None, json=None, headers=None, timeout=None):
@@ -185,7 +200,7 @@ def test_connecting_brings_everything_in(web):
     assert [h["name"] for h in web.get("/api/mychart/hospitals", params={"q": "nor"}).json()["hospitals"]] == ["North Health"]
     assert web.connect() == {"person": 1, "hospital": "North Health", "question": None}
     link = web.link()
-    assert link["status"] == "done" and link["message"] == "12 new records" and link["lasting"] and link["synced_at"]
+    assert link["status"] == "done" and link["message"] == "13 new records" and link["lasting"] and link["synced_at"]
     got = {(r["kind"], r["title"]): r for r in web.all()}
     visit = got["visit", "Office Visit"]        # half past eight in the evening of the 5th, where the patient is
     assert (visit["date"], visit["doctor"], visit["place"], visit["data"]) == ("2026-01-05", "Ann Lee, MD", "North Clinic", {"about": ["Headache"]})
@@ -240,14 +255,14 @@ def test_somebody_elses_mychart_is_only_read_after_a_yes(web):
     assert web.connect()["question"].startswith("These records are about Carl Test, born 1980-02-02. Add them")
     assert web.link()["status"] == "asking" and not web.all() and web.north.asked == ["Patient/P1"]
     web.post(f"/api/mychart/{web.link()['id']}/fetch", json={})
-    assert web.link()["status"] == "done" and len(web.all()) == 12
+    assert web.link()["status"] == "done" and len(web.all()) == 13
 
 
 def test_a_hospital_that_only_lets_it_look_once(web):
     web.north.registers = False
     web.connect()
     link = web.link()
-    assert link["status"] == "done" and not link["lasting"] and len(web.all()) == 12 and sync.due(time.time() * 2) == []
+    assert link["status"] == "done" and not link["lasting"] and len(web.all()) == 13 and sync.due(time.time() * 2) == []
 
 
 def test_permission_that_has_run_out(web):
@@ -255,7 +270,7 @@ def test_permission_that_has_run_out(web):
     web.north.keys.clear()
     web.north.tokens.clear()
     web.post(f"/api/mychart/{web.link()['id']}/fetch", json={})
-    assert web.link()["status"] == "signed out" and "Connect again" in web.link()["message"] and len(web.all()) == 12
+    assert web.link()["status"] == "signed out" and "Connect again" in web.link()["message"] and len(web.all()) == 13
     assert sync.due(time.time() * 2) == [] and web.post(f"/api/mychart/{web.link()['id']}/fetch", json={}).status_code == 409
     web.connect()               # the same connection, with a new key
     assert len(web.get("/api/mychart").json()["links"]) == 1 and web.link()["status"] == "done"
@@ -264,7 +279,7 @@ def test_permission_that_has_run_out(web):
 def test_what_isnt_shared_is_named_and_the_rest_comes(web):
     web.north.refuse = {"DocumentReference", "Condition"}
     web.connect()
-    assert web.link()["message"] == "10 new records. MyChart didn't share: doctors' notes, conditions" and web.link()["status"] == "done"
+    assert web.link()["message"] == "11 new records. MyChart didn't share: doctors' notes, conditions" and web.link()["status"] == "done"
 
 
 def test_a_server_that_is_down_is_asked_again_tomorrow(web):
@@ -286,7 +301,7 @@ def test_a_sign_in_works_once_and_only_as_started(web):
     assert db.one("SELECT COUNT(*) n FROM mychart_links")["n"] == 1
 
 
-@pytest.mark.parametrize("records,left", [("false", 12), ("true", 0)])
+@pytest.mark.parametrize("records,left", [("false", 13), ("true", 0)])
 def test_disconnecting(web, records, left):
     web.connect()
     key = db.one("SELECT private_key FROM mychart_links")["private_key"]
@@ -392,3 +407,34 @@ def test_days_and_text():
     assert fhir.zone("Nowhere/Land").key == "UTC"
     assert fhir.plain(b"<table><tr><td>A</td><td>1</td></tr><tr><td>B</td><td>2</td></tr></table><script>x</script>") == "A | 1\nB | 2"
     assert store.key_of({"kind": "note", "title": "x", "date": "", "id": "n1", "data": {}, "doctor": ""}) == "note|n1"
+
+
+def test_providers_and_everything_else_come_along(web):
+    web.connect()
+    ann, bo = (next(p for p in web.get("/api/records/providers").json() if p["key"] == k) for k in ("ann lee", "bo ray"))
+    assert (ann["npi"], ann["source"], ann["specialty"], ann["address"], ann["phone"]) == (
+        "1000000001", "hospital", "Neurology", "1 Main St, Cincinnati, OH 45219", "513-555-0100")
+    assert (bo["npi"], bo["role"], bo["records"]) == ("1000000002", "Primary Care Provider", 0)
+    plan = next(r for r in web.get("/api/records").json()["records"] if r["kind"] == "other")
+    assert (plan["title"], plan["date"], plan["data"]["what"]) == ("Good Health Plan", "2025-01-01", "Insurance")
+    assert plan["body"] == "Status: active\nSubscriber id: X12\nPayor: Good Health Plan\nPeriod: 2025-01-01 to 2025-12-31\nClass: type: Group, value: 77"
+
+
+def test_anything_can_be_asked_for(web):
+    web.connect()
+    at = f"/api/mychart/{web.link()['id']}/fhir"
+    assert [x["id"] for x in web.get(f"{at}/Coverage").json()] == ["k1"]
+    assert web.get(f"{at}/Patient").json()["birthDate"] == "2015-03-01"
+    assert web.get(f"{at}/Location/l1").json()["id"] == "l1"
+    assert web.get(f"{at}/Binary/n1").headers["content-disposition"] == "attachment"
+    assert web.get(f"{at}/Goal").status_code == 502         # this hospital says no
+    assert web.get(f"{at}/Location/../../secret").status_code in (400, 404) and web.get(f"{at}/https://else.example/x").status_code == 400
+
+
+def test_a_new_id_starts_the_wait_over(web):
+    link = sync.wait_for(1, {"name": "North Health", "base": BASE})
+    db.execute("UPDATE mychart_links SET status='ready', created_at=1 WHERE id=?", (link,))
+    config.EPIC_CLIENT_ID = ""          # the fixture puts it back
+    assert web.put("/api/mychart/setup", json={"production": "d45049c3-3441-40ef-ab4d-b9cd86a17225"}).json() == {"ok": True}
+    x = db.one("SELECT status, created_at FROM mychart_links WHERE id=?", (link,))
+    assert x["status"] == "waiting" and x["created_at"] > 1

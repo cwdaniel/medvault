@@ -159,6 +159,16 @@ CREATE TABLE IF NOT EXISTS records (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS ix_records_key ON records(profile_id, key);
 CREATE INDEX IF NOT EXISTS ix_records_file ON records(file_id);
+CREATE TABLE IF NOT EXISTS providers (       -- who the doctors in the records are, see records/providers.py
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    profile_id    INTEGER,
+    key           TEXT,          -- first and last name
+    npi           TEXT,
+    source        TEXT,          -- of the NPI: 'hospital', 'name' (found by it) or 'picked' by a person
+    data          TEXT,          -- JSON: specialty, address, phone ..., or those it could be
+    updated_at    REAL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ix_providers_key ON providers(profile_id, key);
 CREATE TABLE IF NOT EXISTS settings (        -- of this server, set in the app: MedVault's IDs at Epic
     key           TEXT PRIMARY KEY,
     value         TEXT

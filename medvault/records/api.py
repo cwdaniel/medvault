@@ -3,18 +3,22 @@
   GET    /api/records                       everything, without the long texts, and the files
   POST   /api/records                       something typed in
   GET / PUT / DELETE /api/records/{id}
+  GET / PUT /api/records/providers          who the doctors in them are; say which one it is
+  POST   /api/records/providers/look-up     ask the public list of providers about them
   POST   /api/records/files?name=           a file: a portal's ZIP or XML, a PDF, a photo, a text, a ZIP with scans
   GET / DELETE /api/records/files/{id}      the original; or it and everything that came from it
   POST   /api/records/files/{id}/read       have the AI read it again
   POST   /api/records/files/{id}/checked    somebody has compared it with the original"""
 import hashlib
 import logging
+import re
 import shutil
 import time
 import uuid
 import zipfile
 from pathlib import Path, PurePosixPath
 
+import requests
 from fastapi import APIRouter, Body, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, Response
 from starlette.concurrency import run_in_threadpool
@@ -23,7 +27,7 @@ from .. import db, importer, jobs, uploads
 from ..compare.report_pdf import safe_filename
 from ..profiles import store as profile_store
 from ..profiles.guard import Viewer, current_profile, found, viewer
-from . import ccda, reader, store
+from . import ccda, providers, reader, store
 
 log = logging.getLogger("medvault.records")
 router = APIRouter(prefix="/api/records")
@@ -149,6 +153,8 @@ def _store(files, pid, anyway):
                 for r in doc["records"]:
                     # only of these lists a newer one replaces an older one
                     store.add(c, pid, r, fid, asof=doc["date"] if r["kind"] in store.INFO else "")
+                for name, more in doc["providers"].items():
+                    providers.keep(c, pid, name, **more)
             title = " · ".join(x for x in (doc["title"], doc["date"]) if x)
             fid = store.add_file(pid, title, kind, sha, content, text=doc["text"], then=keep)
             done["records"] += len(doc["records"]) if fid else 0
@@ -257,6 +263,35 @@ def create(body: dict = Body(...), pid: int = Depends(current_profile)):
         "key": f"typed|{uuid.uuid4().hex}", "created_at": now, "updated_at": now}))
     store.change(rid, {}, data)
     return found(store.get(rid))
+
+
+@router.get("/providers")
+def list_providers(pid: int = Depends(current_profile)):
+    return providers.listed(pid)
+
+
+@router.post("/providers/look-up")
+def look_up_providers(body: dict = Body(...), pid: int = Depends(current_profile)):
+    state = body.get("state") or ""
+    if not isinstance(state, str) or not re.fullmatch("([A-Z]{2})?", state):
+        raise HTTPException(400, "Pick a state")
+    done = providers.look_up(pid, state)
+    if done["failed"] and done["failed"] == sum(done.values()):
+        raise HTTPException(502, "The public list of providers can't be reached right now. Try again in a moment.")
+    return done
+
+
+@router.put("/providers")
+def pick_provider(body: dict = Body(...), pid: int = Depends(current_profile)):
+    key, npi = body.get("key"), body.get("npi")
+    if not isinstance(key, str) or not isinstance(npi, str) or not re.fullmatch(r"([0-9]{10})?", npi):
+        raise HTTPException(400, "An NPI has 10 digits")
+    try:
+        if not providers.pick(pid, key, npi):
+            raise HTTPException(404, "The public list has nobody with that NPI")
+    except requests.RequestException as e:
+        raise HTTPException(502, "The public list of providers can't be reached right now. Try again in a moment.") from e
+    return {"ok": True}
 
 
 @router.get("/{record_id}")

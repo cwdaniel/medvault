@@ -2,15 +2,29 @@
 // it runs there, in the browser of whoever is signed in. It finds each field by the words next to it, leaves alone what
 // it isn't sure of and says so. It never saves the form and never accepts anything.
 
-const PAIRS = ["AllergyIntolerance (Patient Chart)", "Binary (Clinical Notes)", "Binary (Labs)", "Condition (Problems)", "DiagnosticReport (Results)",
-  "DocumentReference (Clinical Notes)", "Encounter (Patient Chart)", "Immunization (Patient Chart)", "MedicationRequest (Signed Medication Order)",
-  "Observation (Labs)", "Observation (Vital Signs)", "Patient (Demographics)", "Procedure (Orders)", "Procedure (Surgeries)"]
+// Everything Epic hands out to a patient's app by itself (USCDI v3), by the names on its form. A live app can't be changed any more, so
+// this is all of it: MedVault shows most of it, and what people build themselves can reach the rest (README: Build on it). Not the "Outside Record" ones: those are
+// what an insurance company was sent.
+const PAIRS = [
+  "AllergyIntolerance (Patient Chart)", "Binary (Clinical Notes)", "Binary (Generated CDAs)", "Binary (Labs)", "Binary (Study)",
+  "CarePlan (Encounter)", "CarePlan (Longitudinal)", "CareTeam (Longitudinal CareTeam)", "Condition (Care Plan Problem)",
+  "Condition (Encounter Diagnosis)", "Condition (Health Concerns)", "Condition (Problems)", "Coverage (Patient Insurance Information)",
+  "Device (Implants)", "DiagnosticReport (Results)", "DocumentReference (Clinical Notes)", "DocumentReference (Generated CDAs)",
+  "DocumentReference (Labs)", "Encounter (Patient Chart)", "Goal (Care Plan Goal)", "Goal (Patient)", "Immunization (Patient Chart)",
+  "Location (Organizational Directory)", "Media (Study)", "Medication (Organization Med List)", "MedicationDispense (Fill Status)",
+  "MedicationRequest (Signed Medication Order)", "Observation (Assessments)", "Observation (Labs)", "Observation (SDOH Assessments)",
+  "Observation (SmartData Elements)", "Observation (Social History)", "Observation (Study Finding)", "Observation (Vital Signs)",
+  "Organization (Organizational Directory)", "Patient (Demographics)", "Practitioner (Organizational Directory)",
+  "PractitionerRole (Organizational Directory)", "Procedure (Orders)", "Procedure (SDOH Intervention)", "Procedure (Surgeries)",
+  "RelatedPerson (Friends and Family)", "RelatedPerson (Proxy)", "ServiceRequest (Community Resource ServiceRequest)",
+  "ServiceRequest (Orders)", "Specimen (Patient Chart)"]
 /** what Epic calls the things MedVault reads */
-export const APIS = PAIRS.flatMap((p) => ["Read", "Search"].map((what) => `${p.replace(" ", `.${what} `)} (R4)`))
+export const APIS = [...PAIRS.flatMap((p) => ["Read", "Search"].map((what) => `${p.replace(" ", `.${what} `)} (R4)`)), "Provenance.Read (R4)"]
 
-export const SUMMARY = "Keeps your own health records together on your own computer."
-export const DESCRIPTION = "MedVault is a self-hosted health record for one household. It reads your visits, notes, results, medicines, allergies, "
-  + "conditions, vaccines and procedures from MyChart, stores them on the household's own server and shows them to you. It changes nothing in MyChart."
+export const SUMMARY = "Keeps a complete copy of your own health records on your own computer."
+export const DESCRIPTION = "MedVault is a self-hosted health record for one household. It keeps a complete copy of what MyChart shares about you: visits, "
+  + "notes, results, medicines, allergies, conditions, vaccines, procedures, providers, insurance, care plans, devices and the rest. It stores this on "
+  + "the household's own server, shows it to you, and lets you use it in your own tools. It changes nothing in MyChart."
 /** what every MedVault does with the data; the same page for all of them */
 export const TERMS = "https://github.com/cwdaniel/medvault/blob/main/TERMS.md"
 

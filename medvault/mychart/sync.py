@@ -14,7 +14,7 @@ import requests
 
 from .. import db
 from ..profiles import store as profile_store
-from ..records import store
+from ..records import providers, store
 from . import epic, fhir
 
 log = logging.getLogger("medvault.mychart")
@@ -73,6 +73,11 @@ def wait_for(pid, hospital):
                                                    "status": "waiting", "message": NOT_YET, "created_at": now, "tried_at": now})
 
 
+def start_over():
+    """MedVault has another ID now: no hospital somebody waits for knows that one yet."""
+    db.execute("UPDATE mychart_links SET status='waiting', message=?, created_at=?, tried_at=0 WHERE status IN ('waiting', 'ready')", (NOT_YET, time.time()))
+
+
 def waiting(now=None):
     return [x["id"] for x in db.rows("SELECT id FROM mychart_links WHERE status='waiting' AND tried_at<?", ((now or time.time()) - LOOK_S,))]
 
@@ -117,7 +122,7 @@ def fetch(link_id):
         db.execute("UPDATE mychart_links SET tried_at=? WHERE id=?", (time.time(), link_id))
         gone = set(link["deleted"].split("\n"))
         known = {r["key"] for r in db.rows("SELECT key FROM records WHERE link_id=?", (link_id,))} | gone
-        reader = fhir.Reader(epic.Server(link, _tokens.pop(link_id, None)), link["hospital"], link["zone"], known, tell)
+        reader = fhir.Reader(epic.Server(link, _tokens.pop(link_id, None)), link["hospital"], link["zone"], known, tell, providers.settled(link["profile_id"]))
         records = [r for r in reader.everything() if store.key_of(r) not in gone]
         today = time.strftime("%Y-%m-%d")
         with db.conn() as c:
@@ -130,6 +135,8 @@ def fetch(link_id):
             before = there()
             for r in records:
                 store.add(c, link["profile_id"], r, link_id=link_id, asof=today if r["kind"] in store.INFO else "")
+            for name, more in reader.providers.items():
+                providers.keep(c, link["profile_id"], name, **more)
             new = there() - before
             c.execute("UPDATE mychart_links SET synced_at=? WHERE id=?", (time.time(), link_id))
         says = f"{new:,} new record{'' if new == 1 else 's'}" if new else "Nothing new"
@@ -229,6 +236,9 @@ def remove(link_id, records):
     _tokens.pop(link_id, None)
     with db.conn() as c:
         c.execute("BEGIN IMMEDIATE")
+        whose = c.execute("SELECT profile_id FROM mychart_links WHERE id=?", (link_id,)).fetchone()
         c.execute("DELETE FROM records WHERE link_id=?" if records else "UPDATE records SET link_id=NULL WHERE link_id=?", (link_id,))
+        if records and whose:
+            providers.tidy(c, whose[0])
         c.execute("DELETE FROM mychart_links WHERE id=?", (link_id,))
     db.rewrite()        # so the key isn't left in the database file

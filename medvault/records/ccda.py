@@ -7,6 +7,8 @@ import re
 import xml.etree.ElementTree as ET
 from datetime import date
 
+from .providers import NPI, address
+
 V3 = "{urn:hl7-org:v3}"
 TYPE = "{http://www.w3.org/2001/XMLSchema-instance}type"
 
@@ -29,7 +31,7 @@ class NotASummary(ValueError):
 
 
 def read(data: bytes) -> dict:
-    """{title, date, doctor, place, name, birth, text, records: [{kind, date, title, ..., data, id}]}"""
+    """{title, date, doctor, place, name, birth, text, records: [{kind, date, title, ..., data, id}], providers: {name: {npi ...}}}"""
     if b"<!DOCTYPE" in data[:4096] or b"<!ENTITY" in data:      # never in a real one
         raise NotASummary()
     try:
@@ -198,9 +200,24 @@ class _Document:
             self.add("document", title, made, doctor=doctor, place=self.place, body=page)
         for rec in self.records:
             rec["place"] = rec["place"] or self.place
-        return {"title": title, "date": made, "doctor": doctor, "place": self.place, "records": self.records,
+        return {"providers": self.providers(), "title": title, "date": made, "doctor": doctor, "place": self.place, "records": self.records,
                 "name": _name_of(who.find("name")) if who is not None else "",
                 "birth": _day(birth.get("value")) if birth is not None else "", "text": "\n\n".join(everything)}
+
+    def providers(self):
+        """Everybody in the document whose NPI it says."""
+        out = {}
+        for tag in ("assignedEntity", "assignedAuthor"):
+            for el in self.root.iter(tag):
+                npi = next((i.get("extension") for i in el.findall("id") if i.get("root") in NPI and i.get("extension")), "")
+                name = _person(el) if npi else ""
+                if name:
+                    a, said = el.find("addr"), [t.get("value") or "" for t in el.findall("telecom")]
+                    where = address([_line(x.text) for x in a.findall("streetAddressLine")], *(_line(a.findtext(k)) for k in ("city", "state", "postalCode"))) if a is not None else ""
+                    out.setdefault(name, {}).update({k: v for k, v in {
+                        "npi": npi, "address": where, "phone": next((x[4:] for x in said if x.startswith("tel:")), ""),
+                        "fax": next((x[4:] for x in said if x.startswith("fax:")), "")}.items() if v})
+        return out
 
     def notes(self, section, head):
         """A summary about everything can hold the notes of many visits, each with its own date and author."""

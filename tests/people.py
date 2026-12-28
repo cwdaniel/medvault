@@ -14,6 +14,7 @@ from medvault.auth import sessions
 from medvault.compare import prepare, store as compare_store
 from medvault.measure import api as measure_api
 from medvault.profiles import store as profile_store
+from medvault.records import providers
 from medvault.records import store as record_store
 from medvault.tags import store as tag_store
 from medvault.views import store as views_store
@@ -127,11 +128,12 @@ def seed_profile(login_id, word, shared_with=None):
     def keep(c, fid):
         record_store.add(c, pid, {"kind": "visit", "title": f"{word} visit", "date": "2025-01-01", "doctor": word, "place": word,
                                   "body": f"{word} said", "data": {"about": [word]}}, fid)
+        providers.keep(c, pid, f"Ann {word}", "1000000001", role=word)
     v["record_file"] = record_store.add_file(pid, f"{word}.txt", "txt", word, f"{word} letter".encode(), text=f"{word} letter", then=keep)
     v["mychart_state"] = f"{word}-state"
     v["mychart_link"] = db.insert_for_profile("mychart_links", {
         "profile_id": pid, "hospital": f"{word} hospital", "base": "https://hospital.example/api/FHIR/R4", "state": v["mychart_state"],
-        "patient_name": word, "private_key": word, "status": "done", "message": "", "created_at": 1, "tried_at": 1})
+        "patient": word, "patient_name": word, "private_key": word, "status": "done", "message": "", "created_at": 1, "tried_at": 1})
     v["record"] = db.one("SELECT id FROM records WHERE profile_id=?", (pid,))["id"]
     v["job"] = db.new_job("import", f"{word} disc", f"Reading {word}", profile_id=pid)
     v["upload"] = f"{pid:032x}"

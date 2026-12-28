@@ -1,11 +1,11 @@
 """What the local AI gets to know of somebody's health records: an overview in every chat, and what its tools look
 up. Each line says when it was, and whether only the AI has read it so far."""
 from .. import db
-from . import store
+from . import providers, store
 
 NAMES = {"visit": "Visit", "note": "Doctor's note", "lab": "Lab result", "test": "Test report", "procedure": "Procedure",
          "vaccine": "Vaccine", "medication": "Medicine", "allergy": "Allergy", "condition": "Condition",
-         "vital": "Measurement", "document": "Document"}
+         "vital": "Measurement", "document": "Document", "other": "Other"}
 UNCHECKED = "read from a document by AI, not checked"
 
 
@@ -22,7 +22,7 @@ def line(r, more=160):
     if r["kind"] in store.NUMBERS:
         return f"[record {r['id']}] {r['date'] or 'no date'} {r['title']}: {value(r)}"
     d = r["data"]
-    about = [r["doctor"], r["place"], d.get("how"), d.get("reaction"), ", ".join(d.get("about") or []),
+    about = [d.get("what"), r["doctor"], r["place"], d.get("how"), d.get("reaction"), ", ".join(d.get("about") or []),
              "not current" if d.get("state") == "past" else "", UNCHECKED if r["by_ai"] else "",
              " ".join(r["body"].split())[:more]]
     return f"[record {r['id']}] {r['date'] or 'no date'} {NAMES[r['kind']]}: {r['title']}" + "".join(f"; {x}" for x in about if x)
@@ -38,7 +38,7 @@ def overview(pid, max_chars=7000):
     latest.sort(key=lambda r: r["data"].get("flag") in (None, "", "normal"))
     told = [r for r in rows if r["kind"] in ("visit", "note", "test", "procedure", "document")]
     now = [r for r in rows if r["kind"] in store.INFO and r["data"].get("state") != "past"]
-    out = []
+    out = ["--- Their doctors and other providers\n" + "\n".join(x[:200] for x in lines)] if (lines := providers.lines(pid)) else []
     for head, some, room in (("Current medicines, allergies and conditions in their health records", now, 0.3),
                              ("Latest lab results and measurements", latest, 0.65),
                              ("Visits, reports and documents, newest first", told, 1)):

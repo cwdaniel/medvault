@@ -1,7 +1,7 @@
 // Health records (medvault/records/api.py).
 import { ApiError, enc, request } from "./api"
 
-export type RecordKind = "visit" | "note" | "lab" | "test" | "procedure" | "vaccine" | "medication" | "allergy" | "condition" | "vital" | "document"
+export type RecordKind = "visit" | "note" | "lab" | "test" | "procedure" | "vaccine" | "medication" | "allergy" | "condition" | "vital" | "document" | "other"
 
 export type HealthRecord = {
   id: number; file_id: number | null; kind: RecordKind
@@ -17,6 +17,8 @@ export type HealthRecord = {
   data: {
     value?: string; unit?: string; range?: string; flag?: "high" | "low" | "abnormal" | "normal"; panel?: string
     num?: number | null; low?: number | null; high?: number | null; loinc?: string
+    /** of something else: what it is, e.g. Insurance */
+    what?: string
     how?: string; stop?: string; state?: "current" | "past"; last_listed?: string
     reaction?: string; severity?: string; about?: string[]; pages?: [number, number]
   }
@@ -32,11 +34,24 @@ export type Records = {
   tests: { name: string; kind: "lab" | "vital"; points: number[] }[]
   not_in_info: { id: number; field: "medications" | "allergies" | "conditions"; text: string }[]
 }
+/** one entry of the public list of providers */
+type Listing = { npi: string; listed_as?: string; specialty?: string; license?: string; phone?: string; fax?: string; address?: string; offices?: string[] }
+export type Provider = Partial<Listing> & {
+  key: string; name: string; places: string[]; records: number; visits: number
+  /** the date of the newest record with their name */
+  last: string
+  /** on the care team */
+  role?: string
+  /** where the NPI is from; "name": found by name, so it can be somebody else */
+  source?: "" | "hospital" | "name" | "picked"
+  /** those it could be */
+  choose?: Listing[]
+}
 export type Added = { records: number; reading: number; known: number; scans?: number }
 
 export const KIND: Record<RecordKind, string> = {
   visit: "Visit", note: "Doctor's note", lab: "Lab result", test: "Test or scan report", procedure: "Procedure", vaccine: "Vaccine",
-  medication: "Medicine", allergy: "Allergy", condition: "Condition", vital: "Measurement", document: "Letter or document",
+  medication: "Medicine", allergy: "Allergy", condition: "Condition", vital: "Measurement", document: "Letter or document", other: "Something else",
 }
 
 /** Sends one file. If it says it is about somebody else, `sure` is asked before it is added all the same;

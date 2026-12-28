@@ -20,7 +20,8 @@ opens them in one dashboard in your browser, and has AI look them over:
 - **For the whole family**: everybody has their own records, behind a login
   ([Keycloak](https://www.keycloak.org/)).
 
-Nothing leaves your PC. The dashboard only listens on `127.0.0.1`.
+Your scans, your records and the AI stay on your PC, and the dashboard only listens on `127.0.0.1`. MedVault only
+contacts the hospitals you connect, and the public list of providers when you look a doctor up.
 
 > AI output from research models. It misses things and invents things. The
 > radiologist's report is the reference — use this to understand your images and
@@ -211,6 +212,12 @@ what the files say into **Health info**. The Assistant can look all of it up: "w
 in March?", "how has my cholesterol changed?". MedVault only talks to the hospitals you connect, and only reads
 there: nothing about you is sent to them or to anybody else.
 
+**Providers** lists every doctor in the records, with their NPI, specialty, office and phone. A connected hospital says
+these itself if your MedVault is registered for it. For the others, pick a state and press **Look them up**: MedVault asks the US
+government's [public list of providers](https://npiregistry.cms.hhs.gov/). It sends a provider's name and the state, nothing about
+you. Where several people have the name, you choose. **Everything else** has the rest of what MyChart shares: insurance, care
+plans, implants, pharmacy fills, referrals and more.
+
 **Prepare for a visit** (sidebar): write what's going on the way you'd say it, and press **Write the
 page**. The AI only puts your words in order: main concern, details, what you tried, your questions. It
 also lists what the doctor will probably ask that you didn't mention, so you can answer that beforehand.
@@ -322,8 +329,8 @@ MedVault can line up the same kind of scan from different dates (for example a b
 
 ## Connect MyChart
 
-MedVault can get visits, notes, results, medicines, allergies, conditions, vaccines and procedures straight from
-any hospital that uses MyChart, and look for new ones every day. Everybody connects their own MyChart, or that of
+MedVault can get visits, notes, results, medicines, allergies, conditions, vaccines, procedures, your providers and everything
+else MyChart shares straight from any hospital that uses it, and look for new ones every day. Everybody connects their own MyChart, or that of
 a child or parent they have access to. The password is typed on the hospital's own page; MedVault never sees it.
 
 Hospitals only talk to apps that Epic, the company behind MyChart, knows. So whoever runs this server
@@ -341,6 +348,10 @@ registers their MedVault there once, for free. Press **Connect MyChart** and Med
 **It isn't instant.** After the last step, each hospital takes up to two days to learn your MedVault's ID. Pick the ones you use right
 away: MedVault checks them every half hour and tells you in the app when each one is ready to connect.
 
+**To let MedVault read more later,** register a second app the same way, because one that is live can't be changed. Drag the button to
+your bookmarks bar again first, and paste the new IDs over the old ones. Leave the old app as it is: what is connected uses it until
+you connect that hospital again.
+
 Everybody who runs their own MedVault registers their own: Epic asks that an app's ID isn't passed on. Don't put it in a public
 place such as GitHub.
 
@@ -351,13 +362,30 @@ place such as GitHub.
 - These APIs, the **Read** and the **Search** of each, all **(R4)**, and no others: one that isn't in USCDI v3 stops most hospitals from
   accepting the app.
 
-      AllergyIntolerance (Patient Chart)        Immunization (Patient Chart)
-      Binary (Clinical Notes)                   MedicationRequest (Signed Medication Order)
-      Binary (Labs)                             Observation (Labs)
-      Condition (Problems)                      Observation (Vital Signs)
-      DiagnosticReport (Results)                Patient (Demographics)
-      DocumentReference (Clinical Notes)        Procedure (Orders)
-      Encounter (Patient Chart)                 Procedure (Surgeries)
+      AllergyIntolerance (Patient Chart)         Medication (Organization Med List)
+      Binary (Clinical Notes)                    MedicationDispense (Fill Status)
+      Binary (Generated CDAs)                    MedicationRequest (Signed Medication Order)
+      Binary (Labs)                              Observation (Assessments)
+      Binary (Study)                             Observation (Labs)
+      CarePlan (Encounter)                       Observation (SDOH Assessments)
+      CarePlan (Longitudinal)                    Observation (SmartData Elements)
+      CareTeam (Longitudinal CareTeam)           Observation (Social History)
+      Condition (Care Plan Problem)              Observation (Study Finding)
+      Condition (Encounter Diagnosis)            Observation (Vital Signs)
+      Condition (Health Concerns)                Organization (Organizational Directory)
+      Condition (Problems)                       Patient (Demographics)
+      Coverage (Patient Insurance Information)   Practitioner (Organizational Directory)
+      Device (Implants)                          PractitionerRole (Organizational Directory)
+      DiagnosticReport (Results)                 Procedure (Orders)
+      DocumentReference (Clinical Notes)         Procedure (SDOH Intervention)
+      DocumentReference (Generated CDAs)         Procedure (Surgeries)
+      DocumentReference (Labs)                   RelatedPerson (Friends and Family)
+      Encounter (Patient Chart)                  RelatedPerson (Proxy)
+      Goal (Care Plan Goal)                      ServiceRequest (Community Resource ServiceRequest)
+      Goal (Patient)                             ServiceRequest (Orders)
+      Immunization (Patient Chart)               Specimen (Patient Chart)
+      Location (Organizational Directory)        Provenance   (only Read)
+      Media (Study)
 
 - Endpoint URI: the address MedVault shows, letter by letter.
 - Terms and Conditions URL: `https://github.com/cwdaniel/medvault/blob/main/TERMS.md`. It says what [every MedVault](TERMS.md) does with the
@@ -383,6 +411,24 @@ self-hosted app, describes the same steps in more detail.
 - Each connection has its own key, stored in `medvault.db`. Whoever has a copy of that file or of a backup can read these
   records at the hospital until you take the permission back.
 - Scans aren't part of this: download them from MyChart and add the ZIP.
+
+### Build on it
+
+Your MedVault can read whatever Epic shares with a patient's app, also what it has no page for. Ask it for anything by its
+[FHIR name](https://fhir.epic.com/Specifications), and it passes on the hospital's answer:
+
+    curl -H "X-Profile: 1" "http://127.0.0.1:8765/api/mychart/1/fhir/Goal"
+    curl -H "X-Profile: 1" "http://127.0.0.1:8765/api/mychart/1/fhir/Observation?category=social-history"
+    curl -H "X-Profile: 1" "http://127.0.0.1:8765/api/mychart/1/fhir/Practitioner/{id}"
+
+`X-Profile` is the number of the person, and the number after `mychart/` that of the connection: `/api/me` and `/api/mychart` list
+them. A name alone gives all of that person's, page after page, as one list. It only reads, and it needs a hospital that allows lasting
+access. With logins on, call it from a page where you are signed in to MedVault.
+
+`/api/records` has everything MedVault keeps, from all hospitals together. To have MedVault fetch one more kind of thing by itself, add a
+line to `KINDS` in `medvault/mychart/extras.py`: it shows up under **Everything else**, in the search and for the AI.
+
+What Epic doesn't give a patient's app isn't there: messages with your doctors, making appointments, and the images of scans.
 
 ---
 
