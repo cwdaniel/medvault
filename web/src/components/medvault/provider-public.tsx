@@ -1,11 +1,13 @@
 "use client"
 
-// What public sources say about one provider (medvault/records/public.py). They are asked when somebody presses the button for this one.
+// Everything public about one provider: their pages (provider-pages.tsx) and official sources (medvault/records/public.py).
+// Asked when somebody presses the button for this one.
 
 import * as React from "react"
 import { CircleAlertIcon, Loader2Icon, SearchIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import type { Provider, PublicRecord } from "@/lib/records-api"
+import { Out, Pages, Part, Sources } from "./provider-pages"
 
 // where a state shows when somebody was licensed; the others are found through docinfo.org
 const BOARDS: Record<string, [string, string]> = {
@@ -17,41 +19,36 @@ export const month = (day: string) => new Date(`${day.slice(0, 7)}-15T12:00`).to
 const usd = (n: number) => n.toLocaleString("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 })
 const plain = (n: number) => n.toLocaleString()
 
-const Out = ({ to, children }: { to: string; children: React.ReactNode }) => (
-  <a href={to} target="_blank" rel="noopener noreferrer" className="underline decoration-muted-foreground/50 underline-offset-2 hover:decoration-foreground">{children}</a>
-)
-const Part = ({ title, note, children }: { title: string; note?: string; children: React.ReactNode }) => (
-  <section className="grid content-start gap-1">
-    <h4 className="font-semibold">{title}</h4>
-    {children}
-    {note && <p className="text-xs text-muted-foreground">{note}</p>}
-  </section>
-)
 const Most = ({ rows, show }: { rows: { name: string; n: number }[]; show: (n: number) => string }) => (
   <ul className="grid gap-0.5">
     {rows.map((r) => <li key={r.name} className="flex justify-between gap-3"><span className="min-w-0 break-words">{r.name}</span><span className="shrink-0 tabular-nums text-muted-foreground">{show(r.n)}</span></li>)}
   </ul>
 )
 
-export function Public({ p, busy, look }: { p: Provider; busy: boolean; look: () => void }) {
-  const x = p.public
+export function About({ p, busy, look, page }: { p: Provider; busy: boolean; look: () => void; page: (what: { url?: string; drop?: string }) => void }) {
+  const x = p.public, has = !!p.profile?.sources?.length
   return (
     <div className="grid gap-4 border-t pt-3">
-      {!x ? (
-        <div className="grid justify-items-start gap-2">
-          <p>
-            MedVault can ask public sources about {p.name}: when and where they graduated, money from drug and device companies, research grants, clinical trials, hospitals, what they do and prescribe most
-            under Medicare, and sanctions. They get the provider&apos;s NPI, or name and city or state, and nothing about you.
-          </p>
-          <Button size="sm" disabled={busy} onClick={look}>{busy ? <Loader2Icon className="animate-spin" /> : <SearchIcon />} {busy ? "Asking, up to a minute the first time" : "Ask them"}</Button>
-        </div>
-      ) : <Found p={p} x={x} busy={busy} look={look} />}
+      {!x && !has && (
+        <p>
+          MedVault can put together what is public about {p.name}: their pages on hospitals&apos; websites with a photo, training, offices and reviews, and official sources about company money,
+          grants, clinical trials, what they do and prescribe most under Medicare, and sanctions. Those get the provider&apos;s name, NPI and city or state, and nothing about you.
+        </p>
+      )}
+      {has && <Pages x={p.profile!} />}
+      {x && <Found p={p} x={x} />}
+      <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+        <Button size="sm" variant={x ? "outline" : "default"} disabled={busy} onClick={look}>{busy ? <Loader2Icon className="animate-spin" /> : <SearchIcon />} {busy ? "Asking, up to a minute" : x ? "Ask again" : "Find what's public"}</Button>
+        {x ? <span>Asked on {x.day}. {x.silent.length ? `No answer from ${x.silent.join(", ")}.` : "What isn't here, the sources had nothing about."}</span>
+          : !p.npi && <span>With their NPI, the official sources can be asked too.</span>}
+      </div>
+      <Sources p={p} busy={busy} page={page} />
       <Elsewhere p={p} />
     </div>
   )
 }
 
-function Found({ p, x, busy, look }: { p: Provider; x: PublicRecord; busy: boolean; look: () => void }) {
+function Found({ p, x }: { p: Provider; x: PublicRecord }) {
   const t = x.training, years = t?.year ? Number(x.day.slice(0, 4)) - t.year : 0
   const paid = x.payments, by = "Found by name, so some can be a namesake's."
   return (
@@ -119,10 +116,6 @@ function Found({ p, x, busy, look }: { p: Provider; x: PublicRecord; busy: boole
         {!!x.quality && <Part title="Medicare quality score" note="Medicare's own yearly score of their practice."><p>{Math.round(x.quality)} of 100</p></Part>}
         {x.opted_out && <Part title="Medicare"><p>Opted out: patients with Medicare pay them directly.</p></Part>}
       </div>
-      <p className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-        <span>Asked on {x.day}. {x.silent.length ? `No answer from ${x.silent.join(", ")}.` : "What isn't here, the sources had nothing about."}</span>
-        <Button size="sm" variant="ghost" disabled={busy} onClick={look}>{busy && <Loader2Icon className="animate-spin" />} Ask again</Button>
-      </p>
     </>
   )
 }
@@ -141,7 +134,7 @@ function Elsewhere({ p }: { p: Provider }) {
   const google = (more: string) => `https://www.google.com/search?q=${encodeURIComponent([`"${p.name.replace(/^dr\.?\s+/i, "").split(",")[0]}"`, city, more].filter(Boolean).join(" "))}`
   return (
     <div className="grid gap-1">
-      <h4 className="font-semibold">Reviews and discipline</h4>
+      <h4 className="font-semibold">More reviews, and discipline</h4>
       <p className="flex flex-wrap gap-x-4 gap-y-1">
         <Out to={google("doctor reviews")}>Google reviews</Out>
         <Out to={google("site:healthgrades.com")}>Healthgrades</Out>

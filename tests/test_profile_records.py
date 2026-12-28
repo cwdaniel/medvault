@@ -253,7 +253,7 @@ def test_assistant_lists_only_this_persons_measurements(two_people):
 
 
 def _fake_tools_model(monkeypatch, during=lambda: None):
-    def reply(msgs, tool_list, model):
+    def reply(msgs, tool_list, model, **k):
         during()
         return {"role": "assistant", "content": "Hello."}
     monkeypatch.setattr(ollama_client, "chat_tools", reply)

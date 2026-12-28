@@ -221,7 +221,12 @@ you. Where several people have the name, you choose.
 A card can also be looked up on its own, with another spelling if need be. **Visits and notes** on it shows every visit with that provider,
 every note they wrote, and what else has their name on it.
 
-**Public record,** on a provider's card, asks official sources about that one: when and where they graduated, since when they have had an NPI, what drug and device companies paid them and for which
+**About them,** on a provider's card, puts together what is public. **Their own pages** on the websites of UC Health, The Christ Hospital
+and St. Elizabeth are found by NPI or name, with what they link to: photo, training with years, certifications, languages, offices, e-mail,
+and the reviews the hospital publishes. For any other hospital, paste the address of the page; to have MedVault find them, add the hospital's
+sitemap to `SITES` in `medvault/records/pages.py`. **Get everybody's photo** does this for all of them, slowly, as the websites ask.
+
+It also asks official sources: when and where they graduated, since when they have had an NPI, what drug and device companies paid them and for which
 products (Open Payments), government grants (NIH), clinical trials, publications, hospitals and their ratings, what they do and prescribe
 most under Medicare, and whether they are barred from it. It takes about ten seconds (longer
 the first time: Medicare's list of clinicians is 235 MB) and is kept, and the Assistant can use it. The sources get

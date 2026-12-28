@@ -4,7 +4,7 @@
 // so where it may; for the others there is a button that asks the US government's public list of providers.
 
 import * as React from "react"
-import { ExternalLinkIcon, GraduationCapIcon, Loader2Icon, MapPinIcon, PhoneIcon, PrinterIcon, SearchIcon, XIcon } from "lucide-react"
+import { ExternalLinkIcon, GraduationCapIcon, ImagesIcon, Loader2Icon, MailIcon, MapPinIcon, PhoneIcon, PrinterIcon, SearchIcon, XIcon } from "lucide-react"
 import { toast } from "sonner"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -13,12 +13,14 @@ import { api, post } from "@/lib/api"
 import { KIND, type HealthRecord, type Provider, type RecordKind } from "@/lib/records-api"
 import { cn } from "@/lib/utils"
 import { usePeople } from "./people"
-import { month, Public } from "./provider-public"
+import { Face, Out, Rating } from "./provider-pages"
+import { About, month } from "./provider-public"
 
 const STATES = ("AL AK AZ AR CA CO CT DE DC FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV NH NJ NM NY NC ND OH OK OR PA PR RI SC SD TN TX UT "
   + "VT VA WA WV WI WY").split(" ")
 const failed = (e: unknown) => { toast.error((e as Error).message) }
 type Told = { found: number; choose: number; missing: number; failed: number }
+type Far = { running: boolean; done: number; of: number }
 type Show = (some: HealthRecord[]) => React.ReactNode
 
 function States({ states, choose, busy }: { states: string[]; choose: (some: string[]) => void; busy: boolean }) {
@@ -47,6 +49,14 @@ export function Providers({ records, show }: { records: HealthRecord[]; show: Sh
   const [busy, setBusy] = React.useState(false)
   const load = React.useCallback(() => api<Provider[]>("/api/records/providers").then(setAll).catch(failed), [])
   React.useEffect(() => { void load() }, [load])
+  const [far, setFar] = React.useState<Far | null>(null)       // getting everybody's pages; it goes on without this screen
+  const ask = React.useCallback(() => api<Far>("/api/records/providers/pages").then((f) => setFar(f.running ? f : null)).catch(() => setFar(null)), [])
+  React.useEffect(() => { void ask() }, [ask])
+  React.useEffect(() => {
+    if (!far) return
+    const t = setTimeout(() => { void ask(); void load() }, 6000)
+    return () => clearTimeout(t)
+  }, [far, ask, load])
 
   const run = async (what: () => Promise<unknown>) => {
     setBusy(true)
@@ -65,6 +75,13 @@ export function Providers({ records, show }: { records: HealthRecord[]; show: Sh
     else if (n.choose) toast.info("Pick the right one on the card.")
     else toast.error(`Nobody called ${name} is listed in ${states.join(" or ")}. Try another spelling or state.`)
   })
+
+  const lookAt = (p: Provider) => run(async () => {
+    const r = await post<{ found: number; npi: string }>("/api/records/providers/pages", { key: p.key }).catch((e) => { failed(e); return { found: 0, npi: p.npi } })
+    if (r.npi) await post("/api/records/providers/public", { key: p.key })
+    else if (!r.found) toast.info(`None of the hospitals MedVault knows has a page for ${p.name}. If you know one, paste its address.`)
+  })
+  const everybody = () => run(async () => { await post("/api/records/providers/pages", {}); await ask() })
 
   if (!all) return <Loader2Icon className="m-auto animate-spin text-muted-foreground" />
   if (!all.length) return <p className="text-sm text-muted-foreground">No providers yet. They come with the records.</p>
@@ -87,10 +104,14 @@ export function Providers({ records, show }: { records: HealthRecord[]; show: Sh
           </div>
         </div>
       )}
-      <Input value={words} onChange={(e) => setWords(e.target.value)} placeholder="Find a provider, specialty or hospital" aria-label="Find a provider" />
+      <div className="flex flex-wrap items-center gap-2">
+        <Input className="min-w-48 flex-1" value={words} onChange={(e) => setWords(e.target.value)} placeholder="Find a provider, specialty or hospital" aria-label="Find a provider" />
+        <Button variant="outline" disabled={busy || !!far} onClick={everybody}>{far ? <Loader2Icon className="animate-spin" /> : <ImagesIcon />} {far ? far.of ? `Getting photos, ${far.done} of ${far.of}` : "Looking for their pages" : "Get everybody's photo"}</Button>
+      </div>
+      {far && <p className="text-xs text-muted-foreground">The hospitals&apos; websites ask programs to go slowly, so this can take a while. You can close this page; it goes on as long as MedVault runs.</p>}
       <div className="grid items-start gap-2 md:grid-cols-2">
         {some.map((p) => <Card key={p.key} p={p} busy={busy} pick={(npi) => run(() => post("/api/records/providers", { key: p.key, npi }, "PUT"))}
-          look={() => run(() => post("/api/records/providers/public", { key: p.key }))} records={records} show={show}
+          look={() => lookAt(p)} page={(what) => run(() => post("/api/records/providers/pages", { key: p.key, ...what }))} records={records} show={show}
           find={{ states, choose, go: (name) => lookUpOne(p, name) }} />)}
       </div>
       {!some.length && <p className="text-sm text-muted-foreground">Nobody found.</p>}
@@ -99,26 +120,25 @@ export function Providers({ records, show }: { records: HealthRecord[]; show: Sh
   )
 }
 
-const Out = ({ to, children }: { to: string; children: React.ReactNode }) => (
-  <a href={to} target="_blank" rel="noopener noreferrer" className="underline decoration-muted-foreground/50 underline-offset-2 hover:decoration-foreground">{children}</a>
-)
-
-function Card({ p, busy, pick, look, records, show, find }: {
-  p: Provider; busy: boolean; pick: (npi: string) => void; look: () => void; records: HealthRecord[]; show: Show
+function Card({ p, busy, pick, look, page, records, show, find }: {
+  p: Provider; busy: boolean; pick: (npi: string) => void; look: () => void; page: (what: { url?: string; drop?: string }) => void; records: HealthRecord[]; show: Show
   find: { states: string[]; choose: (some: string[]) => void; go: (name: string) => void }
 }) {
   const [shown, setShown] = React.useState<"" | "records" | "public">("")
   const [asking, setAsking] = React.useState<"" | "npi" | "name">("")
   const [text, setText] = React.useState("")
-  const wide = shown === "records" || shown === "public" && !!p.npi
+  const wide = !!shown
   const t = p.public?.training, since = p.public?.since || p.since
   const ask = (what: "npi" | "name", start: string) => { setText(start); setAsking(what) }
   const toggle = (what: "records" | "public") => setShown(shown === what ? "" : what)
   return (
     <div className={cn("grid gap-2 rounded-lg border bg-card p-3 text-sm", wide && "md:col-span-2")}>
-      <div>
+      <div className="flex gap-3">
+        <Face p={p} />
+        <div className="min-w-0">
         <div className="flex flex-wrap items-center gap-2"><span className="font-medium break-words">{p.name}</span>{p.role && <Badge variant="secondary">{p.role}</Badge>}</div>
-        {p.specialty && <p>{p.specialty}</p>}
+        {(p.specialty || p.profile?.specialties) && <p>{p.specialty || p.profile!.specialties!.join(", ")}</p>}
+        {p.profile?.ratings?.slice(0, 2).map((r) => <p key={r.site}><Rating r={r} /></p>)}
         {(!!t?.year || since) && (
           <p className="flex gap-2"><GraduationCapIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
             {[t?.year && `Graduated in ${t.year}${t.school ? `, ${t.school}` : ""}`, since && `NPI since ${month(since)}`].filter(Boolean).join(" · ")}</p>
@@ -126,11 +146,13 @@ function Card({ p, busy, pick, look, records, show, find }: {
         <p className="text-xs text-muted-foreground">
           {[p.places.join(", "), p.records > 0 && `in ${p.records.toLocaleString()} record${p.records === 1 ? "" : "s"}`, p.last && `last ${p.last}`].filter(Boolean).join(" · ")}
         </p>
+        </div>
       </div>
-      {(p.address || p.phone || p.fax || p.npi) && (
+      {(p.address || p.phone || p.fax || p.npi || p.profile?.emails) && (
         <div className="grid gap-1">
           {p.address && <p className="flex gap-2"><MapPinIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" /><Out to={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(p.address)}`}>{p.address}</Out></p>}
           {p.phone && <p className="flex gap-2"><PhoneIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" /><a href={`tel:${p.phone}`} className="hover:underline">{p.phone}</a></p>}
+          {p.profile?.emails?.map((m) => <p key={m} className="flex gap-2"><MailIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" /><a href={`mailto:${m}`} className="break-all hover:underline">{m}</a></p>)}
           {p.fax && <p className="flex gap-2"><PrinterIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" />{p.fax} (fax)</p>}
           {p.npi && <p className="flex gap-2 tabular-nums"><ExternalLinkIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" /><span>NPI <Out to={`https://npiregistry.cms.hhs.gov/provider-view/${p.npi}`}>{p.npi}</Out>{p.license && ` · license ${p.license}`}</span></p>}
           {!!p.offices?.length && <details className="text-xs text-muted-foreground"><summary className="cursor-pointer">Other offices</summary>{p.offices.map((o) => <p key={o}>{o}</p>)}</details>}
@@ -167,14 +189,14 @@ function Card({ p, busy, pick, look, records, show, find }: {
       ) : (
         <div className="flex flex-wrap gap-1">
           {p.ids.length > 0 && <Button size="sm" variant={shown === "records" ? "secondary" : "outline"} aria-expanded={shown === "records"} onClick={() => toggle("records")}>Visits and notes</Button>}
-          {p.npi && <Button size="sm" variant={shown === "public" ? "secondary" : "outline"} aria-expanded={shown === "public"} onClick={() => toggle("public")}>Public record</Button>}
+          <Button size="sm" variant={shown === "public" ? "secondary" : "outline"} aria-expanded={shown === "public"} onClick={() => toggle("public")}>About them</Button>
           {p.source !== "hospital" && p.source !== "picked" && <Button size="sm" variant={p.npi ? "ghost" : "outline"} disabled={busy} onClick={() => ask("name", p.name)}>{busy ? <Loader2Icon className="animate-spin" /> : <SearchIcon />} {p.npi ? "Look up again" : "Look up the NPI"}</Button>}
           {p.source === "name" && <Button size="sm" variant="ghost" disabled={busy} onClick={() => pick("")}>Not them</Button>}
           {p.source !== "hospital" && <Button size="sm" variant="ghost" disabled={busy} onClick={() => ask("npi", "")}>{p.npi ? "Change the NPI" : "I know the NPI"}</Button>}
         </div>
       )}
       {shown === "records" && <Seen p={p} records={records} show={show} />}
-      {shown === "public" && p.npi && <Public p={p} busy={busy} look={look} />}
+      {shown === "public" && <About p={p} busy={busy} look={look} page={page} />}
     </div>
   )
 }

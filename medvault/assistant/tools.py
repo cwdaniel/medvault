@@ -16,7 +16,7 @@ import numpy as np
 from .. import analysis, db, jobs, synthseg, volume3d
 from ..measure import api as measure_api
 from ..measure import compute, store
-from ..records import context as records, providers, public, store as record_store
+from ..records import context as records, pages, providers, public, store as record_store
 from ..tags import geometry, validate
 from ..tags.images import Bad
 from . import catalog, lesions
@@ -98,7 +98,7 @@ TOOLS = [
     _tool("read_record", "The whole text of one health record.",
           {"id": {"type": "integer", "description": "the number after 'record' in what the other tools gave"}}, ["id"]),
     _tool("provider_details", "The patient's doctors and other providers: specialty, office, phone, and for those that were looked up what is public: "
-          "money from drug and device companies, research, hospitals, what they do and prescribe most.",
+          "training, certifications, languages, patients' reviews, money from drug and device companies, research, hospitals, what they do and prescribe most.",
           {"name": {"type": "string", "description": "a doctor's name or a specialty; without it, a list of all"}}),
 ]
 TOOL_NAMES = [t["function"]["name"] for t in TOOLS]
@@ -798,6 +798,8 @@ def t_provider_details(args, ctx):
     out = []
     for p in some[:3 if words else 40]:
         out.append(providers.line(p))
+        if words and p.get("pages"):
+            out.append(pages.text(p["pages"]))
         if words and p.get("public"):
             out.append(public.text(p["public"]) + ("\n(Their NPI was found by name only, so this can be about a namesake.)" if p.get("source") == "name" else ""))
     return ok("\n".join(out) or "No provider like that in the health records.")

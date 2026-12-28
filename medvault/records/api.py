@@ -6,6 +6,8 @@
   GET / PUT /api/records/providers          who the doctors in them are; say which one it is
   POST   /api/records/providers/look-up     ask the public list of providers about them
   POST   /api/records/providers/public      ask public sources about one of them: payments, research, sanctions ...
+  POST   /api/records/providers/pages       read their pages on hospitals' websites: of one (key), at an address (url), or of all
+  GET    /api/records/providers/pages       how far that is for all of them
   POST   /api/records/files?name=           a file: a portal's ZIP or XML, a PDF, a photo, a text, a ZIP with scans
   GET / DELETE /api/records/files/{id}      the original; or it and everything that came from it
   POST   /api/records/files/{id}/read       have the AI read it again
@@ -28,7 +30,7 @@ from .. import db, importer, jobs, uploads
 from ..compare.report_pdf import safe_filename
 from ..profiles import store as profile_store
 from ..profiles.guard import Viewer, current_profile, found, viewer
-from . import ccda, providers, public, reader, store
+from . import ccda, pages, providers, public, reader, store
 
 log = logging.getLogger("medvault.records")
 router = APIRouter(prefix="/api/records")
@@ -268,7 +270,31 @@ def create(body: dict = Body(...), pid: int = Depends(current_profile)):
 
 @router.get("/providers")
 def list_providers(pid: int = Depends(current_profile)):
-    return providers.listed(pid)
+    return [{**p, "pages": None, "profile": pages.combined(p.get("pages") or [])} for p in providers.listed(pid)]
+
+
+@router.get("/providers/pages")
+def pages_progress(pid: int = Depends(current_profile)):
+    at = pages.progress(pid)
+    return {"running": bool(at), **(at or {"done": 0, "of": 0})}
+
+
+@router.post("/providers/pages")
+def get_pages(body: dict = Body(...), pid: int = Depends(current_profile)):
+    key, url, drop = (body.get(k) or "" for k in ("key", "url", "drop"))
+    if not key:
+        pages.everybody(pid)
+        return {"found": 0}
+    if not isinstance(url, str) or not isinstance(drop, str):
+        raise HTTPException(400, "url must be an address")
+    p = found(next((p for p in providers.listed(pid) if p["key"] == key), None))
+    try:
+        some = [] if drop else pages.find(p, url.strip())
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    except requests.RequestException as e:
+        raise HTTPException(502, "That page can't be read right now") from e
+    return {"found": len(some), "npi": providers.keep_pages(pid, p, some, drop) if some or drop else p.get("npi") or ""}
 
 
 @router.post("/providers/look-up")

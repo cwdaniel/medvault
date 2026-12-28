@@ -106,6 +106,21 @@ def _names(r):
     return [r["doctor"], *json.loads(r["others"] or "[]")]
 
 
+def keep_pages(pid, p, found, drop=""):
+    """Keep what the pages on hospitals' websites say (pages.py). An NPI in them is one found by name."""
+    with db.conn() as c:
+        c.execute("BEGIN IMMEDIATE")
+        old = c.execute("SELECT npi, source, data FROM providers WHERE profile_id=? AND key=?", (pid, p["key"])).fetchone()
+        npi, source, data = (old["npi"], old["source"], json.loads(old["data"])) if old else ("", "", {"name": p["name"]})
+        theirs = next((f["npi"] for f in found if f.get("npi")), "")
+        if theirs and not npi:
+            npi, source = theirs, "name"
+            data.pop("choose", None)
+        data["pages"] = [f for f in {f["url"]: f for f in [*(data.get("pages") or []), *found]}.values() if f["url"] != drop]
+        _put(c, pid, p["key"], npi, source, data)
+    return npi
+
+
 def tidy(c, pid):
     """After records were deleted: forget those who aren't in any that are left."""
     left = {(person(n) or {}).get("key") for r in c.execute("SELECT DISTINCT doctor, json_extract(data, '$.with') AS others FROM records WHERE profile_id=?", (pid,))
@@ -180,16 +195,20 @@ def _ask(**what):
     return [x for x in r.json().get("results") or [] if (x.get("basic") or {}).get("status", "A") == "A"]
 
 
+def same_job(a, b):
+    """Two people(); True as well if one of them doesn't say."""
+    one, other = ({_PROFESSION[x] for x in who["letters"] if x in _PROFESSION} for who in (a, b))
+    return not one or not other or bool(one & other)
+
+
 def _same(who, found):
     """Those who can be `who`: no other middle initial, no other profession."""
-    def job(letters):
-        return {_PROFESSION[x] for x in letters if x in _PROFESSION}
     out = []
     for x in found:
-        middle, theirs = str(x["basic"].get("middle_name") or ""), job(_letters(x["basic"].get("credential")))
+        middle = str(x["basic"].get("middle_name") or "")
         if who["middle"] and middle and who["middle"][0].lower() != middle[0].lower():
             continue
-        if job(who["letters"]) and theirs and not job(who["letters"]) & theirs:
+        if not same_job(who, {"letters": _letters(x["basic"].get("credential"))}):
             continue
         out.append(x)
     return out
@@ -247,7 +266,9 @@ def look_up(pid, states, key="", name=""):
 
 def _fill(c, pid, p, entry, source, choose=()):
     own = {k: p.get(k) for k in ("role", "phone", "fax", "address", "specialty") if p.get("source") == "hospital" or k == "role"}
-    data = {**(entry or {}), **{k: v for k, v in own.items() if v}, "name": p["name"], "place": next(iter(p["places"]), ""), "choose": list(choose)}
+    npi = (entry or {}).get("npi") or ""
+    pages = [f for f in p.get("pages") or [] if f["by"] == "link" or p.get("npi") in (None, "", npi) and (not npi or f.get("npi") in (None, "", npi))]
+    data = {**(entry or {}), **{k: v for k, v in own.items() if v}, "name": p["name"], "place": next(iter(p["places"]), ""), "choose": list(choose), "pages": pages}
     _put(c, pid, p["key"], data.pop("npi", ""), source, data)
 
 

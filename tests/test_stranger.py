@@ -19,7 +19,7 @@ from medvault.mychart import epic, sync as mychart
 from medvault.profiles import guard
 from medvault.profiles.disc import Patient
 from medvault.profiles.guard import MULTI_PROFILE, PUBLIC_ROUTES, SIGNED_IN_ONLY
-from medvault.records import providers, public
+from medvault.records import pages, providers, public
 from people import (CAMERA, add_login, api_client, dump_all_tables, login_client, number_from, seed_profile,
                     share, stored_files)
 
@@ -76,6 +76,8 @@ CASES = {
     ("GET", "/api/records/providers"): lambda v: {},
     ("PUT", "/api/records/providers"): lambda v: {"json": {"key": f"ann {v.get('name', '')}".lower(), "npi": ""}},
     ("POST", "/api/records/providers/look-up"): lambda v: {"json": {"states": ["OH", "KY"]}},
+    ("GET", "/api/records/providers/pages"): lambda v: {},
+    ("POST", "/api/records/providers/pages"): lambda v: {"json": {"key": f"ann {v.get('name', '')}".lower()}},
     ("POST", "/api/records/providers/public"): lambda v: {"json": {"key": f"ann {v.get('name', '')}".lower()}},
     ("GET", "/api/records/{record_id}"): _path(record_id="record"),
     ("PUT", "/api/records/{record_id}"): _ask({"record_id": "record"}, json=lambda v: {"body": "x"}),
@@ -335,6 +337,7 @@ def two_logins(prepared, monkeypatch):
     monkeypatch.setattr(epic.Server, "search", lambda self, kind, **ask: [])
     monkeypatch.setattr(providers, "_ask", lambda **what: [])
     monkeypatch.setattr(public, "about", lambda p: {"silent": []})
+    monkeypatch.setattr(pages, "find", lambda p, url="", patient=False: [])
     for name in ("_import_q", "_ai_q", "_compare_q", "_mesh_q"):
         monkeypatch.setattr(jobs, name, jobs.queue.Queue())
     for name in ("_mr_pending", "_ss_pending", "_mesh_pending"):

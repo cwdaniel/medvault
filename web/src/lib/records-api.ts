@@ -37,6 +37,14 @@ export type Records = {
   not_in_info: { id: number; field: "medications" | "allergies" | "conditions"; text: string }[]
 }
 /** one entry of the public list of providers */
+/** what their pages on hospitals' websites say, put together */
+export type Profile = {
+  photo?: string; about?: string[]; titles?: string[]; specialties?: string[]; education?: string[]; certifications?: string[]; languages?: string[]
+  interests?: string[]; awards?: string[]; offices?: string[]; phones?: string[]; emails?: string[]
+  ratings?: { site: string; value: number; of: number; n: number }[]
+  reviews?: { site: string; date: string; value: number; text: string }[]
+  sources?: { site: string; url: string; by: "npi" | "name" | "link"; day: string }[]
+}
 type Listing = { npi: string; listed_as?: string; specialty?: string; /** when they got the NPI */ since?: string; license?: string; phone?: string; fax?: string; address?: string; offices?: string[] }
 type Most = { name: string; n: number }[]
 /** what the public sources had about a provider; what is missing they had nothing about */
@@ -74,6 +82,7 @@ export type Provider = Partial<Listing> & {
   /** those it could be */
   choose?: Listing[]
   public?: PublicRecord
+  profile?: Profile
 }
 export type Added = { records: number; reading: number; known: number; scans?: number }
 
