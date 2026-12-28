@@ -104,7 +104,7 @@ export type SeriesDetail = SeriesRow & {
 
 export type Job = {
   id: number
-  kind: "import" | "analyze" | "compare"
+  kind: "import" | "analyze" | "compare" | "records"
   target: string
   status: "queued" | "running" | "done" | "error" | "asking"
   message: string

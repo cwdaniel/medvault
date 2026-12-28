@@ -25,15 +25,22 @@ ACTION_RE = re.compile(
     r"\b(open|show|hide|display|colou?r|highlight|focus|zoom|close[- ]?up|fly|find|look for|search|detect|"
     r"check for|any(thing)? (wrong|abnormal|unusual)|tumou?rs?|nodules?|cysts?|lesions?|bleeds?|mass(es)?|"
     r"measure|how (big|large|long|wide)|size|volume|diameter|grow|compare|chang(e|ed)|grown|shrunk|"
-    r"over time|between|since|map|segment|structures?|scans?|3d|2d|slice|image)\b", re.I)
+    r"over time|between|since|map|segment|structures?|scans?|3d|2d|slice|image|"
+    r"labs?|blood|cholesterol|test results?|my results?|visits?|appointments?|medications?|medicines?|vaccin\w+|"
+    r"my records?)\b", re.I)
 NUDGE = ("You answered without calling any tool, but this request needs one (an action on the screen, "
          "or a fact only a tool can give). Do not describe or assume a result: call the right tool now "
          "- for anything abnormal (tumors, nodules, cysts, lesions, bleeds, masses, 'anything wrong') "
-         "that is find_abnormalities - then answer from what it returned.")
+         "that is find_abnormalities; for lab results lab_results; for visits, doctors, notes and other tests "
+         "search_records - then answer from what it returned.")
 
 RULES = (
-    "You are MedVault's assistant: you help a patient look at their own medical scans in the MedVault "
-    "app, which you work through tools. Rules:\n"
+    "You are MedVault's assistant: you help a patient look at their own medical scans and understand their "
+    "health records (visits, lab results, tests, notes, medicines) in the MedVault app, which you work "
+    "through tools. Rules:\n"
+    "- Use lab_results and search_records for every fact about their health records, and read_record before "
+    "you explain a visit or report. Give the date of what you quote, and say so when a tool marks something as "
+    "read by AI and not checked: they should compare it with the original.\n"
     "- Use the tools for every fact about the scans: which scans exist, what is mapped, sizes, volumes, "
     "dates, changes, what was found. Never state a size, volume, date or change you did not get from a "
     "tool in this conversation, and never invent findings. If a tool says there is no map or no finder, "

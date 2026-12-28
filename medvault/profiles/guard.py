@@ -27,13 +27,13 @@ SIGNED_IN_ONLY = {("GET", "/api/status"), ("GET", "/api/assistant/status"),
 # These may name records of several people at once; each of those people is still checked.
 MULTI_PROFILE = {("POST", "/api/imports/{job_id}/answer"), ("POST", "/api/studies/{uid}/move")}
 # The body is a file, which goes to disk piece by piece and is never read here.
-FILE_BODIES = {("PUT", "/api/uploads/{bid}/files"), ("POST", "/api/captures")}
+FILE_BODIES = {("PUT", "/api/uploads/{bid}/files"), ("POST", "/api/captures"), ("POST", "/api/records/files")}
 
 # What the names in a request stand for (kinds of access.profile_of). In the address, where "uid" is a
 # study under /api/studies/ and a series everywhere else:
 PATH = {"conv_id": "chat", "set_id": "compare_set", "rid": "report", "iid": "report_item",
         "mid": "measurement", "tag_id": "tag", "vid": "view", "cid": "capture", "bid": "upload",
-        "job_id": "job", "visit_id": "visit", "pid": "profile", "share_id": "share"}
+        "job_id": "job", "visit_id": "visit", "record_id": "record", "file_id": "record_file", "pid": "profile", "share_id": "share"}
 # In the query, at the top of a JSON body, and in the body's "context" (what is on screen):
 FIELDS = {"study_uid": "study", "series_uid": "series", "series": "series", "earlier": "series",
           "reference_series_uid": "series", "target_series_uid": "series", "series_uids": "series",

@@ -13,6 +13,8 @@ opens them in one dashboard in your browser, and has AI look them over:
   click to name structures.
 - **One viewer for everything**: CT, MRI, X-ray and fluoroscopy (e.g. swallow study) cine
   loops. No more per-CD viewer programs.
+- **Health records**: visits, blood tests, reports and letters from every doctor in one place, from a
+  MyChart download, PDFs or photos. The local AI reads them and answers questions about them.
 - **Prepare for a visit**: describe what's going on in your own words, and the local AI turns it
   into one page your doctor can read quickly.
 - **For the whole family**: everybody has their own records, behind a login
@@ -191,6 +193,23 @@ folder next to this README (copy very large collections there first).
 If the name or birth date on a disc isn't that of the person who is open, MedVault asks whose scans
 they are. A study that ended up with the wrong person can be moved with the button at its top right.
 
+**Health records** (sidebar): press **Add files**, or drop files on the page.
+- **From MyChart or another patient portal:** sign in there in your browser, download your health summary or
+  visit records, and add the ZIP or XML as it is. The menu is called something else at every hospital: look
+  under Sharing Hub, Document Center or Health Summary. MedVault reads visits, notes, lab results,
+  medicines, allergies, conditions, procedures and vaccines straight from the file, without the AI. A newer
+  download adds what is new. If the file is about somebody else than the person who is open, MedVault asks first.
+- **PDFs, photos and text files:** the AI reads them in the background, a few pages at a time. What it found is marked
+  **Read by AI** until you have compared it with the original and pressed **It's right**. AI can misread
+  a number, above all on a photo.
+- **A ZIP with scans** (DICOM images) is imported like a folder of scans.
+- **Write one down** is for what a doctor said, or anything else you want to keep.
+
+**Lab results** shows every test over time with its normal range. **Medicines and conditions** offers to copy
+what the files say into **Health info**. The Assistant can look all of it up: "what did the cardiologist say
+in March?", "how has my cholesterol changed?". MedVault doesn't connect to a hospital by itself: nothing is
+fetched, and nothing is sent.
+
 **Prepare for a visit** (sidebar): write what's going on the way you'd say it, and press **Write the
 page**. The AI only puts your words in order: main concern, details, what you tried, your questions. It
 also lists what the doctor will probably ask that you didn't mention, so you can answer that beforehand.
@@ -304,7 +323,8 @@ MedVault can line up the same kind of scan from different dates (for example a b
 
 - **With Docker:** everything is in the `medvault_data` volume (see backup above); settings in `.env`.
 - **Without Docker:** everything is stored in `C:\MedVault` (change with `MEDVAULT_DATA` in
-  `config.env`): `library\` (copied DICOMs), `results\` (organ maps), `medvault.db`.
+  `config.env`): `library\` (copied DICOMs), `results\` (organ maps), `records\` (the files you added to Health records),
+  `medvault.db`. After updating MedVault, run `setup.bat` again.
   `config.env` has all the settings (models, auto-AI, slices per series).
 - **Remove** on a study deletes MedVault's copy only, never the folder you imported from.
 - The dashboard lives in `web\` (Next.js + shadcn/ui). It's built into `web\out`, which

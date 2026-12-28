@@ -16,6 +16,7 @@ from .compare import api as compare_api
 from .measure import api as measure_api
 from .profiles import access, api as profiles_api, guard, move, store as profile_store
 from .profiles.guard import current_profile
+from .records import api as records_api
 from .tags import api as tags_api
 from .views import api as views_api
 
@@ -391,6 +392,7 @@ app.include_router(measure_api.router)
 app.include_router(views_api.router)
 app.include_router(uploads.router)
 app.include_router(visits.router)
+app.include_router(records_api.router)
 app.include_router(profiles_api.router)
 app.include_router(profiles_api.sharing)
 app.include_router(keycloak.router)

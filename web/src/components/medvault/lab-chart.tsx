@@ -1,0 +1,114 @@
+"use client"
+
+// One test over time: a line through its results, with the normal range behind it. Results that aren't
+// a plain number ("<0.5", "negative") or have another unit are only in the table under it.
+
+import * as React from "react"
+import type { HealthRecord } from "@/lib/records-api"
+
+/** a day in ms; "2026" and "2026-01" count from their first day */
+const time = (day: string) => Date.parse(`${day}-01-01`.slice(0, 10))
+
+export function plotted(points: HealthRecord[]) {
+  const unit = points.findLast((p) => p.data.num != null)?.data.unit || ""
+  return points.filter((p) => p.data.num != null && p.date && (p.data.unit || "") === unit)
+}
+
+/** round steps that cover from..to */
+function ticks(from: number, to: number) {
+  const raw = (to - from) / 3
+  const power = 10 ** Math.floor(Math.log10(raw))
+  const step = [1, 2, 2.5, 5, 10].map((m) => m * power).find((s) => s >= raw)!
+  const out = []
+  for (let n = Math.floor(from / step); n <= Math.ceil(to / step); n++) out.push(Number((n * step).toPrecision(10)))
+  return out
+}
+
+export function Sparkline({ points }: { points: HealthRecord[] }) {
+  const some = plotted(points).slice(-12)
+  if (some.length < 2) return null
+  const values = some.map((p) => p.data.num!)
+  const low = Math.min(...values), high = Math.max(...values)
+  const at = some.map((_, i) => [3 + (74 * i) / (some.length - 1), high === low ? 12 : 21 - (18 * (values[i] - low)) / (high - low)])
+  return (
+    <svg width={80} height={24} aria-hidden className="shrink-0 overflow-visible">
+      <polyline points={at.map((p) => p.join(",")).join(" ")} fill="none" strokeWidth={1.5} strokeLinejoin="round" strokeLinecap="round" className="stroke-muted-foreground/60" />
+      <circle cx={at.at(-1)![0]} cy={at.at(-1)![1]} r={3} className="fill-info" />
+    </svg>
+  )
+}
+
+export function LabChart({ name, points }: { name: string; points: HealthRecord[] }) {
+  const some = plotted(points)
+  const box = React.useRef<HTMLDivElement>(null)
+  const [width, setWidth] = React.useState(0)
+  const [on, setOn] = React.useState<number | null>(null)
+  React.useEffect(() => {
+    if (!box.current) return
+    const watch = new ResizeObserver(([e]) => setWidth(e.contentRect.width))
+    watch.observe(box.current)
+    return () => watch.disconnect()
+  }, [])
+  if (some.length < 2) return null
+
+  const H = 190, LEFT = 44, RIGHT = 52, TOP = 12, BOTTOM = 26
+  const last = some.at(-1)!
+  const { low, high, unit } = last.data
+  const values = some.map((p) => p.data.num!)
+  const y = ticks(...(() => {
+    const all = [...values, ...[low, high].filter((v): v is number => v != null)]
+    const a = Math.min(...all), b = Math.max(...all)
+    return a === b ? [a - 1, b + 1] as const : [a, b] as const
+  })())
+  const [y0, y1] = [y[0], y.at(-1)!]
+  const [t0, t1] = [time(some[0].date), time(last.date)]
+  const X = (p: HealthRecord, i: number) => LEFT + (width - LEFT - RIGHT) * (t1 > t0 ? (time(p.date) - t0) / (t1 - t0) : i / (some.length - 1))
+  const Y = (v: number) => TOP + (H - TOP - BOTTOM) * (1 - (v - y0) / (y1 - y0))
+  const xs = some.map(X)
+  const hit = on == null ? null : some[on]
+  const follow = (e: React.PointerEvent<SVGSVGElement>) => {
+    const px = e.clientX - e.currentTarget.getBoundingClientRect().left
+    setOn(xs.reduce((best, x, i) => (Math.abs(x - px) < Math.abs(xs[best] - px) ? i : best), 0))
+  }
+  const key = (e: React.KeyboardEvent) => {
+    const step = e.key === "ArrowLeft" ? -1 : e.key === "ArrowRight" ? 1 : 0
+    if (!step) return
+    e.preventDefault()
+    setOn((o) => Math.max(0, Math.min(some.length - 1, (o ?? (step > 0 ? -1 : some.length)) + step)))
+  }
+
+  return (
+    <div ref={box} className="relative" style={{ height: H }}>
+      {width > 0 && (
+        <svg width={width} height={H} tabIndex={0} role="img" aria-label={`${name} over time; the table below has every result`}
+          className="block touch-pan-y rounded outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+          onPointerMove={follow} onPointerDown={follow} onPointerLeave={() => setOn(null)} onKeyDown={key} onBlur={() => setOn(null)}>
+          {(low != null || high != null) && (
+            <rect x={LEFT} width={width - LEFT - RIGHT} y={Y(high ?? y1)} height={Math.max(0, Y(low ?? y0) - Y(high ?? y1))} className="fill-ok/10" />
+          )}
+          {y.map((v) => (
+            <g key={v}>
+              <line x1={LEFT} x2={width - RIGHT} y1={Y(v)} y2={Y(v)} className="stroke-border" />
+              <text x={LEFT - 8} y={Y(v)} dy="0.35em" textAnchor="end" className="fill-muted-foreground text-[11px] tabular-nums">{v.toLocaleString()}</text>
+            </g>
+          ))}
+          <text x={LEFT} y={H - 8} className="fill-muted-foreground text-[11px]">{some[0].date}</text>
+          <text x={width - RIGHT} y={H - 8} textAnchor="end" className="fill-muted-foreground text-[11px]">{last.date}</text>
+          {hit && <line x1={xs[on!]} x2={xs[on!]} y1={TOP} y2={H - BOTTOM} className="stroke-muted-foreground/60" />}
+          <polyline points={some.map((p, i) => `${xs[i]},${Y(values[i])}`).join(" ")} fill="none" strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" className="stroke-info" />
+          {some.map((p, i) => (
+            <circle key={p.id} cx={xs[i]} cy={Y(values[i])} r={i === on ? 5 : 4} strokeWidth={2} className="fill-info stroke-card" />
+          ))}
+          <text x={xs.at(-1)! + 9} y={Y(values.at(-1)!)} dy="0.35em" className="fill-foreground text-xs font-medium">{last.data.value}</text>
+        </svg>
+      )}
+      {hit && (
+        <div className="pointer-events-none absolute top-0 z-10 rounded-md border bg-popover px-2.5 py-1.5 text-xs whitespace-nowrap shadow-md"
+          style={xs[on!] > width / 2 ? { right: width - xs[on!] + 10 } : { left: xs[on!] + 10 }}>
+          <div className="text-sm font-semibold">{hit.data.value} {unit}</div>
+          <div className="text-muted-foreground">{hit.date}{hit.data.flag && hit.data.flag !== "normal" && ` · ${hit.data.flag}`}</div>
+        </div>
+      )}
+    </div>
+  )
+}

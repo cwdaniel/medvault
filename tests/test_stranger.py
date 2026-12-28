@@ -40,7 +40,8 @@ def _ask(names, **parts):
 
 
 IDS = ("profile", "study", "series", "old_study", "old_series", "compare_set", "tag", "measurement",
-       "view", "capture", "report", "report_item", "chat", "job", "upload", "share", "visit")
+       "view", "capture", "report", "report_item", "chat", "job", "upload", "share", "visit",
+       "record", "record_file")
 SERIES, STUDY, SET, PERSON = {"uid": "series"}, {"uid": "study"}, {"set_id": "compare_set"}, {"pid": "profile"}
 EARLIER = {"params": lambda v: {"earlier": v["old_series"], "i": 5}}
 PNG = {"content": lambda v: PICTURE, "headers": lambda v: {"content-type": "image/png"}}
@@ -59,6 +60,16 @@ CASES = {
     ("DELETE", "/api/chats/{conv_id}"): _path(conv_id="chat"),
     ("POST", "/api/chat"): lambda v: {"json": {"conv_id": v["chat"], "message": "hi"}},
     ("GET", "/api/jobs"): lambda v: {},
+    ("GET", "/api/records"): lambda v: {},
+    ("POST", "/api/records"): lambda v: {"json": {"kind": "visit", "title": "x"}},
+    ("GET", "/api/records/{record_id}"): _path(record_id="record"),
+    ("PUT", "/api/records/{record_id}"): _ask({"record_id": "record"}, json=lambda v: {"body": "x"}),
+    ("DELETE", "/api/records/{record_id}"): _path(record_id="record"),
+    ("POST", "/api/records/files"): lambda v: {"content": b"hello", "params": {"name": "a.txt"}},
+    ("GET", "/api/records/files/{file_id}"): _path(file_id="record_file"),
+    ("DELETE", "/api/records/files/{file_id}"): _path(file_id="record_file"),
+    ("POST", "/api/records/files/{file_id}/read"): _path(file_id="record_file"),
+    ("POST", "/api/records/files/{file_id}/checked"): _path(file_id="record_file"),
     ("GET", "/api/visits"): lambda v: {},
     ("POST", "/api/visits"): lambda v: {"json": {"story": "x"}},
     ("GET", "/api/visits/{visit_id}"): _path(visit_id="visit"),

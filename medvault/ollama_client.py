@@ -183,12 +183,13 @@ def status():
 
 
 def chat(prompt, images=None, model=None, system=None, temperature=0.2,
-         max_tokens=1200, history=None, num_ctx=8192, schema=None):
+         max_tokens=1200, history=None, num_ctx=8192, schema=None, repeat_penalty=1.15):
     """One reply from the model. `history` = earlier [{role, content}] turns for a conversation.
 
     `max_tokens` caps the reply and `repeat_penalty` discourages the model from getting stuck
     repeating one sentence (which it otherwise does until it runs out of context). `schema`: a JSON
-    schema the reply has to follow."""
+    schema the reply has to follow. A copy or a list, where the same words come back for good reason, needs
+    a `repeat_penalty` of 1."""
     model = model or (config.VISION_MODEL if images else config.TEXT_MODEL)
     msgs = []
     if system:
@@ -204,7 +205,7 @@ def chat(prompt, images=None, model=None, system=None, temperature=0.2,
             f"{base_url()}/api/chat",
             json={"model": model, "messages": msgs, "stream": False, "keep_alive": _keep_alive_value(),
                   "options": {"temperature": temperature, "num_ctx": num_ctx,
-                              "num_predict": max_tokens, "repeat_penalty": 1.15,
+                              "num_predict": max_tokens, "repeat_penalty": repeat_penalty,
                               "repeat_last_n": 256},
                   **({"format": schema} if schema else {})},
             timeout=config.OLLAMA_TIMEOUT,

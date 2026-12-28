@@ -21,6 +21,7 @@ from medvault.assistant import agent, catalog, lesions, tools
 from medvault.compare import ai as compare_ai, prepare, store as compare_store
 from medvault.measure import api as measure_api, store as measure_store, volume as measure_volume
 from medvault.profiles import store as profile_store
+from medvault.records import store as record_store
 from medvault.tags import store as tag_store
 from medvault.views import store as views_store
 from people import api_client
@@ -67,8 +68,15 @@ def seed_words(pid, word):
     cset = compare_store.create_set("brain", series, [old], "t1_3d", word)
     compare_store.update_member(cset, old, info={"mov_label": f"{word} older", "seq_label": f"{word} newer"})
     _brain_map(series)
+
+    def keep(c, fid):
+        for kind, data in (("visit", {}), ("lab", {"value": "5", "unit": word}), ("medication", {"how": word})):
+            record_store.add(c, pid, {"kind": kind, "title": f"{word} {kind}", "date": "2025-01-01", "doctor": word,
+                                      "place": word, "body": f"{word} said", "data": data}, fid)
+    record_store.add_file(pid, f"{word}.txt", "txt", word, b"x", text=f"{word} letter", then=keep)
+    record = db.one("SELECT id FROM records WHERE profile_id=? AND kind='visit'", (pid,))["id"]
     return SimpleNamespace(pid=pid, word=word, study=study, series=series, old=old,
-                           measurement=measurement, chat=chat, set=cset)
+                           measurement=measurement, chat=chat, set=cset, record=record)
 
 
 @pytest.fixture
@@ -163,6 +171,9 @@ OWN_ARGS = {
     "delete_measurement": lambda o: {"id": o.measurement},
     "look_at_image": lambda o: {"question": "what is this?"},
     "patient_records": lambda o: {},
+    "lab_results": lambda o: {},
+    "search_records": lambda o: {},
+    "read_record": lambda o: {"id": o.record},
 }
 
 
@@ -238,6 +249,7 @@ FOREIGN_ARGS = [
     ("close_up", lambda t: {"what": str(t.measurement)}),
     ("update_measurement", lambda t: {"id": t.measurement, "label": "mine now"}),
     ("delete_measurement", lambda t: {"id": t.measurement}),
+    ("read_record", lambda t: {"id": t.record}),
 ]
 
 
@@ -250,8 +262,8 @@ def test_tools_cannot_reach_the_other_person(two_people, recorder, monkeypatch, 
     before = measure_store.get(two.measurement)
     # a clicked spot, so that nothing but the other person's scan stands between grow_at and a result
     ctx = {"profile_id": 1, "point_lps": [0, 0, 0]}
-    theirs = SimpleNamespace(series=two.series, measurement=two.measurement, words="knee", label="cyst")
-    missing = SimpleNamespace(series="S9", measurement=999, words="elbow", label="lump")
+    theirs = SimpleNamespace(series=two.series, measurement=two.measurement, words="knee", label="cyst", record=two.record)
+    missing = SimpleNamespace(series="S9", measurement=999, words="elbow", label="lump", record=998)
     out = tools.run(tool, args(theirs), ctx)
     assert "error" in out and THEIRS not in json.dumps(out), out
     assert not recorder.seen

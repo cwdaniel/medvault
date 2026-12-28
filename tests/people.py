@@ -14,6 +14,7 @@ from medvault.auth import sessions
 from medvault.compare import prepare, store as compare_store
 from medvault.measure import api as measure_api
 from medvault.profiles import store as profile_store
+from medvault.records import store as record_store
 from medvault.tags import store as tag_store
 from medvault.views import store as views_store
 
@@ -49,7 +50,7 @@ def number_from(first):
     """Every kind of record gets numbers of its own from here on (reports from first + 100, items
     from first + 200 ...), so a number looked up as the wrong kind of record finds nothing."""
     tables = ("profiles", "reports", "report_items", "compare_sets", "tags", "measurements",
-              "saved_views", "captures", "chats", "jobs", "profile_shares", "visits")
+              "saved_views", "captures", "chats", "jobs", "profile_shares", "visits", "records", "record_files")
     with db.conn() as c:
         for n, table in enumerate(tables):
             c.execute("DELETE FROM sqlite_sequence WHERE name=?", (table,))
@@ -122,6 +123,11 @@ def seed_profile(login_id, word, shared_with=None):
     v["chat"] = db.save_turn(pid, None, [("user", f"{word} question", 1.0, None),
                                          ("assistant", f"{word} answer", 2.0, None)])
     v["visit"] = visits.create({k: f"{word} {k}" for k in visits.TEXTS}, pid)["id"]
+    def keep(c, fid):
+        record_store.add(c, pid, {"kind": "visit", "title": f"{word} visit", "date": "2025-01-01", "doctor": word, "place": word,
+                                  "body": f"{word} said", "data": {"about": [word]}}, fid)
+    v["record_file"] = record_store.add_file(pid, f"{word}.txt", "txt", word, f"{word} letter".encode(), text=f"{word} letter", then=keep)
+    v["record"] = db.one("SELECT id FROM records WHERE profile_id=?", (pid,))["id"]
     v["job"] = db.new_job("import", f"{word} disc", f"Reading {word}", profile_id=pid)
     v["upload"] = f"{pid:032x}"
     (uploads.incoming() / v["upload"]).mkdir(parents=True)

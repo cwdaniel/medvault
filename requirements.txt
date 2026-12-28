@@ -14,3 +14,4 @@ python-gdcm
 # CT organ mapping (installs after PyTorch; setup.bat handles the order)
 TotalSegmentator
 reportlab>=4.0
+pypdfium2>=4.30

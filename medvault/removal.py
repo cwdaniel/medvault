@@ -79,8 +79,8 @@ def _where(path):
 
 def _is_ours(target):
     """Is this one of the things a delete may take: the images of one series, a single one (left over from an
-    import that wasn't finished), what was made from them, one comparison, one picture, one measurement's mask
-    or one upload. Never a folder that holds those of everybody. In big or small letters, which is the same
+    import that wasn't finished), what was made from them, one comparison, one picture, one measurement's mask,
+    one upload or one document. Never a folder that holds those of everybody. In big or small letters, which is the same
     place in Windows."""
     data = config.DATA_DIR
     for folder, names in ((config.LIBRARY_DIR, r"[^/]+/[^/]+(/[^/]+\.dcm)?"),
@@ -88,7 +88,8 @@ def _is_ours(target):
                           (config.RESULTS_DIR / "compare", r"[0-9]+"),
                           (data / "captures", r"[0-9]+\.png"),
                           (data / "measure_masks", r"[0-9]+\.npz"),
-                          (data / "incoming", r"[0-9a-f]{32}")):
+                          (data / "incoming", r"[0-9a-f]{32}"),
+                          (data / "records", r"[0-9]+\.[a-z]+")):
         folder = _where(folder)
         if folder in target.parents and re.fullmatch(names, target.relative_to(folder).as_posix(), re.I):
             return True

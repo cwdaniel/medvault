@@ -24,6 +24,7 @@ import numpy as np
 from . import config, db, gpu, imaging, ollama_client, places, volume3d
 from .importer import _safe
 from .profiles import store as profile_store
+from .records import context as record_context
 
 log = logging.getLogger("medvault.analysis")
 
@@ -780,11 +781,15 @@ CHAT_SYSTEM = (
 
 
 def records_context(pid, max_chars=16000):
-    """That person's health info plus each of their studies' details and AI summary, newest first."""
+    """That person's health info, an overview of their health records, and each of their studies' details
+    and AI summary, newest first."""
     parts = []
     bg = patient_context(pid)
     if bg:
         parts.append(bg)
+    records = record_context.overview(pid)
+    if records:
+        parts.append(records)
     info = profile_store.get_info(pid)
     for s in db.rows("SELECT * FROM studies WHERE profile_id=? ORDER BY study_date DESC", (pid,)):
         d = s.get("study_date") or ""

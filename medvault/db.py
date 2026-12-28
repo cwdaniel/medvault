@@ -127,6 +127,37 @@ CREATE TABLE IF NOT EXISTS visits (          -- preparing for a doctor's visit, 
     created_at    REAL,
     updated_at    REAL
 );
+CREATE TABLE IF NOT EXISTS record_files (    -- what health records came from, see records/
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    profile_id    INTEGER,
+    name          TEXT,
+    kind          TEXT,          -- xml (a portal's summary) | pdf | jpg | png | txt; also its extension
+    sha           TEXT,
+    status        TEXT,          -- waiting | reading (by the AI) | done | error
+    message       TEXT,
+    text          TEXT,          -- everything it says, for searching
+    created_at    REAL
+);
+CREATE TABLE IF NOT EXISTS records (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    profile_id    INTEGER,
+    file_id       INTEGER,       -- NULL = typed in
+    kind          TEXT,          -- records/store.py KINDS
+    date          TEXT,          -- YYYY-MM-DD, or only as much of it as is known
+    title         TEXT,
+    doctor        TEXT,
+    place         TEXT,
+    body          TEXT,
+    data          TEXT,          -- JSON: a result's value, unit, range ...
+    by_ai         INTEGER DEFAULT 0,         -- the AI read it from a document, and nobody has checked it yet
+    edited        INTEGER DEFAULT 0,
+    asof          TEXT,          -- the date of the summary that said so last
+    key           TEXT,          -- what makes it the same one in the next summary
+    created_at    REAL,
+    updated_at    REAL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ix_records_key ON records(profile_id, key);
+CREATE INDEX IF NOT EXISTS ix_records_file ON records(file_id);
 CREATE TABLE IF NOT EXISTS chat_messages (  -- general "Ask the AI" conversations
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     conv_id       INTEGER,

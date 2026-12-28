@@ -16,6 +16,7 @@ import numpy as np
 from .. import analysis, db, jobs, synthseg, volume3d
 from ..measure import api as measure_api
 from ..measure import compute, store
+from ..records import context as records, store as record_store
 from ..tags import geometry, validate
 from ..tags.images import Bad
 from . import catalog, lesions
@@ -83,7 +84,19 @@ TOOLS = [
     _tool("look_at_image", "Ask the picture model (MedGemma) what it sees on the image shown (or a given one). "
           "An impression of the picture, not a measurement.",
           {"question": {"type": "string"}, "image_index": {"type": "integer"}}, ["question"]),
-    _tool("patient_records", "The patient's health profile and every exam's details and AI summary."),
+    _tool("patient_records", "An overview: the patient's health profile, their latest lab results, newest visits and "
+          "reports, and every exam's details and AI summary."),
+    _tool("lab_results", "Lab results and measurements such as blood pressure. With a name: every result of that test "
+          "over time. Without: the latest result of every test, those outside their range first.",
+          {"name": {"type": "string", "description": "a test, e.g. 'hemoglobin a1c', 'LDL', 'blood pressure'"}}),
+    _tool("search_records", "Search the health records: visits, doctors' notes, test reports, procedures, vaccines, "
+          "medicines, allergies, conditions, documents.",
+          {"words": {"type": "string", "description": "words that have to be in it, e.g. a doctor's name or 'knee'"},
+           "kind": {"type": "string", "enum": list(record_store.KINDS)},
+           "from_date": {"type": "string", "description": "YYYY-MM-DD"},
+           "to_date": {"type": "string", "description": "YYYY-MM-DD"}}),
+    _tool("read_record", "The whole text of one health record.",
+          {"id": {"type": "integer", "description": "the number after 'record' in what the other tools gave"}}, ["id"]),
 ]
 TOOL_NAMES = [t["function"]["name"] for t in TOOLS]
 
@@ -744,13 +757,46 @@ def t_patient_records(args, ctx):
     return ok(analysis.records_context(ctx["profile_id"]) or "No health profile or exam summaries are stored yet.")
 
 
+NO_RECORDS = "Nothing like that is in the health records."
+
+
+def t_lab_results(args, ctx):
+    name = str(args.get("name") or "").strip()
+    tests = records.history(ctx["profile_id"], name)
+    if not tests:
+        return ok(NO_RECORDS)
+    if name:
+        return ok("\n".join(f"{t['name']}, oldest first:\n" + "\n".join(records.line(p) for p in t["points"][-40:])
+                            for t in tests[:12]))
+    latest = sorted((t["points"][-1] for t in tests), key=lambda r: r["date"], reverse=True)
+    latest.sort(key=lambda r: r["data"].get("flag") in (None, "", "normal"))
+    return ok("\n".join(records.line(r) for r in latest[:80]))
+
+
+def t_search_records(args, ctx):
+    kind = args.get("kind") if args.get("kind") in record_store.KINDS else ""
+    since, until = (x if record_store.is_day(x) else "" for x in (str(args.get(k) or "") for k in ("from_date", "to_date")))
+    return ok("\n".join(records.search(ctx["profile_id"], args.get("words"), kind, since, until)) or NO_RECORDS)
+
+
+def t_read_record(args, ctx):
+    try:
+        r = record_store.get(int(args.get("id")))
+    except (TypeError, ValueError, OverflowError):
+        return err("id must be a record's number.")
+    if not r or r["profile_id"] != ctx["profile_id"]:      # somebody else's reads like a missing one
+        return err("No record with that number; use search_records.")
+    return ok(f"{records.line(r, 0)}\n{r['body'][:12000]}")
+
+
 _RUN = {
     "list_scans": t_list_scans, "open_scan": t_open_scan, "list_structures": t_list_structures,
     "map_structures": t_map_structures, "measure_structure": t_measure_structure,
     "find_abnormalities": t_find_abnormalities, "grow_at": t_grow_at, "list_measurements": t_list_measurements,
     "compare_over_time": t_compare_over_time, "show_structures": t_show_structures, "set_view": t_set_view, "focus_on": t_focus_on,
     "close_up": t_close_up, "update_measurement": t_update_measurement, "delete_measurement": t_delete_measurement,
-    "look_at_image": t_look_at_image, "patient_records": t_patient_records,
+    "look_at_image": t_look_at_image, "patient_records": t_patient_records, "lab_results": t_lab_results,
+    "search_records": t_search_records, "read_record": t_read_record,
 }
 
 
@@ -795,4 +841,7 @@ def describe(name, args):
         "delete_measurement": "Deleting the measurement",
         "look_at_image": "Asking the picture model",
         "patient_records": "Reading the health records",
+        "lab_results": "Looking up the lab results",
+        "search_records": "Searching the health records",
+        "read_record": "Reading a health record",
     }.get(name, name.replace("_", " ").capitalize())

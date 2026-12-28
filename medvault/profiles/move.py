@@ -9,6 +9,7 @@ from .. import config, db, removal, uploads
 from ..compare import store as compare_store
 from ..importer import _safe
 from ..measure import store as measure_store
+from ..records import store as record_store
 from ..tags import store as tags_store
 from ..views import store as views_store
 
@@ -59,6 +60,7 @@ def delete_profile(pid, check=None):
         for table, column, owners in (("report_items", "report_id", "reports"), ("chat_messages", "conv_id", "chats")):
             c.execute(f"DELETE FROM {table} WHERE {column} IN (SELECT id FROM {owners} WHERE profile_id=?)", (pid,))
         files += [uploads.incoming() / bid for bid in theirs("id", "upload_batches")]
+        files += record_store.delete_for_profile(c, pid)
         for table in ("reports", "chats", "visits", "profile_info", "profile_shares", "jobs", "upload_batches"):
             c.execute(f"DELETE FROM {table} WHERE profile_id=?", (pid,))
         c.execute("DELETE FROM profiles WHERE id=?", (pid,))

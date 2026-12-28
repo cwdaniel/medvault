@@ -3,7 +3,7 @@
 // Left navigation, adapted from shadcn's dashboard-01 block (inset sidebar).
 
 import * as React from "react"
-import { ClipboardListIcon, Columns2Icon, FileTextIcon, FolderOpenIcon, HeartPulseIcon, MessageCircleQuestionMarkIcon, MessageSquareTextIcon, ScanLineIcon, LoaderIcon, CircleAlertIcon, CheckIcon } from "lucide-react"
+import { ClipboardListIcon, Columns2Icon, FileTextIcon, FolderHeartIcon, FolderOpenIcon, HeartPulseIcon, MessageCircleQuestionMarkIcon, MessageSquareTextIcon, ScanLineIcon, LoaderIcon, CircleAlertIcon, CheckIcon } from "lucide-react"
 import {
   Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupContent, SidebarGroupLabel,
   SidebarHeader, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarRail, useSidebar,
@@ -16,7 +16,7 @@ import { Account, PersonSwitcher } from "./people"
 import { useMV } from "./store"
 
 export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
-  const { studies, study, view, openStudy, openChat, openCompare, openReport, openQuestions, openVisits, setDialog, jobs } = useMV()
+  const { studies, study, view, openStudy, openChat, openCompare, openReport, openQuestions, openVisits, openRecords, setDialog, jobs } = useMV()
   // on a phone the sidebar is a sheet over the page: close it once something is picked, or the
   // study / view that just opened stays hidden behind it
   const { isMobile, setOpenMobile } = useSidebar()
@@ -42,6 +42,12 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
               <SidebarMenuItem>
                 <SidebarMenuButton isActive={view.kind === "chat"} onClick={go(openChat)} tooltip="Ask the medical AI anything — no image needed">
                   <MessageSquareTextIcon /> <span>Ask the AI</span>
+                </SidebarMenuButton>
+              </SidebarMenuItem>
+              <SidebarMenuItem>
+                <SidebarMenuButton isActive={view.kind === "records"} onClick={go(openRecords)}
+                  tooltip="Visits, lab results, tests and documents from every doctor">
+                  <FolderHeartIcon /> <span>Health records</span>
                 </SidebarMenuButton>
               </SidebarMenuItem>
               <SidebarMenuItem>
@@ -127,7 +133,7 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
                   : j.status === "error" ? <CircleAlertIcon className="size-3 text-destructive" />
                   : j.status === "asking" ? <CircleAlertIcon className="size-3 text-flag" />
                   : <CheckIcon className="size-3 text-ok" />}
-                <span className="truncate font-medium">{j.kind === "import" ? "Import" : j.kind === "compare" ? "Compare" : "AI"}: {j.target}</span>
+                <span className="truncate font-medium">{j.kind === "import" ? "Import" : j.kind === "compare" ? "Compare" : j.kind === "records" ? "Document" : "AI"}: {j.target}</span>
               </div>
               <div className={cn("mt-0.5 line-clamp-2 break-words text-muted-foreground", j.status === "error" && "text-destructive")} title={j.message}>
                 {j.message}

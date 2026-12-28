@@ -556,7 +556,7 @@ NOT_RECORDS_IN = {"medvault.app": {"profile_id"}, "medvault.compare.api": {"prof
 # Parts of an address or a query that aren't ids.
 PLAIN = {
     "i", "x", "y", "v", "label_map", "plane", "aligned", "normalized", "markers", "mapped", "wc", "ww", "size",
-    "preset", "status", "limit",
+    "preset", "status", "limit", "name", "anyway",
     "path",        # a folder on the server (/api/folders), a name inside an uploaded one, or a sign-in page
     "next", "code", "state",     # of a sign-in
 }

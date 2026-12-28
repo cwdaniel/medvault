@@ -13,6 +13,7 @@ gpu.limit_process_threads()   # before numpy/SimpleITK start their thread pools:
 
 from medvault import app as appmod, config, db, importer, jobs, removal, uploads, volume3d  # noqa: E402
 from medvault.profiles import migrate  # noqa: E402
+from medvault.records import reader  # noqa: E402
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s: %(message)s")
 
@@ -51,6 +52,7 @@ def main():
     db.rewrite()     # text left in the file by what was deleted before, while nobody has to wait for it yet
     threading.Thread(target=_backfill_3d, daemon=True, name="3d-backfill").start()
     jobs.start()
+    reader.start()
     url = f"http://{config.HOST}:{config.PORT}"
     print(f"\n  MedVault is running at {url}\n  Data folder: {config.DATA_DIR}\n"
           f"  Close this window to stop.\n")

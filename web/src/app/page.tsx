@@ -14,6 +14,7 @@ import { ReportView } from "@/components/medvault/report-view"
 import { CompareView } from "@/components/medvault/compare-view"
 import { QuestionsView } from "@/components/medvault/questions-view"
 import { VisitView } from "@/components/medvault/visit-view"
+import { RecordsView } from "@/components/medvault/records-view"
 import { AppointmentView } from "@/components/medvault/appointment-view"
 import { DetailsDialog, ImportDialog, ProfileDialog, WhoseScansDialog } from "@/components/medvault/dialogs"
 import { PeopleProvider } from "@/components/medvault/people"
@@ -33,6 +34,7 @@ function Main() {
   if (view.kind === "report") return <ReportView />
   if (view.kind === "questions") return <QuestionsView />
   if (view.kind === "visits") return <VisitView />
+  if (view.kind === "records") return <RecordsView />
   if (view.kind === "fly") return <FlyView key={view.seriesUid} seriesUid={view.seriesUid} />
   if (view.kind === "appointment") return <AppointmentView key={view.reportId} reportId={view.reportId} />
   return (

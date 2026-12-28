@@ -162,7 +162,7 @@ def test_deleting_a_person_leaves_no_trace(two, twice):
     before = _traces(ids)
     assert {t[0] for t in before if isinstance(t, tuple)} == set(without)
     assert {p.split("\\")[0].split("/")[0] for p in before if isinstance(p, str)} == {
-        "library", "results", "captures", "measure_masks", "incoming"}
+        "library", "results", "captures", "measure_masks", "incoming", "records"}
     r = _delete(two)
     assert r.status_code == 200 and r.json() == {"ok": True}
     assert _traces(ids) == []

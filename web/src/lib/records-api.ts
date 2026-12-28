@@ -1,0 +1,49 @@
+// Health records (medvault/records/api.py).
+import { ApiError, enc, request } from "./api"
+
+export type RecordKind = "visit" | "note" | "lab" | "test" | "procedure" | "vaccine" | "medication" | "allergy" | "condition" | "vital" | "document"
+
+export type HealthRecord = {
+  id: number; file_id: number | null; kind: RecordKind
+  /** YYYY-MM-DD, or only as much of it as is known */
+  date: string
+  title: string; doctor: string; place: string
+  /** in the list only the beginning */
+  body: string
+  /** the AI read it from a document, and nobody has compared the two yet */
+  by_ai: boolean
+  data: {
+    value?: string; unit?: string; range?: string; flag?: "high" | "low" | "abnormal" | "normal"; panel?: string
+    num?: number | null; low?: number | null; high?: number | null
+    how?: string; stop?: string; state?: "current" | "past"; last_listed?: string
+    reaction?: string; severity?: string; about?: string[]; pages?: [number, number]
+  }
+}
+export type RecordFile = {
+  id: number; name: string; kind: string; status: "waiting" | "reading" | "done" | "error"; message: string
+  created_at: number; records: number; unchecked: number
+}
+export type Records = {
+  records: HealthRecord[]
+  files: RecordFile[]
+  /** the results test by test, oldest first */
+  tests: { name: string; kind: "lab" | "vital"; points: number[] }[]
+  not_in_info: { id: number; field: "medications" | "allergies" | "conditions"; text: string }[]
+}
+export type Added = { records: number; reading: number; known: number; scans?: number }
+
+export const KIND: Record<RecordKind, string> = {
+  visit: "Visit", note: "Doctor's note", lab: "Lab result", test: "Test or scan report", procedure: "Procedure", vaccine: "Vaccine",
+  medication: "Medicine", allergy: "Allergy", condition: "Condition", vital: "Measurement", document: "Letter or document",
+}
+
+/** Sends one file. If it says it is about somebody else, `sure` is asked before it is added all the same;
+ * null if the answer was no. */
+export async function addFile(f: File, sure: (question: string) => boolean, anyway = false): Promise<Added | null> {
+  const r = await request(`/api/records/files?name=${enc(f.name)}${anyway ? "&anyway=true" : ""}`,
+    { method: "POST", body: f, headers: { "Content-Type": "application/octet-stream" } })
+  const j = await r.json().catch(() => ({}))
+  if (r.status === 409 && !anyway) return sure(j.detail) ? addFile(f, sure, true) : null
+  if (!r.ok) throw new ApiError(j.detail || j.error || r.statusText || `HTTP ${r.status}`, r.status)
+  return j as Added
+}
