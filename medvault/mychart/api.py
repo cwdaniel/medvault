@@ -101,8 +101,8 @@ def connect(body: dict = Body(...), pid: int = Depends(current_profile)):
         raise HTTPException(400, "Pick a hospital from the list")
     known = epic.knows(hospital["base"])        # better said here than by an error on the hospital's page
     if known == "no":
-        raise HTTPException(409, f"{hospital['name']} doesn't know this MedVault yet. After registering with Epic that can take "
-                                 "up to two days. Try again later.")
+        raise HTTPException(409, f"{hospital['name']} doesn't know this MedVault yet. Hospitals only hear of it once the app "
+                                 "is marked Ready for Production at Epic. From then on it can take up to two days.")
     if known == "address":
         raise HTTPException(409, f"Epic has another return address for this MedVault. It has to be exactly {epic.return_url()}")
     state, verifier, zone = secrets.token_urlsafe(24), secrets.token_urlsafe(48), body.get("zone")

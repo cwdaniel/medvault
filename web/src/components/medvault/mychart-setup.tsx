@@ -165,7 +165,7 @@ export function MyChartSetup({ returnUrl, connect }: { returnUrl: string; connec
               <EpicId key={setup.production.id} label="Production client ID" now={setup.production} busy={busy} save={(id) => save("production", id)} />
               <Says known={setup.production.known} returnUrl={returnUrl}
                 yes={`${setup.production.yes} of the ${setup.production.asked} hospitals MedVault just asked know it.${setup.production.yes === setup.production.asked ? "" : " The others follow within a day or two."}`}
-                no="The hospitals don't know this ID yet. That can take up to two days. MedVault tells you when you connect whether yours does." />
+                no="The hospitals don't know this ID yet. They only hear of it once the app is marked Ready for Production at Epic; from then on it can take up to two days." />
             </>
           )}
         </div>
