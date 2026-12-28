@@ -357,6 +357,8 @@ place such as GitHub.
       Encounter (Patient Chart)                 Procedure (Surgeries)
 
 - Endpoint URI: the address MedVault shows, letter by letter.
+- Terms and Conditions URL: `https://github.com/cwdaniel/medvault/blob/main/TERMS.md`. It says what [every MedVault](TERMS.md) does with the
+  data. If yours does something else, use a page of your own.
 - **Can Register Dynamic Clients** on, with **JWT Bearer**: that is what lets MedVault look for new records without another sign-in.
   **Confidential client** off.
 - After saving: SMART on FHIR version **R4**, SMART scope version **v2**, **64-character-limited FHIR IDs**.

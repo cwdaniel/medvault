@@ -10,7 +10,7 @@ import { DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTit
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { api, post } from "@/lib/api"
-import { APIS, DESCRIPTION, fillButton, SUMMARY } from "@/lib/epic-form"
+import { APIS, DESCRIPTION, fillButton, SUMMARY, TERMS } from "@/lib/epic-form"
 import { cn } from "@/lib/utils"
 import { usePeople } from "./people"
 
@@ -130,6 +130,7 @@ export function MyChartSetup({ returnUrl, connect }: { returnUrl: string; connec
                   <Copy label="Endpoint URI" text={returnUrl} />
                   <p>Can register dynamic clients: <b>on</b>, with <b>JWT Bearer</b>. Confidential client: <b>off</b>.</p>
                   <p>After saving: SMART on FHIR version <b>R4</b>, SMART scope version <b>v2</b>, FHIR IDs <b>64-character-limited</b>.</p>
+                  <Copy label="Terms URL" text={TERMS} />
                   <Copy label="Summary" text={SUMMARY} />
                   <Copy label="Description" text={DESCRIPTION} />
                   <p>These APIs and no others:</p>

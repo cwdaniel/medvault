@@ -11,9 +11,11 @@ export const APIS = PAIRS.flatMap((p) => ["Read", "Search"].map((what) => `${p.r
 export const SUMMARY = "Keeps your own health records together on your own computer."
 export const DESCRIPTION = "MedVault is a self-hosted health record for one household. It reads your visits, notes, results, medicines, allergies, "
   + "conditions, vaccines and procedures from MyChart, stores them on the household's own server and shows them to you. It changes nothing in MyChart."
+/** what every MedVault does with the data; the same page for all of them */
+export const TERMS = "https://github.com/cwdaniel/medvault/blob/main/TERMS.md"
 
 /** Runs on Epic's page, so it may only use what is passed in. */
-async function fill(app: { name: string; back: string; apis: string[]; summary: string; description: string }) {
+async function fill(app: { name: string; back: string; apis: string[]; summary: string; description: string; terms: string }) {
   if (!/(^|\.)epic\.com$/.test(location.hostname)) { alert("Open Epic's page for your app first, then press this button there."); return }
   const did: string[] = [], left: string[] = []
   const words = (e: Element) => ((e as HTMLElement).innerText || "").replace(/\s+/g, " ").trim()
@@ -94,6 +96,7 @@ async function fill(app: { name: string; back: string; apis: string[]; summary: 
   choose("SMART on FHIR version: R4", /smart on fhir version/i, /^r4$/i)
   choose("SMART scope version: v2", /smart scope version/i, /^smart v2$/i)
   choose("FHIR IDs: 64 characters", /fhir id generation/i, /64.character/i)
+  type("Terms and Conditions URL", /^terms (and|&) conditions\b.*\bur[il]\b/i, app.terms)
   type("Summary", /^summary\b/i, app.summary)
   type("Description", /^description\b/i, app.description)
   const notYet = left.splice(later)
@@ -106,4 +109,4 @@ async function fill(app: { name: string; back: string; apis: string[]; summary: 
 
 /** the bookmark's address */
 export const fillButton = (name: string, back: string) =>
-  `javascript:${encodeURIComponent(`(${fill.toString()})(${JSON.stringify({ name, back, apis: APIS, summary: SUMMARY, description: DESCRIPTION })})`)}`
+  `javascript:${encodeURIComponent(`(${fill.toString()})(${JSON.stringify({ name, back, apis: APIS, summary: SUMMARY, description: DESCRIPTION, terms: TERMS })})`)}`
