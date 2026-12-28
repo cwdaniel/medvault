@@ -21,7 +21,7 @@ opens them in one dashboard in your browser, and has AI look them over:
   ([Keycloak](https://www.keycloak.org/)).
 
 Your scans, your records and the AI stay on your PC, and the dashboard only listens on `127.0.0.1`. MedVault only
-contacts the hospitals you connect, and the public list of providers when you look a doctor up.
+contacts the hospitals you connect, and public sources about a doctor when you look one up.
 
 > AI output from research models. It misses things and invents things. The
 > radiologist's report is the reference — use this to understand your images and
@@ -215,7 +215,14 @@ there: nothing about you is sent to them or to anybody else.
 **Providers** lists every doctor in the records, with their NPI, specialty, office and phone. A connected hospital says
 these itself if your MedVault is registered for it. For the others, pick every state they work in and press **Look them up**: MedVault asks the
 US government's [public list of providers](https://npiregistry.cms.hhs.gov/). It sends a provider's name and the states, nothing about
-you. Where several people have the name, you choose. **Everything else** has the rest of what MyChart shares: insurance, care
+you. Where several people have the name, you choose.
+
+**Public record,** on a provider's card, asks official sources about that one: what drug and device companies paid them and for which
+products (Open Payments), government grants (NIH), clinical trials, publications, hospitals and their ratings, what they do and prescribe
+most under Medicare, and whether they are barred from it. It takes about ten seconds and is kept, and the Assistant can use it. The sources get
+the provider's NPI, or name and city or state. Reviews are links: the review sites don't let apps fetch them.
+
+**Everything else** has the rest of what MyChart shares: insurance, care
 plans, implants, pharmacy fills, referrals and more.
 
 **Prepare for a visit** (sidebar): write what's going on the way you'd say it, and press **Write the

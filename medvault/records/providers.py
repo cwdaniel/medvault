@@ -95,6 +95,12 @@ def settled(pid):
     return {r["key"] for r in db.rows("SELECT key FROM providers WHERE profile_id=? AND source IN ('hospital', 'picked')", (pid,))}
 
 
+def note(pid, p, public):
+    """Keep what is public about them (public.py), unless the NPI has changed in the meantime."""
+    db.execute("UPDATE providers SET data=json_set(data, '$.public', json(?)) WHERE profile_id=? AND key=? AND npi=?",
+               (json.dumps(public, ensure_ascii=False), pid, p["key"], p["npi"]))
+
+
 def tidy(c, pid):
     """After records were deleted: forget those who aren't in any that are left."""
     left = {(person(r["doctor"]) or {}).get("key") for r in c.execute("SELECT DISTINCT doctor FROM records WHERE profile_id=?", (pid,))}
@@ -127,10 +133,14 @@ def listed(pid):
     return sorted(some, key=lambda p: not p.get("role"))
 
 
-def lines(pid, most=12):
+def line(p):
     """For the local AI."""
-    return ["; ".join(filter(None, (p["name"], p.get("role"), p.get("specialty"), p.get("phone") and f"phone {p['phone']}", p.get("address"),
-                                    p["last"] and f"last in the records {p['last']}", ", ".join(p["places"][:2])))) for p in listed(pid)[:most]]
+    return "; ".join(filter(None, (p["name"], p.get("role"), p.get("specialty"), p.get("phone") and f"phone {p['phone']}", p.get("address"),
+                                   p["last"] and f"last in the records {p['last']}", ", ".join(p["places"][:2]))))
+
+
+def lines(pid, most=12):
+    return [line(p) for p in listed(pid)[:most]]
 
 
 # ---- the public list -----------------------------------------------------------------------------

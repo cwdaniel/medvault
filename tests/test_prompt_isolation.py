@@ -21,7 +21,7 @@ from medvault.assistant import agent, catalog, lesions, tools
 from medvault.compare import ai as compare_ai, prepare, store as compare_store
 from medvault.measure import api as measure_api, store as measure_store, volume as measure_volume
 from medvault.profiles import store as profile_store
-from medvault.records import store as record_store
+from medvault.records import providers, store as record_store
 from medvault.tags import store as tag_store
 from medvault.views import store as views_store
 from people import api_client
@@ -73,6 +73,7 @@ def seed_words(pid, word):
         for kind, data in (("visit", {}), ("lab", {"value": "5", "unit": word}), ("medication", {"how": word})):
             record_store.add(c, pid, {"kind": kind, "title": f"{word} {kind}", "date": "2025-01-01", "doctor": word,
                                       "place": word, "body": f"{word} said", "data": data}, fid)
+        providers.keep(c, pid, f"Ann {word}", "1000000001", role=word)
     record_store.add_file(pid, f"{word}.txt", "txt", word, b"x", text=f"{word} letter", then=keep)
     record = db.one("SELECT id FROM records WHERE profile_id=? AND kind='visit'", (pid,))["id"]
     return SimpleNamespace(pid=pid, word=word, study=study, series=series, old=old,
@@ -174,6 +175,7 @@ OWN_ARGS = {
     "lab_results": lambda o: {},
     "search_records": lambda o: {},
     "read_record": lambda o: {"id": o.record},
+    "provider_details": lambda o: {"name": o.word},
 }
 
 

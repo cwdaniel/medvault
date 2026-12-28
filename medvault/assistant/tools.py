@@ -16,7 +16,7 @@ import numpy as np
 from .. import analysis, db, jobs, synthseg, volume3d
 from ..measure import api as measure_api
 from ..measure import compute, store
-from ..records import context as records, store as record_store
+from ..records import context as records, providers, public, store as record_store
 from ..tags import geometry, validate
 from ..tags.images import Bad
 from . import catalog, lesions
@@ -97,6 +97,9 @@ TOOLS = [
            "to_date": {"type": "string", "description": "YYYY-MM-DD"}}),
     _tool("read_record", "The whole text of one health record.",
           {"id": {"type": "integer", "description": "the number after 'record' in what the other tools gave"}}, ["id"]),
+    _tool("provider_details", "The patient's doctors and other providers: specialty, office, phone, and for those that were looked up what is public: "
+          "money from drug and device companies, research, hospitals, what they do and prescribe most.",
+          {"name": {"type": "string", "description": "a doctor's name or a specialty; without it, a list of all"}}),
 ]
 TOOL_NAMES = [t["function"]["name"] for t in TOOLS]
 
@@ -789,6 +792,17 @@ def t_read_record(args, ctx):
     return ok(f"{records.line(r, 0)}\n{r['body'][:12000]}")
 
 
+def t_provider_details(args, ctx):
+    words = str(args.get("name") or "").lower().replace(",", " ").replace(".", " ").split()
+    some = [p for p in providers.listed(ctx["profile_id"]) if all(w in f"{p['name']} {p.get('specialty')} {p.get('role')}".lower() for w in words if w not in ("dr", "md", "do"))]
+    out = []
+    for p in some[:3 if words else 40]:
+        out.append(providers.line(p))
+        if words and p.get("public"):
+            out.append(public.text(p["public"]) + ("\n(Their NPI was found by name only, so this can be about a namesake.)" if p.get("source") == "name" else ""))
+    return ok("\n".join(out) or "No provider like that in the health records.")
+
+
 _RUN = {
     "list_scans": t_list_scans, "open_scan": t_open_scan, "list_structures": t_list_structures,
     "map_structures": t_map_structures, "measure_structure": t_measure_structure,
@@ -796,7 +810,7 @@ _RUN = {
     "compare_over_time": t_compare_over_time, "show_structures": t_show_structures, "set_view": t_set_view, "focus_on": t_focus_on,
     "close_up": t_close_up, "update_measurement": t_update_measurement, "delete_measurement": t_delete_measurement,
     "look_at_image": t_look_at_image, "patient_records": t_patient_records, "lab_results": t_lab_results,
-    "search_records": t_search_records, "read_record": t_read_record,
+    "search_records": t_search_records, "read_record": t_read_record, "provider_details": t_provider_details,
 }
 
 
@@ -844,4 +858,5 @@ def describe(name, args):
         "lab_results": "Looking up the lab results",
         "search_records": "Searching the health records",
         "read_record": "Reading a health record",
+        "provider_details": "Looking at the providers",
     }.get(name, name.replace("_", " ").capitalize())

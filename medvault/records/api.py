@@ -5,6 +5,7 @@
   GET / PUT / DELETE /api/records/{id}
   GET / PUT /api/records/providers          who the doctors in them are; say which one it is
   POST   /api/records/providers/look-up     ask the public list of providers about them
+  POST   /api/records/providers/public      ask public sources about one of them: payments, research, sanctions ...
   POST   /api/records/files?name=           a file: a portal's ZIP or XML, a PDF, a photo, a text, a ZIP with scans
   GET / DELETE /api/records/files/{id}      the original; or it and everything that came from it
   POST   /api/records/files/{id}/read       have the AI read it again
@@ -27,7 +28,7 @@ from .. import db, importer, jobs, uploads
 from ..compare.report_pdf import safe_filename
 from ..profiles import store as profile_store
 from ..profiles.guard import Viewer, current_profile, found, viewer
-from . import ccda, providers, reader, store
+from . import ccda, providers, public, reader, store
 
 log = logging.getLogger("medvault.records")
 router = APIRouter(prefix="/api/records")
@@ -279,6 +280,18 @@ def look_up_providers(body: dict = Body(...), pid: int = Depends(current_profile
     if done["failed"] and done["failed"] == sum(done.values()):
         raise HTTPException(502, "The public list of providers can't be reached right now. Try again in a moment.")
     return done
+
+
+@router.post("/providers/public")
+def look_at_provider(body: dict = Body(...), pid: int = Depends(current_profile)):
+    p = found(next((p for p in providers.listed(pid) if p["key"] == body.get("key")), None))
+    if not p.get("npi"):
+        raise HTTPException(400, "Look them up first, so that it's clear who they are")
+    said = public.about(p)
+    if len(said["silent"]) == len(public.SOURCES):
+        raise HTTPException(502, "None of the public sources can be reached right now. Try again in a moment.")
+    providers.note(pid, p, said)
+    return said
 
 
 @router.put("/providers")

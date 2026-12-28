@@ -11,7 +11,9 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { api, post } from "@/lib/api"
 import type { Provider } from "@/lib/records-api"
+import { cn } from "@/lib/utils"
 import { usePeople } from "./people"
+import { Public } from "./provider-public"
 
 const STATES = ("AL AK AZ AR CA CO CT DE DC FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV NH NJ NM NY NC ND OH OK OR PA PR RI SC SD TN TX UT "
   + "VT VA WA WV WI WY").split(" ")
@@ -70,7 +72,8 @@ export function Providers() {
       )}
       <Input value={words} onChange={(e) => setWords(e.target.value)} placeholder="Find a provider, specialty or hospital" aria-label="Find a provider" />
       <div className="grid items-start gap-2 md:grid-cols-2">
-        {some.map((p) => <Card key={p.key} p={p} busy={busy} pick={(npi) => run(() => post("/api/records/providers", { key: p.key, npi }, "PUT"))} />)}
+        {some.map((p) => <Card key={p.key} p={p} busy={busy} pick={(npi) => run(() => post("/api/records/providers", { key: p.key, npi }, "PUT"))}
+          look={() => run(() => post("/api/records/providers/public", { key: p.key }))} />)}
       </div>
       {!some.length && <p className="text-sm text-muted-foreground">Nobody found.</p>}
       <p className="text-xs text-muted-foreground">Providers keep the public list up to date themselves, so an office or phone number in it can be old.</p>
@@ -82,11 +85,12 @@ const Out = ({ to, children }: { to: string; children: React.ReactNode }) => (
   <a href={to} target="_blank" rel="noopener noreferrer" className="underline decoration-muted-foreground/50 underline-offset-2 hover:decoration-foreground">{children}</a>
 )
 
-function Card({ p, busy, pick }: { p: Provider; busy: boolean; pick: (npi: string) => void }) {
+function Card({ p, busy, pick, look }: { p: Provider; busy: boolean; pick: (npi: string) => void; look: () => void }) {
+  const [wide, setWide] = React.useState(false)
   const [typing, setTyping] = React.useState(false)
   const [npi, setNpi] = React.useState("")
   return (
-    <div className="grid gap-2 rounded-lg border bg-card p-3 text-sm">
+    <div className={cn("grid gap-2 rounded-lg border bg-card p-3 text-sm", wide && "md:col-span-2")}>
       <div>
         <div className="flex flex-wrap items-center gap-2"><span className="font-medium break-words">{p.name}</span>{p.role && <Badge variant="secondary">{p.role}</Badge>}</div>
         {p.specialty && <p>{p.specialty}</p>}
@@ -122,10 +126,12 @@ function Card({ p, busy, pick }: { p: Provider; busy: boolean; pick: (npi: strin
         </form>
       ) : (
         <div className="flex flex-wrap gap-1">
+          {p.npi && <Button size="sm" variant={wide ? "secondary" : "outline"} aria-expanded={wide} onClick={() => setWide(!wide)}>Public record</Button>}
           {p.source === "name" && <Button size="sm" variant="ghost" disabled={busy} onClick={() => pick("")}>Not them</Button>}
           {p.source !== "hospital" && <Button size="sm" variant="ghost" disabled={busy} onClick={() => { setNpi(""); setTyping(true) }}>{p.npi ? "Change the NPI" : "I know the NPI"}</Button>}
         </div>
       )}
+      {wide && p.npi && <Public p={p} busy={busy} look={look} />}
     </div>
   )
 }

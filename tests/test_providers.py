@@ -3,7 +3,7 @@ import pytest
 import requests
 
 from medvault import db
-from medvault.records import ccda, context, providers, store
+from medvault.records import ccda, context, providers, public, store
 from people import api_client
 
 
@@ -103,3 +103,30 @@ def test_a_downloaded_summary_says_who_they_are():
       <postalCode>45219-1234</postalCode></addr><telecom use="WP" value="tel:+1-513-555-0100"/><assignedPerson><name><given>Ann</given><family>Lee</family></name>
       </assignedPerson></assignedEntity></performer></serviceEvent></documentationOf></ClinicalDocument>''')
     assert doc["providers"] == {"Ann Lee": {"npi": "1000000001", "address": "1 Main St, Cincinnati, OH 45219", "phone": "+1-513-555-0100"}}
+
+
+def test_what_is_public_is_added_up_and_kept(web, monkeypatch):
+    def rows(site, dataset, **where):
+        assert "1000000001" in where.values() or where == {"facility_id": "36"}
+        return {"all": [{"payment_type": t, "amgpo_name": n, "total_amount": a} for t, n, a in (
+                    ("General", "Acme", "10.50"), ("General", "Acme", "20"), ("General", "Bolt", "5"), ("Associated Research", "Acme", "1000"))],
+                "new": [{"total_amount_of_payment_usdollars": "20", "nature_of_payment_or_transfer_of_value": "Food and Beverage",
+                         "name_of_drug_or_biological_or_device_or_medical_supply_1": "WONDERDRUG"}],
+                public.AT_HOSPITALS: [{"facility_type": "Hospital", "facility_affiliations_certification_number": "36", "ind_pac_id": "9"}],
+                public.HOSPITALS: [{"facility_name": "NORTH HOSPITAL", "hospital_overall_rating": "4"}]}.get(dataset, [])
+    monkeypatch.setattr(public, "_kept", {})
+    monkeypatch.setattr(public, "_rows", rows)
+    monkeypatch.setattr(public, "_files", lambda: {"Payments grouped by covered recipient and reporting entities for all years": "all",
+                                                   "2024 General Payment Data": "old", "2025 General Payment Data": "new", "2025 Ownership Payment Data": "own"})
+    monkeypatch.setattr(public, "_get", lambda url, **k: [])          # the others: nothing, or an answer that makes no sense
+    assert web.post("/api/records/providers/public", json={"key": "ann lee"}).status_code == 400        # not known who that is yet
+    web.put("/api/records/providers", json={"key": "ann lee", "npi": "1000000001"})
+    assert web.post("/api/records/providers/public", json={"key": "ann lee"}).status_code == 200
+    x = web.all()["ann lee"]["public"]
+    assert x["payments"] == {"years": "2024 to 2025", "general": {"total": 35.5, "from": [{"name": "Acme", "n": 30.5}, {"name": "Bolt", "n": 5.0}]},
+                             "research": {"total": 1000.0, "from": [{"name": "Acme", "n": 1000.0}]}}
+    assert (x["last_payments"]["about"], x["hospitals"][0]["name"], x["hospitals"][0]["stars"]) == ([{"name": "Wonderdrug", "n": 1}], "North Hospital", 4)
+    assert "ClinicalTrials.gov" in x["silent"] and "trials" not in x
+    assert "most from Acme $30" in public.text(x) or "most from Acme $31" in public.text(x)
+    web.put("/api/records/providers", json={"key": "ann lee", "npi": "1000000004"})        # somebody else after all
+    assert "public" not in web.all()["ann lee"]

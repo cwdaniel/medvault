@@ -36,6 +36,25 @@ export type Records = {
 }
 /** one entry of the public list of providers */
 type Listing = { npi: string; listed_as?: string; specialty?: string; license?: string; phone?: string; fax?: string; address?: string; offices?: string[] }
+type Most = { name: string; n: number }[]
+/** what the public sources had about a provider; what is missing they had nothing about */
+export type PublicRecord = {
+  day: string
+  /** those that didn't answer */
+  silent: string[]
+  payments?: { years: string; general: { total: number; from: Most }; research: { total: number; from: Most } }
+  last_payments?: { year: number; kinds: Most; about: Most }
+  ownership?: { company: string; value: number; terms: string }[]
+  grants?: { title: string; agency: string; at: string; years: string; amount: number; url: string }[]
+  trials?: { title: string; status: string; sponsor: string; url: string }[]
+  papers?: { n: number; url: string }
+  medicare?: { patients: number; does: Most; drugs: Most }
+  opted_out?: string
+  quality?: number
+  hospitals?: { name: string; stars: number; url: string; own: string }[]
+  /** since: "" if they aren't on the list */
+  excluded?: { since: string }
+}
 export type Provider = Partial<Listing> & {
   key: string; name: string; places: string[]; records: number; visits: number
   /** the date of the newest record with their name */
@@ -46,6 +65,7 @@ export type Provider = Partial<Listing> & {
   source?: "" | "hospital" | "name" | "picked"
   /** those it could be */
   choose?: Listing[]
+  public?: PublicRecord
 }
 export type Added = { records: number; reading: number; known: number; scans?: number }
 
