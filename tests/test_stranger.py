@@ -75,7 +75,7 @@ CASES = {
     ("POST", "/api/records"): lambda v: {"json": {"kind": "visit", "title": "x"}},
     ("GET", "/api/records/providers"): lambda v: {},
     ("PUT", "/api/records/providers"): lambda v: {"json": {"key": f"ann {v.get('name', '')}".lower(), "npi": ""}},
-    ("POST", "/api/records/providers/look-up"): lambda v: {"json": {"state": "OH"}},
+    ("POST", "/api/records/providers/look-up"): lambda v: {"json": {"states": ["OH", "KY"]}},
     ("GET", "/api/records/{record_id}"): _path(record_id="record"),
     ("PUT", "/api/records/{record_id}"): _ask({"record_id": "record"}, json=lambda v: {"body": "x"}),
     ("DELETE", "/api/records/{record_id}"): _path(record_id="record"),

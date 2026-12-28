@@ -4,7 +4,7 @@
 // so where it may; for the others there is a button that asks the US government's public list of providers.
 
 import * as React from "react"
-import { ExternalLinkIcon, Loader2Icon, MapPinIcon, PhoneIcon, PrinterIcon, SearchIcon } from "lucide-react"
+import { ExternalLinkIcon, Loader2Icon, MapPinIcon, PhoneIcon, PrinterIcon, SearchIcon, XIcon } from "lucide-react"
 import { toast } from "sonner"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -20,7 +20,9 @@ const failed = (e: unknown) => { toast.error((e as Error).message) }
 export function Providers() {
   const { person } = usePeople()
   const [all, setAll] = React.useState<Provider[] | null>(null)
-  const [state, setState] = React.useState("")
+  const [states, setStates] = React.useState<string[]>(() => {      // the ones of last time
+    try { return JSON.parse(localStorage.getItem("mv-provider-states") || "[]") } catch { return [] }
+  })
   const [words, setWords] = React.useState("")
   const [busy, setBusy] = React.useState(false)
   const load = React.useCallback(() => api<Provider[]>("/api/records/providers").then(setAll).catch(failed), [])
@@ -30,9 +32,10 @@ export function Providers() {
     setBusy(true)
     try { await what(); await load() } catch (e) { failed(e) } finally { setBusy(false) }
   }
+  const choose = (some: string[]) => { setStates(some); try { localStorage.setItem("mv-provider-states", JSON.stringify(some)) } catch { /* only not remembered */ } }
   const lookUp = () => run(async () => {
-    const n = await post<{ found: number; choose: number; missing: number; failed: number }>("/api/records/providers/look-up", { state })
-    toast.success([`Found ${n.found}`, n.choose && `${n.choose} need you to choose`, n.missing && `${n.missing} aren't listed in ${state || "it"}: try another state`,
+    const n = await post<{ found: number; choose: number; missing: number; failed: number }>("/api/records/providers/look-up", { states })
+    toast.success([`Found ${n.found}`, n.choose && `${n.choose} need you to choose`, n.missing && `${n.missing} aren't listed in ${states.join(" or ") || "it"}`,
       n.failed && `${n.failed} got no answer: try again`].filter(Boolean).join(". "))
   })
 
@@ -46,14 +49,22 @@ export function Providers() {
         <div className="grid gap-2 rounded-lg border bg-card p-3 text-sm">
           <p>
             {open.length === 1 ? "One provider has" : `${open.length} providers have`} no details yet. MedVault can get their NPI, specialty, office and phone from the US
-            government&apos;s public list of providers. It sends their names and the state, and nothing about {person.name}.
+            government&apos;s public list of providers. It sends their names and the states, and nothing about {person.name}. Pick <b>every</b> state your providers work in:
+            all of them are searched together, and somebody who works in several is found once.
           </p>
-          <div className="flex flex-wrap gap-2">
-            <select value={state} onChange={(e) => setState(e.target.value)} aria-label="State they work in" className="h-8 rounded-lg border border-input bg-background px-2 text-sm">
-              <option value="">State they work in</option>
-              {STATES.map((s) => <option key={s}>{s}</option>)}
-            </select>
-            <Button disabled={busy || (!state && open.some((p) => !p.npi))} onClick={lookUp}>{busy ? <Loader2Icon className="animate-spin" /> : <SearchIcon />} Look them up</Button>
+          <div className="flex flex-wrap items-center gap-2">
+            {states.map((s) => (
+              <Button key={s} size="sm" variant="secondary" disabled={busy} aria-label={`Remove ${s}`} onClick={() => choose(states.filter((x) => x !== s))}>{s} <XIcon /></Button>
+            ))}
+            {states.length < 6 && (
+              <select value="" onChange={(e) => choose([...states, e.target.value])} aria-label="Add a state" className="h-8 rounded-lg border border-input bg-background px-2 text-sm">
+                <option value="">{states.length ? "Add another state" : "Add a state"}</option>
+                {STATES.filter((s) => !states.includes(s)).map((s) => <option key={s}>{s}</option>)}
+              </select>
+            )}
+            <Button disabled={busy || (!states.length && open.some((p) => !p.npi))} onClick={lookUp}>
+              {busy ? <Loader2Icon className="animate-spin" /> : <SearchIcon />} {busy ? "Working, this can take a minute" : "Look them up"}
+            </Button>
           </div>
         </div>
       )}

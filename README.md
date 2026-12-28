@@ -213,8 +213,8 @@ in March?", "how has my cholesterol changed?". MedVault only talks to the hospit
 there: nothing about you is sent to them or to anybody else.
 
 **Providers** lists every doctor in the records, with their NPI, specialty, office and phone. A connected hospital says
-these itself if your MedVault is registered for it. For the others, pick a state and press **Look them up**: MedVault asks the US
-government's [public list of providers](https://npiregistry.cms.hhs.gov/). It sends a provider's name and the state, nothing about
+these itself if your MedVault is registered for it. For the others, pick every state they work in and press **Look them up**: MedVault asks the
+US government's [public list of providers](https://npiregistry.cms.hhs.gov/). It sends a provider's name and the states, nothing about
 you. Where several people have the name, you choose. **Everything else** has the rest of what MyChart shares: insurance, care
 plans, implants, pharmacy fills, referrals and more.
 

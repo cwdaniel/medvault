@@ -272,10 +272,10 @@ def list_providers(pid: int = Depends(current_profile)):
 
 @router.post("/providers/look-up")
 def look_up_providers(body: dict = Body(...), pid: int = Depends(current_profile)):
-    state = body.get("state") or ""
-    if not isinstance(state, str) or not re.fullmatch("([A-Z]{2})?", state):
-        raise HTTPException(400, "Pick a state")
-    done = providers.look_up(pid, state)
+    states = body.get("states")
+    if not isinstance(states, list) or len(states) > 6 or not all(isinstance(s, str) and re.fullmatch("[A-Z]{2}", s) for s in states):
+        raise HTTPException(400, "Pick up to six states")
+    done = providers.look_up(pid, list(dict.fromkeys(states)))
     if done["failed"] and done["failed"] == sum(done.values()):
         raise HTTPException(502, "The public list of providers can't be reached right now. Try again in a moment.")
     return done

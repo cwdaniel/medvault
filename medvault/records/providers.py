@@ -1,12 +1,13 @@
 """Who the doctors in somebody's records are: NPI (the number every provider in the US has), specialty, office, phone.
 
 Their hospital says so when it is connected. For the others there is the US government's public list of providers
-(NPPES), which is only asked when somebody presses the button. It gets a provider's name and a state, or their NPI:
+(NPPES), which is only asked when somebody presses the button. It gets a provider's name and the states to look in, or their NPI:
 nothing about whose doctor that is."""
 import json
 import re
 import string
 import time
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 
 import requests
@@ -172,34 +173,46 @@ def _same(who, found):
     return out
 
 
-def _find(p, state):
-    """(their entry, or None; those it could be)"""
+def _find(p, states):
+    """(their entry, or None; those it could be). All the states together: one alone can have a namesake."""
     if p.get("npi"):
         found = _ask(number=p["npi"])
         return (_entry(found[0]) if found else None), []
     who = person(p["name"])
-    name = {"first_name": who["first"], "last_name": who["last"], "state": state}
-    found = _same(who, _ask(**name, use_first_name_alias="false"))
+
+    def ask(alias):         # somebody who works in several states is in the answer for each of them
+        every = {x["number"]: x for s in states for x in _ask(first_name=who["first"], last_name=who["last"], state=s, use_first_name_alias=alias)}
+        return _same(who, every.values())
+    found = ask("false")
     if len(found) == 1:
         return _entry(found[0]), []
-    return None, [_entry(x) for x in found or _same(who, _ask(**name, use_first_name_alias="true"))][:12]     # Bill for William
+    return None, [_entry(x) for x in found or ask("true")]       # Bill for William
 
 
-def look_up(pid, state):
+def _area(x):
+    """The first three digits of the office's ZIP code: a town and what is around it."""
+    m = re.search(r"\b(\d{3})\d\d$", x.get("address") or "")
+    return m[1] if m else ""
+
+
+def look_up(pid, states):
     """Ask about everybody whose details are missing. How many were {found, choose, missing, failed}."""
-    todo = [p for p in listed(pid) if not p.get("specialty") and not p.get("choose") and (p.get("npi") or state)]
+    all_ = listed(pid)
+    todo = [p for p in all_ if not p.get("specialty") and not p.get("choose") and (p.get("npi") or states)]
 
     def one(p):
         try:
-            return _find(p, state)
+            return _find(p, states)
         except (requests.RequestException, ValueError):
             return None
-    with ThreadPoolExecutor(5) as pool:
+    with ThreadPoolExecutor(8) as pool:
         answers = list(pool.map(one, todo))
     done = {"found": 0, "choose": 0, "missing": 0, "failed": 0}
+    near = Counter(filter(None, map(_area, [*all_, *(a[0] for a in answers if a and a[0])])))
     with db.conn() as c:
         for p, answer in zip(todo, answers):
             entry, choose = answer or (None, [])
+            choose = sorted(choose, key=lambda x: -near[_area(x)])[:20]     # where the other providers are comes first
             done["failed" if answer is None else "found" if entry else "choose" if choose else "missing"] += 1
             if entry or choose:
                 _fill(c, pid, p, entry, p.get("source") if p.get("npi") else "name" if entry else "", choose)

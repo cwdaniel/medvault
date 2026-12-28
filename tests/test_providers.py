@@ -52,7 +52,7 @@ def test_a_name_is_taken_apart(said, key, letters):
 
 def test_providers_are_looked_up_and_picked(web):
     assert {k: p["records"] for k, p in web.all().items()} == {"ann lee": 2, "john smith": 1, "mary jones": 1}
-    assert web.post("/api/records/providers/look-up", json={"state": "OH"}).json() == {"found": 1, "choose": 1, "missing": 1, "failed": 0}
+    assert web.post("/api/records/providers/look-up", json={"states": ["OH"]}).json() == {"found": 1, "choose": 1, "missing": 1, "failed": 0}
     assert {"first_name": "Mary", "last_name": "Jones", "state": "OH"} in web.asked and all("Health" not in str(x) for x in web.asked)
     ann = web.all()["ann lee"]
     assert (ann["npi"], ann["source"], ann["specialty"], ann["address"], ann["phone"]) == (
@@ -67,7 +67,7 @@ def test_providers_are_looked_up_and_picked(web):
 
 
 def test_what_the_hospital_says_beats_a_guess_but_not_a_person(web):
-    web.post("/api/records/providers/look-up", json={"state": "OH"})
+    web.post("/api/records/providers/look-up", json={"states": ["OH"]})
     web.put("/api/records/providers", json={"key": "john smith", "npi": "1000000003"})
     with db.conn() as c:
         providers.keep(c, 1, "Ann Lee, MD", "1000000004", role="Primary Care Provider")
@@ -75,15 +75,25 @@ def test_what_the_hospital_says_beats_a_guess_but_not_a_person(web):
     ann, john = web.all()["ann lee"], web.all()["john smith"]
     assert (ann["npi"], ann["source"], ann["role"], ann.get("specialty")) == ("1000000004", "hospital", "Primary Care Provider", None)
     assert (john["npi"], john["source"]) == ("1000000003", "picked")
-    web.post("/api/records/providers/look-up", json={"state": ""})      # by its number: no state is needed
+    web.post("/api/records/providers/look-up", json={"states": []})      # by its number: no state is needed
     assert (web.all()["ann lee"]["specialty"], web.all()["ann lee"]["source"]) == ("Family Medicine", "hospital")
+
+
+def test_several_states_are_searched_together(web, monkeypatch):
+    ky = listing("1000000005", "MARY", "JONES")
+    here = {"OH": [ANN, JOHNS[1]], "KY": [ANN, JOHNS[0], ky]}         # Ann works in both, and each state has a John
+    monkeypatch.setattr(providers, "_ask", lambda first_name, last_name, state, use_first_name_alias: [
+        x for x in here[state] if (x["basic"]["first_name"], x["basic"]["last_name"]) == (first_name.upper(), last_name.upper())])
+    assert web.post("/api/records/providers/look-up", json={"states": ["OH", "KY"]}).json() == {"found": 2, "choose": 1, "missing": 0, "failed": 0}
+    assert (web.all()["ann lee"]["npi"], web.all()["mary jones"]["npi"]) == ("1000000001", "1000000005")
+    assert {x["npi"] for x in web.all()["john smith"]["choose"]} == {"1000000002", "1000000003"}
 
 
 def test_a_registry_that_is_down_changes_nothing(web, monkeypatch):
     def down(*a, **k):
         raise requests.ConnectionError()
     monkeypatch.setattr(providers.requests, "get", down)
-    assert web.post("/api/records/providers/look-up", json={"state": "OH"}).status_code == 502
+    assert web.post("/api/records/providers/look-up", json={"states": ["OH"]}).status_code == 502
     assert not any(p.get("npi") for p in web.all().values())
 
 
