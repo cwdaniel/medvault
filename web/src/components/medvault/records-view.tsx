@@ -16,7 +16,7 @@ import { Textarea } from "@/components/ui/textarea"
 import { api, post, type Profile } from "@/lib/api"
 import { addFile, KIND, type HealthRecord, type RecordFile, type RecordKind, type Records } from "@/lib/records-api"
 import { cn } from "@/lib/utils"
-import { LabChart, plotted, Sparkline } from "./lab-chart"
+import { LabChart, Legend, placesOf, plotted, Sparkline } from "./lab-chart"
 import { MyChart } from "./mychart"
 import { usePeople } from "./people"
 import { useMV } from "./store"
@@ -247,7 +247,7 @@ function ResultTable({ rows, open, name }: { rows: HealthRecord[]; open: (o: Ope
     <div className="overflow-x-auto border-t">
       <table className="w-full text-sm">
         <thead className="text-left text-xs text-muted-foreground">
-          <tr><th className="px-3 py-1.5 font-normal">{name ? "Test" : "Date"}</th><th className="px-3 font-normal">Result</th><th className="px-3 font-normal">Normal range</th><th className="px-3 font-normal"><span className="sr-only">Notes</span></th></tr>
+          <tr><th className="px-3 py-1.5 font-normal">{name ? "Test" : "Date"}</th><th className="px-3 font-normal">Result</th><th className="px-3 font-normal">Normal range</th>{!name && <th className="px-3 font-normal">Hospital</th>}<th className="px-3 font-normal"><span className="sr-only">Notes</span></th></tr>
         </thead>
         <tbody>
           {rows.map((r) => (
@@ -255,6 +255,7 @@ function ResultTable({ rows, open, name }: { rows: HealthRecord[]; open: (o: Ope
               <td className="px-3 py-1.5"><button className="text-left hover:underline">{name ? r.title : r.date || "No date"}</button></td>
               <td className="px-3"><Value r={r} /></td>
               <td className="px-3 text-muted-foreground tabular-nums">{r.data.range}</td>
+              {!name && <td className="px-3 text-muted-foreground">{r.place}</td>}
               <td className="px-3 text-right">{r.by_ai && <Unchecked />}</td>
             </tr>
           ))}
@@ -271,13 +272,20 @@ function Labs({ all, open, ask }: { all: Records; open: (o: Open) => void; ask: 
   const [only, setOnly] = React.useState(false)
   const [shown, setShown] = React.useState<string | null>(null)
   const byId = React.useMemo(() => new Map(all.records.map((r) => [r.id, r])), [all.records])
+  // in the order they came in, so that a hospital keeps its color
+  const places = React.useMemo(() => placesOf(all.records.filter((r) => r.data.num != null && r.place).sort((a, b) => a.id - b.id)), [all.records])
+  /** its name and the panels it came in, so that "CBC" finds all of a blood count */
+  const names = (t: { name: string; rows: HealthRecord[] }) => {
+    const text = [t.name, ...new Set(t.rows.map((r) => r.data.panel))].join(" ").toLowerCase()
+    return /complete blood count|blood count.*complete/.test(text) ? `${text} cbc` : text
+  }
   const tests = all.tests.map((t) => ({ ...t, key: `${t.kind}|${t.name}|${t.points[0]}`, rows: t.points.map((id) => byId.get(id)!) }))
-  const some = tests.filter((t) => (!only || outside(t.rows.at(-1)!)) && words.toLowerCase().split(/\s+/).every((w) => t.name.toLowerCase().includes(w)))
+  const some = tests.filter((t) => (!only || outside(t.rows.at(-1)!)) && words.toLowerCase().split(/\s+/).every((w) => names(t).includes(w)))
   if (!tests.length) return <p className="text-sm text-muted-foreground">No lab results yet.</p>
   return (
     <div className="grid gap-2">
       <div className="flex flex-wrap items-center gap-2">
-        <Input className="min-w-48 flex-1" value={words} onChange={(e) => setWords(e.target.value)} placeholder="Find a test" aria-label="Find a test" />
+        <Input className="min-w-48 flex-1" value={words} onChange={(e) => setWords(e.target.value)} placeholder="Find a test, or a panel such as CBC" aria-label="Find a test" />
         <Button variant={only ? "secondary" : "outline"} aria-pressed={only} onClick={() => setOnly(!only)}>Outside the range</Button>
         <Button variant="outline" onClick={() => ask("Go through my latest lab results in plain language: which are outside the normal range, what has changed since earlier results, and what should I ask my doctor?")}>
           <SparklesIcon /> Explain my results
@@ -285,12 +293,13 @@ function Labs({ all, open, ask }: { all: Records; open: (o: Open) => void; ask: 
       </div>
       {some.map((t) => {
         const last = t.rows.at(-1)!, wide = shown === t.key
+        const some = plotted(t.rows), several = placesOf(some).length > 1, left = t.rows.filter((r) => r.data.num != null && r.date).length - some.length
         return (
           <div key={t.key} className="rounded-lg border bg-card">
             <button onClick={() => setShown(wide ? null : t.key)} aria-expanded={wide} className="flex w-full items-center gap-3 rounded-lg p-3 text-left hover:bg-accent">
               <span className="grid min-w-0 flex-1 gap-0.5">
                 <span className="font-medium break-words">{t.name}</span>
-                <span className="text-xs text-muted-foreground">{[last.date || "No date", t.rows.length > 1 && count(t.rows.length, "result"), last.data.range && `normal ${last.data.range}`].filter(Boolean).join(" · ")}</span>
+                <span className="text-xs text-muted-foreground">{[last.date || "No date", t.rows.length > 1 && count(t.rows.length, "result"), placesOf(t.rows).length > 1 && count(placesOf(t.rows).length, "hospital"), last.data.range && `normal ${last.data.range}`].filter(Boolean).join(" · ")}</span>
               </span>
               <span className="hidden sm:block"><Sparkline points={t.rows} /></span>
               <span className="text-right"><Value r={last} /></span>
@@ -298,10 +307,13 @@ function Labs({ all, open, ask }: { all: Records; open: (o: Open) => void; ask: 
             </button>
             {wide && (
               <>
-                {plotted(t.rows).length > 1 && (
+                {some.length > 1 && (
                   <div className="grid gap-1 border-t p-3">
-                    <p className="text-xs text-muted-foreground">{[last.data.unit, last.data.range && "the shaded area is the normal range"].filter(Boolean).join(", ")}</p>
-                    <LabChart name={t.name} points={t.rows} />
+                    <p className="text-xs text-muted-foreground">{[some.at(-1)!.data.unit, some.at(-1)!.data.range && `the shaded area is the normal range${several ? ` at ${some.at(-1)!.place || "the latest hospital"}` : ""}`].filter(Boolean).join(", ")}</p>
+                    {several && <Legend points={some} places={places} />}
+                    <LabChart name={t.name} points={t.rows} places={places} />
+                    {several && <p className="text-xs text-muted-foreground">Labs measure a little differently, so a small jump between hospitals can come from the lab. Compare each result with its own normal range below.</p>}
+                    {left > 0 && <p className="text-xs text-muted-foreground">{count(left, "result")} in another unit: only in the table.</p>}
                   </div>
                 )}
                 <ResultTable rows={[...t.rows].reverse()} open={open} />

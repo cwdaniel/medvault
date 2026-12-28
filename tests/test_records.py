@@ -151,6 +151,13 @@ def test_pdf_pages_are_read_and_pictures_of_paper_looked_at(web, monkeypatch):
     assert {r["title"] for r in web.all("lab")} == {"LDL Cholesterol", "Glucose"}
 
 
+def test_hospitals_that_count_blood_differently_are_one_test():
+    def result(id, title, loinc):
+        return {"id": id, "kind": "lab", "date": f"2026-0{id}-01", "title": title, "data": {"loinc": loinc}}
+    tests = store.series([result(1, "WBC", "6690-2"), result(2, "Leukocytes", "26464-8"), result(3, "RDW-SD", "21000-5"), result(4, "RDW", "788-0")])
+    assert [(t["name"], [p["id"] for p in t["points"]]) for t in tests] == [("Leukocytes", [1, 2]), ("RDW", [4]), ("RDW-SD", [3])]
+
+
 def test_a_zip_with_scans_is_imported(web, mv, monkeypatch, tmp_path):
     write_series(mv, study_uid="1.2.9", series_uid="1.2.9.1", study_date="20260101", study_desc="MRI", series_desc="T1",
                  volume=phantom(shape=(4, 24, 24), spacing=(2, 2, 2)), spacing=(2, 2, 2))

@@ -16,7 +16,7 @@ export type HealthRecord = {
   by_ai: boolean
   data: {
     value?: string; unit?: string; range?: string; flag?: "high" | "low" | "abnormal" | "normal"; panel?: string
-    num?: number | null; low?: number | null; high?: number | null
+    num?: number | null; low?: number | null; high?: number | null; loinc?: string
     how?: string; stop?: string; state?: "current" | "past"; last_listed?: string
     reaction?: string; severity?: string; about?: string[]; pages?: [number, number]
   }

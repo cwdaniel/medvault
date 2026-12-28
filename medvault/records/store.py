@@ -156,6 +156,13 @@ def files(pid):
                    "FROM record_files f WHERE f.profile_id=? ORDER BY f.id DESC", (pid,))
 
 
+# The same measurement with another LOINC code because the lab counts it another way: those of a blood count, and A1c.
+SAME_TEST = {"26464-8": "6690-2", "804-5": "6690-2", "26453-1": "789-8", "20570-8": "4544-3", "30428-7": "787-2", "28539-5": "785-6",
+             "28540-3": "786-4", "30385-9": "788-0", "26515-7": "777-3", "28542-9": "32623-1", "26499-4": "751-8", "26511-6": "770-8",
+             "26474-7": "731-0", "26478-8": "736-9", "26484-6": "742-7", "26485-3": "5905-5", "26449-9": "711-2", "26450-7": "713-8",
+             "26444-0": "704-7", "30180-4": "706-2", "17856-6": "4548-4"}
+
+
 def series(rows):
     """The results of `rows` test by test: [{name, kind, points}], points oldest first. Hospitals call the same
     test differently; its LOINC code, where there is one, brings those together."""
@@ -164,7 +171,8 @@ def series(rows):
     tests = {}
     for r in sorted(rows, key=lambda r: (r["date"], r["id"])):
         name = r["title"].lower()
-        tests.setdefault((r["kind"], r["data"].get("loinc") or code_of.get(name) or name), []).append(r)
+        code = r["data"].get("loinc") or code_of.get(name) or name
+        tests.setdefault((r["kind"], SAME_TEST.get(code, code)), []).append(r)
     return sorted(({"name": points[-1]["title"], "kind": kind, "points": points}
                    for (kind, _), points in tests.items()), key=lambda t: t["name"].lower())
 

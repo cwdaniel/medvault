@@ -1,17 +1,39 @@
 "use client"
 
-// One test over time: a line through its results, with the normal range behind it. Results that aren't
-// a plain number ("<0.5", "negative") or have another unit are only in the table under it.
+// One test over time: a line through its results, with the normal range behind it, and a mark for each hospital when there
+// are several. Results that aren't a plain number ("<0.5", "negative") or have another unit are only in the table under it.
 
 import * as React from "react"
 import type { HealthRecord } from "@/lib/records-api"
+import { unitOf } from "@/lib/units"
 
 /** a day in ms; "2026" and "2026-01" count from their first day */
 const time = (day: string) => Date.parse(`${day}-01-01`.slice(0, 10))
 
 export function plotted(points: HealthRecord[]) {
-  const unit = points.findLast((p) => p.data.num != null)?.data.unit || ""
-  return points.filter((p) => p.data.num != null && p.date && (p.data.unit || "") === unit)
+  const unit = (p?: HealthRecord) => unitOf(p?.data.unit, points.find((x) => x.data.loinc)?.data.loinc)
+  const last = unit(points.findLast((p) => p.data.num != null))
+  return points.filter((p) => p.data.num != null && p.date && unit(p) === last)
+}
+
+/** the hospitals of these results */
+export const placesOf = (points: HealthRecord[]) => [...new Set(points.map((p) => p.place))]
+
+const SHAPES = ["M0-4.5A4.5 4.5 0 1 1 0 4.5A4.5 4.5 0 1 1 0-4.5Z", "M-4-4H4V4H-4Z", "M0-5.2L5 3.8H-5Z", "M0-5.4L5.4 0L0 5.4L-5.4 0Z"]
+/** A hospital looks the same in every chart; from the fourth on, and without a name, they share one look. */
+function Mark({ place, places, big }: { place: string; places: string[]; big?: boolean }) {
+  const i = places.indexOf(place), n = place && i >= 0 && i < 3 ? i : 3
+  return <path d={SHAPES[n]} transform={big ? "scale(1.3)" : undefined} strokeWidth={2} className="stroke-card" style={{ fill: n < 3 ? `var(--place-${n + 1})` : "var(--muted-foreground)" }} />
+}
+
+export function Legend({ points, places }: { points: HealthRecord[]; places: string[] }) {
+  return (
+    <ul className="flex flex-wrap gap-x-4 gap-y-1 text-xs">
+      {placesOf(points).map((p) => (
+        <li key={p} className="flex items-center gap-1.5"><svg width={14} height={14} viewBox="-7 -7 14 14" aria-hidden><Mark place={p} places={places} /></svg>{p || "Hospital not named"}</li>
+      ))}
+    </ul>
+  )
 }
 
 /** round steps that cover from..to */
@@ -38,8 +60,8 @@ export function Sparkline({ points }: { points: HealthRecord[] }) {
   )
 }
 
-export function LabChart({ name, points }: { name: string; points: HealthRecord[] }) {
-  const some = plotted(points)
+export function LabChart({ name, points, places }: { name: string; points: HealthRecord[]; places: string[] }) {
+  const some = plotted(points), several = placesOf(some).length > 1
   const box = React.useRef<HTMLDivElement>(null)
   const [width, setWidth] = React.useState(0)
   const [on, setOn] = React.useState<number | null>(null)
@@ -53,7 +75,7 @@ export function LabChart({ name, points }: { name: string; points: HealthRecord[
 
   const H = 190, LEFT = 44, RIGHT = 52, TOP = 12, BOTTOM = 26
   const last = some.at(-1)!
-  const { low, high, unit } = last.data
+  const { low, high } = last.data
   const values = some.map((p) => p.data.num!)
   const y = ticks(...(() => {
     const all = [...values, ...[low, high].filter((v): v is number => v != null)]
@@ -95,8 +117,10 @@ export function LabChart({ name, points }: { name: string; points: HealthRecord[
           <text x={LEFT} y={H - 8} className="fill-muted-foreground text-[11px]">{some[0].date}</text>
           <text x={width - RIGHT} y={H - 8} textAnchor="end" className="fill-muted-foreground text-[11px]">{last.date}</text>
           {hit && <line x1={xs[on!]} x2={xs[on!]} y1={TOP} y2={H - BOTTOM} className="stroke-muted-foreground/60" />}
-          <polyline points={some.map((p, i) => `${xs[i]},${Y(values[i])}`).join(" ")} fill="none" strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" className="stroke-info" />
-          {some.map((p, i) => (
+          <polyline points={some.map((p, i) => `${xs[i]},${Y(values[i])}`).join(" ")} fill="none" strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" className={several ? "stroke-muted-foreground/60" : "stroke-info"} />
+          {some.map((p, i) => several ? (
+            <g key={p.id} transform={`translate(${xs[i]} ${Y(values[i])})`}><Mark place={p.place} places={places} big={i === on} /></g>
+          ) : (
             <circle key={p.id} cx={xs[i]} cy={Y(values[i])} r={i === on ? 5 : 4} strokeWidth={2} className="fill-info stroke-card" />
           ))}
           <text x={xs.at(-1)! + 9} y={Y(values.at(-1)!)} dy="0.35em" className="fill-foreground text-xs font-medium">{last.data.value}</text>
@@ -105,8 +129,10 @@ export function LabChart({ name, points }: { name: string; points: HealthRecord[
       {hit && (
         <div className="pointer-events-none absolute top-0 z-10 rounded-md border bg-popover px-2.5 py-1.5 text-xs whitespace-nowrap shadow-md"
           style={xs[on!] > width / 2 ? { right: width - xs[on!] + 10 } : { left: xs[on!] + 10 }}>
-          <div className="text-sm font-semibold">{hit.data.value} {unit}</div>
+          <div className="text-sm font-semibold">{hit.data.value} {hit.data.unit}</div>
           <div className="text-muted-foreground">{hit.date}{hit.data.flag && hit.data.flag !== "normal" && ` · ${hit.data.flag}`}</div>
+          {several && <div className="flex items-center gap-1"><svg width={12} height={12} viewBox="-7 -7 14 14" aria-hidden><Mark place={hit.place} places={places} /></svg>{hit.place || "Hospital not named"}</div>}
+          {several && hit.data.range && <div className="text-muted-foreground">normal there: {hit.data.range}</div>}
         </div>
       )}
     </div>
