@@ -101,32 +101,44 @@ def note(pid, p, public):
                (json.dumps(public, ensure_ascii=False), pid, p["key"], p["npi"]))
 
 
+def _names(r):
+    """The doctor of a record, and who else was there."""
+    return [r["doctor"], *json.loads(r["others"] or "[]")]
+
+
 def tidy(c, pid):
     """After records were deleted: forget those who aren't in any that are left."""
-    left = {(person(r["doctor"]) or {}).get("key") for r in c.execute("SELECT DISTINCT doctor FROM records WHERE profile_id=?", (pid,))}
+    left = {(person(n) or {}).get("key") for r in c.execute("SELECT DISTINCT doctor, json_extract(data, '$.with') AS others FROM records WHERE profile_id=?", (pid,))
+            for n in _names(r)}
     for r in c.execute("SELECT id, key FROM providers WHERE profile_id=?", (pid,)).fetchall():
         if r["key"] not in left:
             c.execute("DELETE FROM providers WHERE id=?", (r["id"],))
 
 
 def listed(pid):
-    """Everybody in this person's records and on their care team: the care team first, then who was seen last."""
+    """Everybody in this person's records and on their care team: the care team first, then who was seen last. ids: the records they are in."""
     out = {}
-    for r in db.rows("SELECT doctor, place, kind, date FROM records WHERE profile_id=? AND doctor<>'' ORDER BY date DESC, id DESC", (pid,)):
-        who = person(r["doctor"])
-        if who:
-            p = out.setdefault(who["key"], {"key": who["key"], "name": r["doctor"], "places": [], "records": 0, "visits": 0, "last": r["date"]})
+    for r in db.rows("SELECT id, doctor, place, kind, date, json_extract(data, '$.with') AS others FROM records WHERE profile_id=? AND doctor<>'' "
+                     "ORDER BY date DESC, id DESC", (pid,)):
+        for name in _names(r):
+            who = person(name)
+            if not who:
+                continue
+            p = out.setdefault(who["key"], {"key": who["key"], "name": name, "places": [], "records": 0, "visits": 0, "last": r["date"], "ids": []})
+            if r["id"] in p["ids"][-1:]:
+                continue
+            p["ids"].append(r["id"])
             p["records"] += 1
             p["visits"] += r["kind"] == "visit"
-            if (len(who["letters"]), len(r["doctor"])) > (len(person(p["name"])["letters"]), len(p["name"])):
-                p["name"] = r["doctor"]
+            if (len(who["letters"]), len(name)) > (len(person(p["name"])["letters"]), len(p["name"])):
+                p["name"] = name
             if r["place"] and r["place"] not in p["places"]:
                 p["places"].append(r["place"])
     for r in db.rows("SELECT key, npi, source, data FROM providers WHERE profile_id=?", (pid,)):
         data = json.loads(r["data"])
         name, place = data.pop("name", ""), data.pop("place", "")
         if r["key"] not in out and data.get("role"):
-            out[r["key"]] = {"key": r["key"], "name": name, "places": [place] if place else [], "records": 0, "visits": 0, "last": ""}
+            out[r["key"]] = {"key": r["key"], "name": name, "places": [place] if place else [], "records": 0, "visits": 0, "last": "", "ids": []}
         if r["key"] in out:
             out[r["key"]].update(data, npi=r["npi"], source=r["source"])
     some = sorted(out.values(), key=lambda p: p["last"], reverse=True)
@@ -158,7 +170,7 @@ def _entry(x):
     name = " ".join(_caps(b.get(k)) for k in ("first_name", "middle_name", "last_name") if b.get(k))
     return {"npi": str(x["number"]), "listed_as": ", ".join(filter(None, (name, str(b.get("credential") or "").replace(".", "")))),
             "specialty": what.get("desc") or "", "license": " ".join(filter(None, (what.get("state"), what.get("license")))),
-            "phone": at.get("telephone_number") or "", "fax": at.get("fax_number") or "", "address": where(at),
+            "since": b.get("enumeration_date") or "", "phone": at.get("telephone_number") or "", "fax": at.get("fax_number") or "", "address": where(at),
             "offices": list(dict.fromkeys(filter(None, map(where, x.get("practiceLocations") or []))))[:5]}
 
 
@@ -205,14 +217,18 @@ def _area(x):
     return m[1] if m else ""
 
 
-def look_up(pid, states):
-    """Ask about everybody whose details are missing. How many were {found, choose, missing, failed}."""
+def look_up(pid, states, key="", name=""):
+    """Ask about everybody whose details are missing, or about one (key), by another name if that is given. How many
+    were {found, choose, missing, failed}."""
     all_ = listed(pid)
-    todo = [p for p in all_ if not p.get("specialty") and not p.get("choose") and (p.get("npi") or states)]
+    if key:         # a match by name isn't kept to: this is how it is put right
+        todo = [p if p.get("source") == "hospital" and p.get("npi") else {**p, "npi": ""} for p in all_ if p["key"] == key]
+    else:
+        todo = [p for p in all_ if not p.get("specialty") and not p.get("choose") and (p.get("npi") or states)]
 
     def one(p):
         try:
-            return _find(p, states)
+            return _find({**p, "name": name or p["name"]}, states)
         except (requests.RequestException, ValueError):
             return None
     with ThreadPoolExecutor(8) as pool:

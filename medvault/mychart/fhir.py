@@ -240,9 +240,11 @@ class Reader:
             number = next((f"{i['system'].removeprefix('urn:oid:')}/{i['value']}" for i in v.get("identifier") or []
                            if i.get("system") and i.get("value")), "") or v.get("id", "")
             where = [p.get("location") or {} for p in v.get("location") or []]
+            people = [p.get("individual") or {} for p in v.get("participant") or []]
+            staff = list(dict.fromkeys(filter(None, (self.who([p]) for p in people if not re.match("Patient|RelatedPerson", str(p.get("reference") or ""))))))
             self.add("visit", next(filter(None, map(_said, v.get("type") or [])), "") or _line((v.get("class") or {}).get("display")) or "Visit",
-                     self.when(v, "period"), doctor=self.who([p.get("individual") or {} for p in v.get("participant") or []]),
-                     place=_who(where), id=number, about=[x for x in dict.fromkeys(why) if x][:10])
+                     self.when(v, "period"), doctor=staff[0] if staff else "", place=_who(where), id=number,
+                     about=[x for x in dict.fromkeys(why) if x][:10], **{"with": staff[1:10]})
 
     def _text_of(self, attachments):
         """A web page if there is one: the other forms of the same text (RTF) are harder to read."""

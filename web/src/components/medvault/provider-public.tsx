@@ -6,8 +6,14 @@ import * as React from "react"
 import { CircleAlertIcon, Loader2Icon, SearchIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import type { Provider, PublicRecord } from "@/lib/records-api"
-import { cn } from "@/lib/utils"
 
+// where a state shows when somebody was licensed; the others are found through docinfo.org
+const BOARDS: Record<string, [string, string]> = {
+  IN: ["Indiana", "https://mylicense.in.gov/everification/"], KY: ["Kentucky", "https://web1.ky.gov/GenSearch/LicenseSearch.aspx?AGY=5"], OH: ["Ohio", "https://elicense.ohio.gov/oh_verifylicense"],
+}
+
+/** "April 2019" */
+export const month = (day: string) => new Date(`${day.slice(0, 7)}-15T12:00`).toLocaleDateString("en-US", { month: "long", year: "numeric" })
 const usd = (n: number) => n.toLocaleString("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 })
 const plain = (n: number) => n.toLocaleString()
 
@@ -34,10 +40,10 @@ export function Public({ p, busy, look }: { p: Provider; busy: boolean; look: ()
       {!x ? (
         <div className="grid justify-items-start gap-2">
           <p>
-            MedVault can ask public sources about {p.name}: money from drug and device companies, research grants, clinical trials, hospitals, what they do and prescribe most
+            MedVault can ask public sources about {p.name}: when and where they graduated, money from drug and device companies, research grants, clinical trials, hospitals, what they do and prescribe most
             under Medicare, and sanctions. They get the provider&apos;s NPI, or name and city or state, and nothing about you.
           </p>
-          <Button size="sm" disabled={busy} onClick={look}>{busy ? <Loader2Icon className="animate-spin" /> : <SearchIcon />} {busy ? "Asking, about 10 seconds" : "Ask them"}</Button>
+          <Button size="sm" disabled={busy} onClick={look}>{busy ? <Loader2Icon className="animate-spin" /> : <SearchIcon />} {busy ? "Asking, up to a minute the first time" : "Ask them"}</Button>
         </div>
       ) : <Found p={p} x={x} busy={busy} look={look} />}
       <Elsewhere p={p} />
@@ -46,6 +52,7 @@ export function Public({ p, busy, look }: { p: Provider; busy: boolean; look: ()
 }
 
 function Found({ p, x, busy, look }: { p: Provider; x: PublicRecord; busy: boolean; look: () => void }) {
+  const t = x.training, years = t?.year ? Number(x.day.slice(0, 4)) - t.year : 0
   const paid = x.payments, by = "Found by name, so some can be a namesake's."
   return (
     <>
@@ -57,6 +64,13 @@ function Found({ p, x, busy, look }: { p: Provider; x: PublicRecord; busy: boole
           Check it <Out to="https://exclusions.oig.hhs.gov/">on the official page</Out>.</span></p>
       ) : x.excluded && <p>Not on the federal exclusion list, which names those barred from Medicare and Medicaid.</p>}
       <div className="grid gap-4 sm:grid-cols-2">
+        <Part title="How long they have been at it" note="Doctors train in a hospital for three to seven years or more after medical school before they work on their own. New ones get their NPI when that starts; it has only existed since 2005.">
+          {t?.year ? <p>Graduated in <b>{t.year}</b>, {years > 1 ? `about ${years} years ago` : "very recently"}{t.school && `, from ${t.school}`}</p>
+            : <p>Medicare&apos;s list of clinicians doesn&apos;t say when they graduated. Somebody very new, or who doesn&apos;t work for Medicare, isn&apos;t on it.</p>}
+          {x.since && <p>NPI since {month(x.since)}</p>}
+          <Licenses p={p} />
+        </Part>
+        {!!t?.groups.length && <Part title="Practice">{t.groups.map((g) => <p key={g}>{g}</p>)}{t.video && <p className="text-muted-foreground">Sees patients by video</p>}</Part>}
         {paid && (
           <Part title="Money from companies" note={`Drug and device companies have to report what they give, down to a lunch. Most doctors get some, and it doesn't mean anything is wrong. ${paid.years}.`}>
             <p>{paid.general.total ? <><b>{usd(paid.general.total)}</b> for meals, talks, consulting and the like</> : "Nothing reported for meals, talks or consulting"}</p>
@@ -113,6 +127,14 @@ function Found({ p, x, busy, look }: { p: Provider; x: PublicRecord; busy: boole
   )
 }
 
+function Licenses({ p }: { p: Provider }) {
+  const at = [p.license, p.address, ...(p.offices || [])].join(" ")
+  const some = Object.entries(BOARDS).filter(([s]) => new RegExp(`\\b${s}\\b`).test(at))
+  return (
+    <p>Date of their license: {some.map(([s, [name, url]]) => <React.Fragment key={s}><Out to={url}>{name}</Out>, </React.Fragment>)}<Out to="https://www.docinfo.org/">{some.length ? "other states" : "look it up"}</Out></p>
+  )
+}
+
 /** What no app may fetch: a search in the browser. */
 function Elsewhere({ p }: { p: Provider }) {
   const city = /([^,]+, [A-Z]{2}) \d{5}$/.exec(p.address || "")?.[1].trim() || ""
@@ -120,7 +142,7 @@ function Elsewhere({ p }: { p: Provider }) {
   return (
     <div className="grid gap-1">
       <h4 className="font-semibold">Reviews and discipline</h4>
-      <p className={cn("flex flex-wrap gap-x-4 gap-y-1")}>
+      <p className="flex flex-wrap gap-x-4 gap-y-1">
         <Out to={google("doctor reviews")}>Google reviews</Out>
         <Out to={google("site:healthgrades.com")}>Healthgrades</Out>
         <Out to={google("site:vitals.com")}>Vitals</Out>

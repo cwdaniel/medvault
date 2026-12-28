@@ -216,10 +216,13 @@ there: nothing about you is sent to them or to anybody else.
 these itself if your MedVault is registered for it. For the others, pick every state they work in and press **Look them up**: MedVault asks the
 US government's [public list of providers](https://npiregistry.cms.hhs.gov/). It sends a provider's name and the states, nothing about
 you. Where several people have the name, you choose.
+A card can also be looked up on its own, with another spelling if need be. **Visits and notes** on it shows every visit with that provider,
+every note they wrote, and what else has their name on it.
 
-**Public record,** on a provider's card, asks official sources about that one: what drug and device companies paid them and for which
+**Public record,** on a provider's card, asks official sources about that one: when and where they graduated, since when they have had an NPI, what drug and device companies paid them and for which
 products (Open Payments), government grants (NIH), clinical trials, publications, hospitals and their ratings, what they do and prescribe
-most under Medicare, and whether they are barred from it. It takes about ten seconds and is kept, and the Assistant can use it. The sources get
+most under Medicare, and whether they are barred from it. It takes about ten seconds (longer
+the first time: Medicare's list of clinicians is 235 MB) and is kept, and the Assistant can use it. The sources get
 the provider's NPI, or name and city or state. Reviews are links: the review sites don't let apps fetch them.
 
 **Everything else** has the rest of what MyChart shares: insurance, care

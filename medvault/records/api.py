@@ -276,7 +276,10 @@ def look_up_providers(body: dict = Body(...), pid: int = Depends(current_profile
     states = body.get("states")
     if not isinstance(states, list) or len(states) > 6 or not all(isinstance(s, str) and re.fullmatch("[A-Z]{2}", s) for s in states):
         raise HTTPException(400, "Pick up to six states")
-    done = providers.look_up(pid, list(dict.fromkeys(states)))
+    key, name = body.get("key") or "", body.get("name") or ""
+    if not isinstance(key, str) or not isinstance(name, str) or name and not providers.person(name[:200]):
+        raise HTTPException(400, "Write their first and last name")
+    done = providers.look_up(pid, list(dict.fromkeys(states)), key, name[:200])
     if done["failed"] and done["failed"] == sum(done.values()):
         raise HTTPException(502, "The public list of providers can't be reached right now. Try again in a moment.")
     return done

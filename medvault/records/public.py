@@ -3,15 +3,19 @@
 Only asked when somebody presses the button for that provider. The sources get an NPI, or a name and a place: nothing
 about whose provider that is. What goes by name (grants, trials, papers) can be about a namesake, and the page says so."""
 import csv
+import io
+import itertools
 import logging
 import re
 import threading
 import time
-from collections import Counter
+from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 
 import requests
+import urllib3
 
+from .. import config
 from . import providers
 
 log = logging.getLogger("medvault.records")
@@ -19,9 +23,9 @@ PAYMENTS, CARE = "https://openpaymentsdata.cms.gov/api/1", "https://data.cms.gov
 MEDICARE = "https://data.cms.gov/data-api/v1/dataset/{}/data"
 WORK, SERVICES, DRUGS, OPT_OUT = ("8889d81e-2ee7-448f-8713-f071038289b5", "92396110-2aed-4d63-a6a2-5d6207d46a29",      # always the newest year
                                   "9552739e-3d05-4c1b-8eff-ecabf391e2e5", "9887a515-7552-4693-bf58-735c77af46d7")
-AT_HOSPITALS, HOSPITALS, QUALITY = "27ea-46a8", "xubh-q36u", "a174-a962"
+AT_HOSPITALS, HOSPITALS, QUALITY, CLINICIANS = "27ea-46a8", "xubh-q36u", "a174-a962", "mj5m-pzi6"
 EXCLUDED = "https://oig.hhs.gov/exclusions/downloadables/UPDATED.csv"
-_kept, _lock = {}, threading.Lock()
+_kept, _locks = {}, defaultdict(threading.Lock)
 
 
 # ---- asking --------------------------------------------------------------------------------------
@@ -41,7 +45,7 @@ def _rows(site, dataset, **where):
 
 def _once(name, hours, make):
     """What is the same for every provider is fetched once in a while."""
-    with _lock:
+    with _locks[name]:
         at, what = _kept.get(name, (0, None))
         if time.time() - at > hours * 3600:
             what = make()
@@ -81,6 +85,45 @@ def _is(who, first, middle, last):
 
 
 # ---- one for each source -------------------------------------------------------------------------
+
+def since(p, who):
+    """When they got their NPI: for a new doctor, the start of the training in a hospital."""
+    found = providers._ask(number=p["npi"])
+    return (found[0].get("basic") or {}).get("enumeration_date") if found else None
+
+
+def _clinicians():
+    """Everybody who works for Medicare, with school and year, as lines of npi|year|school|video visits|groups. It can only
+    be had whole (235 MB), so what is needed of it is kept for two months."""
+    path = config.DATA_DIR / "medicare-clinicians.txt"
+    with _locks["clinicians"]:
+        if not path.exists() or time.time() - path.stat().st_mtime > 60 * 86400:
+            url = _get(f"{CARE}/metastore/schemas/dataset/items/{CLINICIANS}")["distribution"][0]["downloadURL"]
+            part = path.with_suffix(".part")
+            with requests.get(url, stream=True, timeout=60) as r, open(part, "w", encoding="utf-8", newline="\n") as out:
+                r.raise_for_status()
+                r.raw.decode_content, r.raw.auto_close = True, False
+                rows = csv.reader(io.TextIOWrapper(io.BufferedReader(r.raw, 1 << 20), "utf-8", errors="replace", newline=""))
+                head = next(rows)
+                npi, school, year, video, group = (head.index(k) for k in ("NPI", "Med_sch", "Grd_yr", "Telehlth", "Facility Name"))
+                out.write("\n")
+                for number, some in itertools.groupby(rows, key=lambda x: x[npi]):
+                    some = list(some)
+                    groups = ";".join(list(dict.fromkeys(x[group] for x in some if x[group]))[:5])
+                    out.write("|".join(x.replace("|", " ") for x in (number, some[0][year], some[0][school], some[0][video], groups)) + "\n")
+            part.replace(path)
+    return path
+
+
+def training(p, who):
+    data = _clinicians().read_bytes()
+    at = data.find(f"\n{p['npi']}|".encode()) + 1
+    if not at:
+        return None
+    _, year, school, video, groups = data[at:data.index(b"\n", at)].decode("utf-8").split("|")
+    return {"year": int(year) if year.isdigit() else 0, "school": "" if school == "OTHER" else providers._caps(school), "video": video == "Y",
+            "groups": [providers._caps(g) for g in groups.split(";") if g]}
+
 
 def payments(p, who):
     """Companies have to report what they give doctors, down to a lunch."""
@@ -194,7 +237,7 @@ def excluded(p, who):
     return {"since": f"{day[:4]}-{day[4:6]}-{day[6:]}" if day else ""}
 
 
-SOURCES = {payments: "Open Payments", last_payments: "Open Payments (newest year)", ownership: "Open Payments (ownership)", grants: "NIH", trials: "ClinicalTrials.gov",
+SOURCES = {since: "the public list of providers", training: "Medicare (training)", payments: "Open Payments", last_payments: "Open Payments (newest year)", ownership: "Open Payments (ownership)", grants: "NIH", trials: "ClinicalTrials.gov",
            papers: "PubMed", medicare: "Medicare", opted_out: "Medicare (opt-out)", quality: "Medicare (quality)", hospitals: "Medicare (hospitals)",
            excluded: "the federal exclusion list"}
 
@@ -206,7 +249,7 @@ def about(p):
     def one(source):
         try:
             return source(p, who)
-        except (requests.RequestException, ValueError, KeyError, IndexError, TypeError, AttributeError) as e:
+        except (OSError, urllib3.exceptions.HTTPError, ValueError, KeyError, IndexError, TypeError, AttributeError) as e:
             log.warning("%s: %s", SOURCES[source], type(e).__name__)
             return e
     with ThreadPoolExecutor(8) as pool:
@@ -220,6 +263,10 @@ def text(x):
     def some(rows, unit=""):
         return ", ".join(f"{r['name']} {unit}{r['n']:,.0f}" for r in rows)
     out = []
+    if (t := x.get("training")) and t["year"]:
+        out.append(f"Graduated in {t['year']}" + (f" from {t['school']}" if t["school"] else ""))
+    if x.get("since"):
+        out.append(f"Has had an NPI since {x['since']} (new doctors get it when their training in a hospital begins; it has only existed since 2005)")
     for k, what in (("general", "Paid by drug and device companies"), ("research", "Research money from companies")):
         got = (x.get("payments") or {}).get(k)
         if got and got["total"]:

@@ -102,7 +102,8 @@ class Hospital:
         if path == "Encounter":
             return self.answer(bundle(
                 {"resourceType": "Encounter", "id": "e1", "status": "finished", "type": [{"text": "Office Visit"}], "identifier": [{"system": CSN, "value": "77"}],
-                 "period": {"start": "2026-01-06T01:30:00Z"}, "participant": [{"individual": {"display": "Ann Lee, MD", "reference": "Practitioner/dr1"}}],
+                 "period": {"start": "2026-01-06T01:30:00Z"}, "participant": [{"individual": {"display": "Kim Ray", "reference": "RelatedPerson/r1"}},
+                     {"individual": {"display": "Ann Lee, MD", "reference": "Practitioner/dr1"}}, {"individual": {"display": "Bob Ray, RN"}}],
                  "location": [{"location": {"display": "North Clinic"}}], "reasonCode": [{"text": "Headache"}]},
                 {"resourceType": "Encounter", "id": "e2", "status": "cancelled", "type": [{"text": "Office Visit"}]}))
         if path == "DocumentReference":
@@ -203,7 +204,7 @@ def test_connecting_brings_everything_in(web):
     assert link["status"] == "done" and link["message"] == "13 new records" and link["lasting"] and link["synced_at"]
     got = {(r["kind"], r["title"]): r for r in web.all()}
     visit = got["visit", "Office Visit"]        # half past eight in the evening of the 5th, where the patient is
-    assert (visit["date"], visit["doctor"], visit["place"], visit["data"]) == ("2026-01-05", "Ann Lee, MD", "North Clinic", {"about": ["Headache"]})
+    assert (visit["date"], visit["doctor"], visit["place"], visit["data"]) == ("2026-01-05", "Ann Lee, MD", "North Clinic", {"about": ["Headache"], "with": ["Bob Ray, RN"]})
     a1c = got["lab", "Hemoglobin A1c"]["data"]
     assert (a1c["value"], a1c["unit"], a1c["range"], a1c["flag"], a1c["panel"], a1c["loinc"]) == ("5.9", "%", "4.0 - 5.6", "high", "Diabetes panel", "4548-4")
     assert got["lab", "Strep test"]["data"]["value"] == "Negative" and ("lab", "Potassium") not in got

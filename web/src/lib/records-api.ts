@@ -21,6 +21,8 @@ export type HealthRecord = {
     what?: string
     how?: string; stop?: string; state?: "current" | "past"; last_listed?: string
     reaction?: string; severity?: string; about?: string[]; pages?: [number, number]
+    /** who else was at the visit */
+    with?: string[]
   }
 }
 export type RecordFile = {
@@ -35,13 +37,17 @@ export type Records = {
   not_in_info: { id: number; field: "medications" | "allergies" | "conditions"; text: string }[]
 }
 /** one entry of the public list of providers */
-type Listing = { npi: string; listed_as?: string; specialty?: string; license?: string; phone?: string; fax?: string; address?: string; offices?: string[] }
+type Listing = { npi: string; listed_as?: string; specialty?: string; /** when they got the NPI */ since?: string; license?: string; phone?: string; fax?: string; address?: string; offices?: string[] }
 type Most = { name: string; n: number }[]
 /** what the public sources had about a provider; what is missing they had nothing about */
 export type PublicRecord = {
   day: string
   /** those that didn't answer */
   silent: string[]
+  /** when they got their NPI */
+  since?: string
+  /** year: 0 if it isn't known; video: sees patients by video */
+  training?: { year: number; school: string; video: boolean; groups: string[] }
   payments?: { years: string; general: { total: number; from: Most }; research: { total: number; from: Most } }
   last_payments?: { year: number; kinds: Most; about: Most }
   ownership?: { company: string; value: number; terms: string }[]
@@ -57,6 +63,8 @@ export type PublicRecord = {
 }
 export type Provider = Partial<Listing> & {
   key: string; name: string; places: string[]; records: number; visits: number
+  /** the records they are in */
+  ids: number[]
   /** the date of the newest record with their name */
   last: string
   /** on the care team */

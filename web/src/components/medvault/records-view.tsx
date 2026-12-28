@@ -108,7 +108,7 @@ export function RecordsView() {
               <TabsContent value="time"><Timeline all={all} open={setOpen} /></TabsContent>
               <TabsContent value="labs"><Labs all={all} open={setOpen} ask={ask} /></TabsContent>
               <TabsContent value="health"><Health all={all} open={setOpen} reload={load} /></TabsContent>
-              <TabsContent value="providers"><Providers /></TabsContent>
+              <TabsContent value="providers"><Providers records={all.records} show={(some) => <Entries entries={entriesOf(some)} open={setOpen} />} /></TabsContent>
               <TabsContent value="other"><Others records={all.records} open={setOpen} /></TabsContent>
               <TabsContent value="files"><Files files={all.files} reload={load} /></TabsContent>
             </Tabs>
@@ -157,26 +157,41 @@ const Unchecked = () => <Badge className="bg-flag/15 text-flag">Read by AI</Badg
 
 type Entry = { key: string; date: string; one?: HealthRecord; group?: HealthRecord[] }
 
+/** Newest first, with the results of one panel on one day together. */
+function entriesOf(records: HealthRecord[]) {
+  const out: Entry[] = [], groups = new Map<string, Entry>()
+  for (const r of records) {
+    if (r.kind === "lab" || r.kind === "vital") {
+      const key = [r.kind, r.date, r.kind === "lab" ? r.data.panel || "" : ""].join("|")
+      let g = groups.get(key)
+      if (!g) { g = { key, date: r.date, group: [] }; groups.set(key, g); out.push(g) }
+      g.group!.push(r)
+    } else out.push({ key: `r${r.id}`, date: r.date, one: r })
+  }
+  return out.sort((a, b) => b.date.localeCompare(a.date))
+}
+
+function Entries({ entries, open }: { entries: Entry[]; open: (o: Open) => void }) {
+  return entries.map((e, i) => {
+    const year = e.date.slice(0, 4) || "No date"
+    const first = i === 0 || (entries[i - 1].date.slice(0, 4) || "No date") !== year
+    return (
+      <React.Fragment key={e.key}>
+        {first && <h3 className="mt-2 text-sm font-semibold text-muted-foreground">{year}</h3>}
+        {e.one ? <Told r={e.one} open={open} /> : <Results group={e.group!} open={open} />}
+      </React.Fragment>
+    )
+  })
+}
+
 function Timeline({ all, open }: { all: Records; open: (o: Open) => void }) {
   const [words, setWords] = React.useState("")
   const [kind, setKind] = React.useState("")
-  const entries = React.useMemo(() => {
-    const out: Entry[] = [], groups = new Map<string, Entry>()
-    for (const r of all.records) {
-      if (TOLD.includes(r.kind)) out.push({ key: `r${r.id}`, date: r.date, one: r })
-      else if (r.kind === "lab" || r.kind === "vital") {
-        const key = [r.kind, r.date, r.kind === "lab" ? r.data.panel || "" : ""].join("|")
-        let g = groups.get(key)
-        if (!g) { g = { key, date: r.date, group: [] }; groups.set(key, g); out.push(g) }
-        g.group!.push(r)
-      }
-    }
-    return out.sort((a, b) => b.date.localeCompare(a.date))
-  }, [all.records])
+  const entries = React.useMemo(() => entriesOf(all.records.filter((r) => TOLD.includes(r.kind) || r.kind === "lab" || r.kind === "vital")), [all.records])
   const want = words.toLowerCase().split(/\s+/).filter(Boolean)
   const shown = entries.filter((e) => {
     const some = e.group || [e.one!]
-    const text = some.map((r) => [r.title, r.doctor, r.place, r.body, r.date, r.data.panel, KIND[r.kind], ...(r.data.about || [])].join(" ")).join(" ").toLowerCase()
+    const text = some.map((r) => [r.title, r.doctor, r.place, r.body, r.date, r.data.panel, KIND[r.kind], ...(r.data.about || []), ...(r.data.with || [])].join(" ")).join(" ").toLowerCase()
     return (!kind || some[0].kind === kind) && want.every((w) => text.includes(w))
   })
   return (
@@ -185,16 +200,7 @@ function Timeline({ all, open }: { all: Records; open: (o: Open) => void }) {
         <Input className="min-w-48 flex-1" value={words} onChange={(e) => setWords(e.target.value)} placeholder="Find a doctor, test or place" aria-label="Find" />
         <KindSelect value={kind} onChange={setKind} kinds={[...TOLD, "lab", "vital"]} any="Everything" />
       </div>
-      {shown.map((e, i) => {
-        const year = e.date.slice(0, 4) || "No date"
-        const first = i === 0 || (shown[i - 1].date.slice(0, 4) || "No date") !== year
-        return (
-          <React.Fragment key={e.key}>
-            {first && <h3 className="mt-2 text-sm font-semibold text-muted-foreground">{year}</h3>}
-            {e.one ? <Told r={e.one} open={open} /> : <Results group={e.group!} open={open} />}
-          </React.Fragment>
-        )
-      })}
+      <Entries entries={shown} open={open} />
       {!shown.length && <p className="text-sm text-muted-foreground">Nothing found.</p>}
     </div>
   )
@@ -554,7 +560,7 @@ function RecordWindow({ open, close, reload, ask }: { open: NonNullable<Open>; c
           )}
           {isNumber && <p className="text-base"><Value r={r} />{r.data.range && <span className="ml-3 text-sm text-muted-foreground">normal {r.data.range}</span>}</p>}
           {r.data.panel && <p className="text-muted-foreground">Part of {r.data.panel}</p>}
-          {[r.data.about?.join(", "), r.data.how, r.data.reaction && `Reaction: ${r.data.reaction}`, r.data.severity, r.data.stop && `Until ${r.data.stop}`]
+          {[r.data.about?.join(", "), r.data.with && `Also there: ${r.data.with.join(", ")}`, r.data.how, r.data.reaction && `Reaction: ${r.data.reaction}`, r.data.severity, r.data.stop && `Until ${r.data.stop}`]
             .filter(Boolean).map((x) => <p key={x as string}>{x}</p>)}
           {r.body.split("\n").reduce<React.ReactNode[][]>((out, line, i) => {      // headings, and the text between them
             if (line.startsWith("## ")) out.push([<h4 key={i} className="mt-2 font-semibold">{line.slice(3)}</h4>])

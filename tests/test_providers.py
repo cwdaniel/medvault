@@ -130,3 +130,41 @@ def test_what_is_public_is_added_up_and_kept(web, monkeypatch):
     assert "most from Acme $30" in public.text(x) or "most from Acme $31" in public.text(x)
     web.put("/api/records/providers", json={"key": "ann lee", "npi": "1000000004"})        # somebody else after all
     assert "public" not in web.all()["ann lee"]
+
+
+def test_one_provider_is_looked_up_by_another_name(web):
+    one = lambda **k: web.post("/api/records/providers/look-up", json={"states": ["OH"], "key": "mary jones", **k})
+    assert one().json() == {"found": 0, "choose": 0, "missing": 1, "failed": 0}
+    assert one(name="Jones").status_code == 400
+    assert one(name="John Smith").json()["choose"] == 1 and one(name="Ann Lee, MD").json()["found"] == 1
+    mary = web.all()["mary jones"]
+    assert (mary["name"], mary["npi"], mary["source"]) == ("Mary Jones, MD", "1000000001", "name") and "npi" not in web.all()["ann lee"]
+    assert one(name="John Smith").json()["choose"] == 1       # the wrong one: looked up again
+
+
+def test_everybody_at_a_visit_has_it_among_theirs(web):
+    with db.conn() as c:
+        store.add(c, 1, {"kind": "visit", "date": "2026-02-01", "title": "Both", "doctor": "Mary Jones, MD", "place": "", "body": "", "data": {"with": ["Ann Lee, MD", "Zoe New, RN"]}})
+        store.add(c, 1, {"kind": "note", "date": "2026-02-01", "title": "Progress note", "doctor": "Ann Lee, MD", "place": "", "body": "x", "data": {}})
+    title = {r["id"]: r["title"] for r in web.get("/api/records").json()["records"]}
+    all_ = web.all()
+    assert sorted(title[i] for i in all_["ann lee"]["ids"]) == ["Both", "Progress note", "Visit 0", "Visit 1"]
+    assert [title[i] for i in all_["zoe new"]["ids"]] == ["Both"] and all_["mary jones"]["visits"] == 2
+
+
+def test_school_and_year_come_from_medicares_file(web, monkeypatch, tmp_path):
+    import gzip, io, urllib3
+    head = "NPI,Provider Last Name,Med_sch,Grd_yr,Telehlth,Facility Name\n"
+    body = gzip.compress((head + '1000000001,LEE,"OHIO STATE UNIVERSITY",2019,Y,"NORTH, LLC"\n1000000001,LEE,OHIO STATE UNIVERSITY,2019,Y,SOUTH\n1000000002,SMITH,OTHER,,,\n').encode())
+
+    class Whole:
+        raw = urllib3.HTTPResponse(io.BytesIO(body), headers={"content-encoding": "gzip"}, preload_content=False)
+        raise_for_status = __enter__ = lambda self: self
+        __exit__ = lambda self, *a: None
+    asked = []
+    monkeypatch.setattr(public.config, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(public, "_get", lambda url, **k: {"distribution": [{"downloadURL": "file"}]})
+    monkeypatch.setattr(public.requests, "get", lambda url, **k: asked.append(url) or Whole())
+    assert public.training({"npi": "1000000001"}, None) == {"year": 2019, "school": "Ohio State University", "video": True, "groups": ["North, Llc", "South"]}
+    assert public.training({"npi": "1000000002"}, None) == {"year": 0, "school": "", "video": False, "groups": []}
+    assert public.training({"npi": "1000000009"}, None) is None and asked == ["file"]
