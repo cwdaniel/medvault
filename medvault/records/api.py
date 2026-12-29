@@ -35,7 +35,7 @@ from .. import db, importer, jobs, ollama_client, pains, uploads
 from ..compare.report_pdf import safe_filename
 from ..profiles import store as profile_store
 from ..profiles.guard import Viewer, current_profile, found, viewer
-from . import ccda, ics, journey, pages, providers, public, questions, reader, scores, store, together, watch
+from . import ccda, ics, journey, pages, providers, public, questions, reader, scores, sites, store, together, watch
 
 log = logging.getLogger("medvault.records")
 router = APIRouter(prefix="/api/records")
@@ -357,12 +357,42 @@ def get_pages(body: dict = Body(...), pid: int = Depends(current_profile)):
         raise HTTPException(400, "url must be an address")
     p = found(next((p for p in providers.listed(pid) if p["key"] == key), None))
     try:
-        some = [] if drop else pages.find(p, url.strip())
+        some = [] if drop else pages.find(p, url.strip(), places=sites.of(pid))
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
     except requests.RequestException as e:
         raise HTTPException(502, "That page can't be read right now") from e
     return {"found": len(some), "npi": providers.keep_pages(pid, p, some, drop) if some or drop else p.get("npi") or ""}
+
+
+def _shown(s):
+    return {"name": s["name"], "url": s["url"], "count": s["how"].get("count", 0), "search": not s["how"].get("lists")}
+
+
+@router.get("/providers/sites")
+def list_sites(pid: int = Depends(current_profile)):
+    return {"sites": [_shown(s) for s in sites.of(pid)], "suggested": sites.suggested(pid)}
+
+
+@router.post("/providers/sites")
+def add_site(body: dict = Body(...), pid: int = Depends(current_profile)):
+    """A hospital's website by its address: MedVault finds out where its doctors are."""
+    url, name = body.get("url"), body.get("name") or ""
+    if not isinstance(url, str) or not isinstance(name, str) or not 0 < len(url.strip()) <= 1000:
+        raise HTTPException(400, "Write the address of the hospital's website, such as www.hospital.org")
+    try:
+        site = sites.add(pid, url, name)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    except requests.RequestException as e:
+        raise HTTPException(502, "That website can't be read right now") from e
+    return {**_shown(site), "yours": pages.there(pid, site)}
+
+
+@router.delete("/providers/sites")
+def remove_site(url: str = "", pid: int = Depends(current_profile)):
+    sites.remove(pid, url)
+    return {"ok": True}
 
 
 @router.post("/providers/look-up")

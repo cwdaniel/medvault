@@ -74,7 +74,7 @@ def _most(counted, most=8):
 
 
 def _place(p):
-    """(city, state) of "1 Main St, Cincinnati, OH 45219"."""
+    """(city, state) of "1 Main St, Springfield, OH 45501"."""
     m = re.search(r"([^,]+), ([A-Z]{2}) \d{5}$", p.get("address") or "")
     return (m[1].strip(), m[2]) if m else ("", "")
 

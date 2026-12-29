@@ -7,11 +7,11 @@ from medvault.records import ccda, context, providers, public, store
 from people import api_client
 
 
-def listing(npi, first, last, credential="MD", middle="", city="CINCINNATI", specialty="Family Medicine"):
+def listing(npi, first, last, credential="MD", middle="", city="SPRINGFIELD", specialty="Family Medicine"):
     return {"number": npi, "basic": {"first_name": first, "last_name": last, "middle_name": middle, "credential": credential, "status": "A"},
             "taxonomies": [{"desc": specialty, "primary": True, "license": "35.1", "state": "OH"}],
             "addresses": [{"address_purpose": "MAILING", "address_1": "PO BOX 1"},
-                          {"address_purpose": "LOCATION", "address_1": "1 MAIN ST", "city": city, "state": "OH", "postal_code": "452190000", "telephone_number": "513-555-0100"}]}
+                          {"address_purpose": "LOCATION", "address_1": "1 MAIN ST", "city": city, "state": "OH", "postal_code": "455010000", "telephone_number": "937-555-0100"}]}
 
 
 ANN, JOHNS = listing("1000000001", "ANN", "LEE", "M.D."), [listing("1000000002", "JOHN", "SMITH"), listing("1000000003", "JOHN", "SMITH", city="DAYTON")]
@@ -33,7 +33,7 @@ def web(mv, monkeypatch):
         return r
     monkeypatch.setattr(providers.requests, "get", get)
     with db.conn() as c:
-        for i, who in enumerate(("Ann Lee, MD", "Dr. Ann M. Lee", "John Smith, DO", "Mary Jones, MD", "Christ Hospital Lab")):
+        for i, who in enumerate(("Ann Lee, MD", "Dr. Ann M. Lee", "John Smith, DO", "Mary Jones, MD", "North Hospital Lab")):
             store.add(c, 1, {"kind": "visit", "date": f"2026-01-0{5 - i}", "title": f"Visit {i}", "doctor": who, "place": "North Health", "body": "", "data": {}})
     with api_client() as c:
         c.asked = asked
@@ -44,7 +44,7 @@ def web(mv, monkeypatch):
 @pytest.mark.parametrize("said, key, letters", [
     ("Dr. Ann M. Lee, MD", "ann lee", {"MD"}), ("LEE, ANN M", "ann lee", set()), ("Ann Lee, M.D., PhD", "ann lee", {"MD", "PHD"}),
     ("Ann Lee PA-C", "ann lee", {"PA", "PAC", "C"}), ("Maria de la Cruz, APRN-CNP", "maria de la cruz", {"APRN", "CNP"}), ("Anh Do", "anh do", set()),
-    ("The Christ Hospital Lab", None, None), ("Provider, Historical", None, None), ("Lee", None, None), ("", None, None)])
+    ("The North Hospital Lab", None, None), ("Provider, Historical", None, None), ("Lee", None, None), ("", None, None)])
 def test_a_name_is_taken_apart(said, key, letters):
     who = providers.person(said)
     assert (who and who["key"], who and who["letters"]) == (key, letters)
@@ -56,14 +56,14 @@ def test_providers_are_looked_up_and_picked(web):
     assert {"first_name": "Mary", "last_name": "Jones", "state": "OH"} in web.asked and all("Health" not in str(x) for x in web.asked)
     ann = web.all()["ann lee"]
     assert (ann["npi"], ann["source"], ann["specialty"], ann["address"], ann["phone"]) == (
-        "1000000001", "name", "Family Medicine", "1 Main St, Cincinnati, OH 45219", "513-555-0100")
+        "1000000001", "name", "Family Medicine", "1 Main St, Springfield, OH 45501", "937-555-0100")
     assert [x["npi"] for x in web.all()["john smith"]["choose"]] == ["1000000002", "1000000003"]
     assert web.put("/api/records/providers", json={"key": "john smith", "npi": "1000000003"}).status_code == 200
     john = web.all()["john smith"]
-    assert (john["npi"], john["source"], john["address"], john.get("choose")) == ("1000000003", "picked", "1 Main St, Dayton, OH 45219", None)
+    assert (john["npi"], john["source"], john["address"], john.get("choose")) == ("1000000003", "picked", "1 Main St, Dayton, OH 45501", None)
     assert web.put("/api/records/providers", json={"key": "ann lee", "npi": ""}).status_code == 200 and not web.all()["ann lee"]["npi"]
     assert web.put("/api/records/providers", json={"key": "ann lee", "npi": "9999999999"}).status_code == 404
-    assert "Family Medicine; phone 513-555-0100" in context.overview(1)
+    assert "Family Medicine; phone 937-555-0100" in context.overview(1)
 
 
 def test_what_the_hospital_says_beats_a_guess_but_not_a_person(web):
@@ -99,10 +99,10 @@ def test_a_registry_that_is_down_changes_nothing(web, monkeypatch):
 
 def test_a_downloaded_summary_says_who_they_are():
     doc = ccda.read(b'''<ClinicalDocument xmlns="urn:hl7-org:v3"><documentationOf><serviceEvent><performer><assignedEntity>
-      <id root="2.16.840.1.113883.4.6" extension="1000000001"/><addr><streetAddressLine>1 Main St</streetAddressLine><city>Cincinnati</city><state>OH</state>
-      <postalCode>45219-1234</postalCode></addr><telecom use="WP" value="tel:+1-513-555-0100"/><assignedPerson><name><given>Ann</given><family>Lee</family></name>
+      <id root="2.16.840.1.113883.4.6" extension="1000000001"/><addr><streetAddressLine>1 Main St</streetAddressLine><city>Springfield</city><state>OH</state>
+      <postalCode>45501-1234</postalCode></addr><telecom use="WP" value="tel:+1-937-555-0100"/><assignedPerson><name><given>Ann</given><family>Lee</family></name>
       </assignedPerson></assignedEntity></performer></serviceEvent></documentationOf></ClinicalDocument>''')
-    assert doc["providers"] == {"Ann Lee": {"npi": "1000000001", "address": "1 Main St, Cincinnati, OH 45219", "phone": "+1-513-555-0100"}}
+    assert doc["providers"] == {"Ann Lee": {"npi": "1000000001", "address": "1 Main St, Springfield, OH 45501", "phone": "+1-937-555-0100"}}
 
 
 def test_what_is_public_is_added_up_and_kept(web, monkeypatch):

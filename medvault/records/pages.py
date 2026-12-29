@@ -1,8 +1,7 @@
 """A provider's own pages on the websites of hospitals: photo, offices, e-mail, training, certifications, languages, reviews.
 
-Hospitals publish the addresses of these pages for search engines (sitemaps), so they are found by NPI where the address has
-it, and by name otherwise. Or somebody pastes the address of one. Only asked when somebody presses a button; a site's
-robots.txt is kept to. To add a hospital, add its list to SITES."""
+They are found on the websites somebody has added (sites.py), by NPI where the address has it, and by name otherwise. Or somebody
+pastes the address of one. Only asked when somebody presses a button; a site's robots.txt is kept to."""
 import base64
 import html
 import io
@@ -22,20 +21,15 @@ from urllib.robotparser import RobotFileParser
 import requests
 from PIL import Image, ImageOps
 
-from . import providers
+from . import providers, sites
 from .public import _once
 
 log = logging.getLogger("medvault.records")
-# the hospital, its list of pages, and what the address of a provider's page looks like
-SITES = (("UC Health", "https://my.uchealth.com/myuchealth/sitemap?sitemapIndex=0&featureId=1", r"/providers/(?P<name>\w+)/(?P<npi>\d{10})$"),
-         ("The Christ Hospital", "https://www.thechristhospital.com/sitemap.xml", r"/providers/(?P<name>[\w-]+)-[0-9a-f]{8}/$"))
-ST_ELIZABETH = "https://www.stelizabeth.com/find-a-doctor/results"       # has a search in place of a list
 LISTS = ("titles", "specialties", "education", "certifications", "languages", "interests", "awards", "offices", "phones", "emails")
 _HEADINGS = (("certifications", "certif|licens"), ("education", "educat|degree|medical school|training|residenc|fellowship|internship"), ("languages", "^languages?\\b(?!.*(assist|avail))"),
              ("interests", "interest|expertise|focus"), ("specialties", "^specialit|^specialt"), ("awards", "award|honor"), ("offices", "^contact info"), ("phones", "^(office|phone)$"))
 _MORE = re.compile(r"\bcv\b|curriculum vitae|(research|academic|faculty|full|complete) (profile|page|bio)|research, education", re.I)
 _PHONE = re.compile(r"\(?\b\d{3}\)?[ .-]\d{3}[.-]\d{4}\b")
-_ENDS = "(?:md|do|mbbs|phd|mph|np|cnp|fnp|aprn|pac?|c|cnm|crna|rn|dpm|od|psyd|pt|dpt|jr|sr|ii|iii|iv)*"
 _last, _turn, _running = {}, defaultdict(threading.Lock), {}
 
 
@@ -70,10 +64,12 @@ def _fetch(url, patient=False, **form):
     return r
 
 
-def _photo(url):
-    """Small enough to be kept with the rest."""
+def _photo(url, sure=True):
+    """Small enough to be kept with the rest. Not sure: nothing says whose it is, so a wide one is the hospital's picture for every page."""
     try:
         with Image.open(io.BytesIO(_fetch(url).content)) as im:
+            if not sure and im.width > im.height * 1.15:
+                return ""
             out = io.BytesIO()
             ImageOps.fit(ImageOps.exif_transpose(im).convert("RGB"), (240, 240), centering=(0.5, 0.2)).save(out, "JPEG", quality=82)
         return "data:image/jpeg;base64," + base64.b64encode(out.getvalue()).decode()
@@ -84,8 +80,7 @@ def _photo(url):
 
 # ---- reading a page ------------------------------------------------------------------------------
 
-def _norm(text):
-    return re.sub(r"[^a-z]", "", str(text or "").lower())
+_norm = sites.norm
 
 
 def _tidy(text):
@@ -103,6 +98,7 @@ class _Page(HTMLParser):
         super().__init__()
         self.ld, self.images, self.links, self.sections, self.title = [], [], [], [("", [])], ""
         self._text, self._skip, self._script, self._link, self._head = [], 0, None, None, False
+        self.share = ""         # the picture for when somebody shares the page
         self.feed(text)
         self._line()
 
@@ -124,6 +120,7 @@ class _Page(HTMLParser):
             self.title = (a.get("content") or "").split("|")[0]
         elif tag == "img" or tag == "meta" and a.get("property") == "og:image":
             self.images.append((a.get("src") or a.get("content") or "", a.get("alt") or ""))
+            self.share = self.share or tag == "meta" and a.get("content") or ""
         elif tag == "a":
             self._link = [a.get("href") or "", ""]
             self.links.append(self._link)
@@ -241,7 +238,9 @@ def facts(url, text, last=""):
     image = next((i.get("url") if isinstance(i, dict) else i for i in _all(e.get("photoUrl") or x.get("image"))), "") or next(
         (src for src, alt in page.images if last and last in _norm(src + alt) and re.search(r"\.(jpe?g|png|webp)|photo", src, re.I)), "")
     f["image"] = urljoin(url, image) if image else ""
-    f["name"] = next((n for n in (f["name"], page.title, *(alt for _, alt in page.images)) if last and _norm((providers.person(n) or {}).get("last")) == last), "")
+    f["name"] = next((n for n in (f["name"], page.title, *(alt for _, alt in page.images), *(h for h, _ in page.sections[:15])) if last and _norm((providers.person(n) or {}).get("last")) == last), "")
+    if f["name"] and not f["image"] and not re.search("logo|brand|default|icon|placeholder|banner|share|social|generic", page.share, re.I):
+        f["maybe"] = urljoin(url, page.share) if page.share else ""
     npi = re.search(r"/(\d{10})(?:\D|$)", urlsplit(url).path) or re.search(r"_(\d{10})\.", f["image"])
     f["npi"] = npi[1] if npi else str(e.get("npi") or "")
     f["more"] = [urljoin(url, h) for h, said in [*about.links, *page.links] if _MORE.search(said) and urljoin(url, h).startswith("https://")]
@@ -250,42 +249,42 @@ def facts(url, text, last=""):
 
 # ---- finding them --------------------------------------------------------------------------------
 
-def _pages_of(site):
-    """[(address, name in it, NPI in it)] of a hospital's list."""
-    _, sitemap, looks = site
-
-    def read():
-        found = (re.search(looks, u) for u in (html.unescape(u.strip()) for u in re.findall(r"<loc>([^<]+)", _fetch(sitemap).text)))
-        return [(m.string, _norm(m["name"]), m.groupdict().get("npi") or "") for m in found if m]
-    return _once(sitemap, 7 * 24, read)
-
-
-def _called(who):
-    """What their name looks like in an address."""
-    return re.compile(f"{_norm(who['first'])}[a-z]{{0,12}}{_norm(who['last'])}{_ENDS}")
-
-
-def _listed(p, who):
-    """[(address, hospital)] of the pages that can be theirs."""
-    name, out = _called(who), []
-    for site in SITES:
+def _listed(p, who, places):
+    """[(address, hospital)] of the pages that can be theirs, of the sites with a list."""
+    name, last, out = sites.called(who), sites.norm(who["last"]), []
+    for site in places:
         try:
-            some = _pages_of(site)
+            some = sites.people(site)
         except (requests.RequestException, ValueError) as e:
-            log.warning("%s: %s", site[0], type(e).__name__)
+            log.warning("%s: %s", site["name"], type(e).__name__)
             continue
-        out += [(u, site[0]) for u, n, npi in some if (npi == p["npi"] if npi and p.get("npi") else name.fullmatch(n))][:4]
+        out += [(u, site["name"]) for u, n, npi in some if (npi == p["npi"] if npi and p.get("npi") else last in n and name.fullmatch(n))][:4]
     return out
 
 
-def _searched(who, patient):
-    """St. Elizabeth's."""
-    said = _fetch(ST_ELIZABETH, patient, searched="1", query=f"{who['first']} {who['last']}", ste_providers="on").text
-    return [(f"https://www.stelizabeth.com/providers/bio/{u}", "St. Elizabeth Healthcare") for u in dict.fromkeys(re.findall(r"/providers/bio/([\w-]+)", said)) if _called(who).fullmatch(_norm(u))][:3]
+_ANY = {"hospital", "hospitals", "health", "healthcare", "medical", "medicine", "center", "clinic", "system", "university", "saint", "the", "and", "for"}
+
+
+def _seen_at(p, site):
+    """Whether the records are from a place that is called like this site: one that has to be searched isn't asked about everybody."""
+    words = {w for w in re.findall(r"[a-z]{3,}", site["name"].lower())} - _ANY
+    return not words or bool(words & set(re.findall(r"[a-z]{3,}", " ".join(p["places"]).lower())))
+
+
+def _searched(p, who, places, patient):
+    name, out = sites.called(who), []
+    for site in places:
+        if site["how"].get("lists") or patient and not _seen_at(p, site):
+            continue
+        try:
+            out += [(u, site["name"]) for u, n, _ in sites.search(site, who, patient) if name.fullmatch(n)][:3]
+        except (requests.RequestException, ValueError) as e:
+            log.warning("%s: %s", site["name"], type(e).__name__)
+    return out
 
 
 def _theirs(p, who, f):
-    if p.get("npi") and f["npi"]:
+    if p.get("npi") and (p["npi"] == f["npi"] or sites.is_npi(f["npi"])):
         return p["npi"] == f["npi"]
     named = providers.person(f["name"])
     return bool(named) and named["key"] == who["key"] and providers.same_job(who, named) and not (
@@ -298,8 +297,8 @@ def _read(url, who, site, by, patient=False):
     return {**f, "site": site or urlsplit(url).hostname.removeprefix("www."), "by": by, "day": time.strftime("%Y-%m-%d")}, _norm(who["last"]) in _norm(r.text)
 
 
-def find(p, url="", patient=False):
-    """Read the pages of one provider, or the one at url, and what they link to. patient: only the hospitals' own."""
+def find(p, url="", patient=False, places=()):
+    """Read the pages of one provider on these sites, or the one at url, and what they link to. patient: only the hospitals' own."""
     who, found, hosts = providers.person(p["name"]), [], defaultdict(list)
     if url:
         page, has = _read(url, who, "", "link")
@@ -307,13 +306,7 @@ def find(p, url="", patient=False):
             raise ValueError(f"{who['last']} isn't mentioned on that page")
         found.append(page)
     else:
-        some = _listed(p, who)
-        if not patient or "elizabeth" in " ".join(p["places"]).lower():
-            try:
-                some += _searched(who, patient)
-            except (requests.RequestException, ValueError) as e:
-                log.warning("St. Elizabeth: %s", type(e).__name__)
-        for u, site in some:
+        for u, site in dict.fromkeys(_listed(p, who, places) + _searched(p, who, places, patient)):
             try:
                 page, _ = _read(u, who, site, "name", patient)
             except (requests.RequestException, ValueError) as e:
@@ -336,24 +329,29 @@ def find(p, url="", patient=False):
             if has:
                 found.append(page)
     pictures = {i: _photo(i) for i in dict.fromkeys(f["image"] for f in found if f["image"])}
-    return [{k: v for k, v in {**f, "photo": pictures.get(f["image"], "")}.items() if v and k not in ("more", "image")} for f in found]
+    return [{k: v for k, v in {**f, "photo": pictures.get(f["image"], "") or f.get("maybe") and _photo(f["maybe"], False)}.items() if v and k not in ("more", "image", "maybe")}
+            for f in found]
 
 
 def everybody(pid):
-    """Get the pages of all who have none yet, in the background: the hospitals ask programs to be slow."""
+    """Get the pages of all on the sites they have none of yet, in the background: the hospitals ask programs to be slow."""
     if pid in _running:
         return
     _running[pid] = at = {"done": 0, "of": 0}
 
     def work():
         try:
-            some = [p for p in providers.listed(pid) if not p.get("pages")]
-            some = [p for p in some if _listed(p, providers.person(p["name"])) or "elizabeth" in " ".join(p["places"]).lower()]
+            places, some = sites.of(pid), []
+            for p in providers.listed(pid):
+                new = [s for s in places if s["name"] not in {f.get("site") for f in p.get("pages") or []}]
+                if _listed(p, providers.person(p["name"]), new) or any(not s["how"].get("lists") and _seen_at(p, s) for s in new):
+                    some.append((p, new))
             at["of"] = len(some)
 
-            def one(p):
+            def one(what):
+                p, new = what
                 try:
-                    if pages := find(p, patient=True):
+                    if pages := find(p, patient=True, places=new):
                         providers.keep_pages(pid, p, pages)
                 except Exception:
                     log.exception("pages")
@@ -363,6 +361,11 @@ def everybody(pid):
         finally:
             _running.pop(pid, None)
     threading.Thread(target=work, daemon=True, name="provider-pages").start()
+
+
+def there(pid, site):
+    """How many of this person's providers are on a site's list."""
+    return sum(bool(_listed(p, providers.person(p["name"]), [site])) for p in providers.listed(pid))
 
 
 def progress(pid):

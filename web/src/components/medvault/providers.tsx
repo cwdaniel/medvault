@@ -15,6 +15,7 @@ import { cn } from "@/lib/utils"
 import { usePeople } from "./people"
 import { Face, Out, Rating } from "./provider-pages"
 import { About, month } from "./provider-public"
+import { Sites } from "./provider-sites"
 
 const STATES = ("AL AK AZ AR CA CO CT DE DC FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV NH NJ NM NY NC ND OH OK OR PA PR RI SC SD TN TX UT "
   + "VT VA WA WV WI WY").split(" ")
@@ -50,6 +51,7 @@ export function Providers({ find = "", records, show }: { find?: string; records
   const [busy, setBusy] = React.useState(false)
   const load = React.useCallback(() => api<Provider[]>("/api/records/providers").then(setAll).catch(failed), [])
   React.useEffect(() => { void load() }, [load])
+  const [sites, setSites] = React.useState(0)      // how many hospitals' websites there are to look on
   const [far, setFar] = React.useState<Far | null>(null)       // getting everybody's pages; it goes on without this screen
   const ask = React.useCallback(() => api<Far>("/api/records/providers/pages").then((f) => setFar(f.running ? f : null)).catch(() => setFar(null)), [])
   React.useEffect(() => { void ask() }, [ask])
@@ -80,7 +82,7 @@ export function Providers({ find = "", records, show }: { find?: string; records
   const lookAt = (p: Provider) => run(async () => {
     const r = await post<{ found: number; npi: string }>("/api/records/providers/pages", { key: p.key }).catch((e) => { failed(e); return { found: 0, npi: p.npi } })
     if (r.npi) await post("/api/records/providers/public", { key: p.key })
-    else if (!r.found) toast.info(`None of the hospitals MedVault knows has a page for ${p.name}. If you know one, paste its address.`)
+    else if (!r.found) toast.info(`${sites ? `None of the hospital websites you added has a page for ${p.name}.` : "Add the website of their hospital first."} If you know their page, paste its address.`)
   })
   const everybody = () => run(async () => { await post("/api/records/providers/pages", {}); await ask() })
 
@@ -105,9 +107,10 @@ export function Providers({ find = "", records, show }: { find?: string; records
           </div>
         </div>
       )}
+      <Sites changed={setSites} />
       <div className="flex flex-wrap items-center gap-2">
         <Input className="min-w-48 flex-1" value={words} onChange={(e) => setWords(e.target.value)} placeholder="Find a provider, specialty or hospital" aria-label="Find a provider" />
-        <Button variant="outline" disabled={busy || !!far} onClick={everybody}>{far ? <Loader2Icon className="animate-spin" /> : <ImagesIcon />} {far ? far.of ? `Getting photos, ${far.done} of ${far.of}` : "Looking for their pages" : "Get everybody's photo"}</Button>
+        <Button variant="outline" disabled={busy || !!far || !sites} title={sites ? undefined : "Add a hospital's website first"} onClick={everybody}>{far ? <Loader2Icon className="animate-spin" /> : <ImagesIcon />} {far ? far.of ? `Getting photos, ${far.done} of ${far.of}` : "Looking for their pages" : "Get everybody's photo"}</Button>
       </div>
       {far && <p className="text-xs text-muted-foreground">The hospitals&apos; websites ask programs to go slowly, so this can take a while. You can close this page; it goes on as long as MedVault runs.</p>}
       <div className="grid items-start gap-2 md:grid-cols-2">

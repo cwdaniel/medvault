@@ -67,11 +67,11 @@ def calendar(*lines):
 
 def test_a_calendar_file_is_an_upcoming_visit(web):
     soon = day(12).replace("-", "")
-    r = web.add(calendar("UID:x1", f'DTSTART;TZID="America/New_York":{soon}T143000', "SUMMARY:Office Visit with Ann Lee\\, MD at North", "LOCATION:1 Main St\\, Cincin",
-                         " nati", "DESCRIPTION:Arrive early\\nBring a list"), "visit.ics")
+    r = web.add(calendar("UID:x1", f'DTSTART;TZID="America/New_York":{soon}T143000', "SUMMARY:Office Visit with Ann Lee\\, MD at North", "LOCATION:1 Main St\\, Spring",
+                         " field", "DESCRIPTION:Arrive early\\nBring a list"), "visit.ics")
     assert r.json() == {"records": 1, "reading": 0, "known": 0}
     v, = web.all()
-    assert (v["title"], v["date"], v["doctor"], v["place"], v["body"]) == ("Office Visit with Ann Lee, MD at North", day(12), "Ann Lee, MD", "1 Main St, Cincinnati", "Arrive early\nBring a list")
+    assert (v["title"], v["date"], v["doctor"], v["place"], v["body"]) == ("Office Visit with Ann Lee, MD at North", day(12), "Ann Lee, MD", "1 Main St, Springfield", "Arrive early\nBring a list")
     assert v["data"] == {"time": "14:30", "planned": True}
     r = web.add(calendar("UID:x2", f"DTSTART:{soon}", "SUMMARY:Gone", "STATUS:CANCELLED"), "no.ics")
     assert r.status_code == 400 and "no appointment" in r.json()["detail"]

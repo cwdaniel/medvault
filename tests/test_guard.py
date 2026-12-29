@@ -559,6 +559,7 @@ PLAIN = {
     "preset", "status", "limit", "name", "anyway", "q", "records", "error",
     "path",        # a folder on the server (/api/folders), a name inside an uploaded one, or a sign-in page
     "next", "code", "state",     # of a sign-in
+    "url",         # of a hospital's website, in the open person's own list
 }
 
 

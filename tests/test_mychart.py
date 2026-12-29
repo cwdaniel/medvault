@@ -143,8 +143,8 @@ class Hospital:
         if path == "PractitionerRole?practitioner=dr2":
             return self.answer(bundle())
         if path == "Location/l1":
-            return self.answer({"resourceType": "Location", "id": "l1", "telecom": [{"system": "phone", "value": "513-555-0100"}],
-                                "address": {"line": ["1 Main St"], "city": "Cincinnati", "state": "OH", "postalCode": "45219"}})
+            return self.answer({"resourceType": "Location", "id": "l1", "telecom": [{"system": "phone", "value": "937-555-0100"}],
+                                "address": {"line": ["1 Main St"], "city": "Springfield", "state": "OH", "postalCode": "45501"}})
         if path == "Coverage":
             return self.answer(bundle({"resourceType": "Coverage", "id": "k1", "status": "active", "subscriberId": "X12", "payor": [{"display": "Good Health Plan"}],
                                        "period": {"start": "2025-01-01", "end": "2025-12-31"}, "class": [{"type": {"text": "Group"}, "value": "77"}]}))
@@ -434,7 +434,7 @@ def test_providers_and_everything_else_come_along(web):
     web.connect()
     ann, bo = (next(p for p in web.get("/api/records/providers").json() if p["key"] == k) for k in ("ann lee", "bo ray"))
     assert (ann["npi"], ann["source"], ann["specialty"], ann["address"], ann["phone"]) == (
-        "1000000001", "hospital", "Neurology", "1 Main St, Cincinnati, OH 45219", "513-555-0100")
+        "1000000001", "hospital", "Neurology", "1 Main St, Springfield, OH 45501", "937-555-0100")
     assert (bo["npi"], bo["role"], bo["records"]) == ("1000000002", "Primary Care Provider", 0)
     plan = next(r for r in web.get("/api/records").json()["records"] if r["kind"] == "other")
     assert (plan["title"], plan["date"], plan["data"]["what"]) == ("Good Health Plan", "2025-01-01", "Insurance")

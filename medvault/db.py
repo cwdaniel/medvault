@@ -200,6 +200,15 @@ CREATE TABLE IF NOT EXISTS providers (       -- who the doctors in the records a
     updated_at    REAL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS ix_providers_key ON providers(profile_id, key);
+CREATE TABLE IF NOT EXISTS provider_sites (  -- the hospitals' websites that have pages about them, see records/sites.py
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    profile_id    INTEGER,
+    name          TEXT,
+    url           TEXT,
+    how           TEXT,          -- JSON, where the pages of its doctors are: lists and their count, or the form or address of its search
+    created_at    REAL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ix_provider_sites_url ON provider_sites(profile_id, url);
 CREATE TABLE IF NOT EXISTS settings (        -- of this server, set in the app: MedVault's IDs at Epic
     key           TEXT PRIMARY KEY,
     value         TEXT

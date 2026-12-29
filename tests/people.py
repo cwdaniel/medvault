@@ -130,6 +130,7 @@ def seed_profile(login_id, word, shared_with=None):
         record_store.add(c, pid, {"kind": "visit", "title": f"{word} visit", "date": "2025-01-01", "doctor": word, "place": word,
                                   "body": f"{word} said", "data": {"about": [word]}}, fid)
         providers.keep(c, pid, f"Ann {word}", "1000000001", role=word)
+        c.execute("INSERT INTO provider_sites (profile_id, name, url, how) VALUES (?,?,?,?)", (pid, word, f"https://{word}.example/", "{}"))
     v["record_file"] = record_store.add_file(pid, f"{word}.txt", "txt", word, f"{word} letter".encode(), text=f"{word} letter", then=keep)
     v["mychart_state"] = f"{word}-state"
     v["mychart_link"] = db.insert_for_profile("mychart_links", {

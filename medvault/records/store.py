@@ -389,6 +389,6 @@ def delete_file(file_id):
 def delete_for_profile(c, pid):
     """Every row, on the caller's connection. Returns the files that go with them."""
     gone = [p for (fid,) in c.execute("SELECT id FROM record_files WHERE profile_id=?", (pid,)) for p in folder().glob(f"{fid}.*")]
-    for table in ("records", "record_files", "providers", "journeys", "mychart_links"):
+    for table in ("records", "record_files", "providers", "provider_sites", "journeys", "mychart_links"):
         c.execute(f"DELETE FROM {table} WHERE profile_id=?", (pid,))
     return gone
