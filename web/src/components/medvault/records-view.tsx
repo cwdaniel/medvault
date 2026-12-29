@@ -4,11 +4,10 @@
 // or something is typed in; the local AI reads the documents and can be asked about all of it.
 
 import * as React from "react"
-import { ChevronDownIcon, LinkIcon, Loader2Icon, PencilIcon, PillIcon, PlusIcon, SparklesIcon, Trash2Icon, UploadIcon, XIcon } from "lucide-react"
+import { LinkIcon, Loader2Icon, PencilIcon, PillIcon, PlusIcon, SparklesIcon, Trash2Icon, UploadIcon, XIcon } from "lucide-react"
 import { toast } from "sonner"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { Checkbox } from "@/components/ui/checkbox"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -19,14 +18,15 @@ import { addFile, KIND, type HealthRecord, type RecordFile, type RecordKind, typ
 import { cn } from "@/lib/utils"
 import { Doctor, DoctorCards } from "./doctor-card"
 import { DoctorField, useDoctors } from "./doctor-field"
-import { LabChart, Legend, placesOf, Sparkline, time } from "./lab-chart"
 import { JourneyTab } from "./journey"
+import { LabChart } from "./lab-chart"
 import { MyChart } from "./mychart"
 import { usePeople } from "./people"
 import { Providers } from "./providers"
 import { Noticed } from "./records-news"
-import { Attached, Body, count, Dots, Entries, entriesOf, failed, FromVisit, KindSelect, outside, PointsTo, RecordsCtx, RecordsShared, ResultTable, SideBySide, TOLD, TrendLine, useRecords, Value, type Open, type Test } from "./records-parts"
+import { Attached, Body, count, Dots, Entries, entriesOf, failed, FromVisit, KindSelect, outside, PointsTo, RecordsCtx, RecordsShared, SideBySide, TOLD, TrendLine, useRecords, Value, type Open, type Test } from "./records-parts"
 import { useMV } from "./store"
+import { Panel, panelsOf, TestRow, Together } from "./test-list"
 import { Visits, VisitPage } from "./visit-page"
 import { Questions } from "./visit-questions"
 
@@ -47,7 +47,7 @@ export function RecordsView({ start }: { start?: Tab }) {
   const [connecting, setConnecting] = React.useState(false)
   const pick = React.useRef<HTMLInputElement>(null)
 
-  const load = React.useCallback(() => api<Records>("/api/records").then(setAll).catch(failed), [])
+  const load = React.useCallback(() => api<Records>("/api/records").then((r) => setAll({ ...r, measures: r.measures || [] })).catch(failed), [])    // none from a server that wasn't restarted yet
   React.useEffect(() => { void load() }, [load])
   const reading = all?.files.some((f) => f.status === "waiting" || f.status === "reading")
   React.useEffect(() => {
@@ -122,7 +122,7 @@ export function RecordsView({ start }: { start?: Tab }) {
                     <TabsTrigger value="journey">Journey</TabsTrigger>
                     <TabsTrigger value="visits">Visits</TabsTrigger>
                     <TabsTrigger value="time">Timeline</TabsTrigger>
-                    <TabsTrigger value="labs">Lab results</TabsTrigger>
+                    <TabsTrigger value="labs">Test results</TabsTrigger>
                     <TabsTrigger value="health">Medicines and conditions{all.not_in_info.length > 0 && <Badge variant="secondary">{all.not_in_info.length}</Badge>}</TabsTrigger>
                     <TabsTrigger value="providers">Providers</TabsTrigger>
                     {all.records.some((r) => r.kind === "other") && <TabsTrigger value="other">Everything else</TabsTrigger>}
@@ -211,32 +211,36 @@ function Timeline({ all, open }: { all: Records; open: (o: Open) => void }) {
 
 /** its name and the panels it came in, so that "CBC" finds all of a blood count */
 const names = (t: Test) => {
-  const text = [t.name, ...new Set(t.rows.map((r) => r.data.panel))].join(" ").toLowerCase()
-  return /complete blood count|blood count.*complete/.test(text) ? `${text} cbc` : text
+  const text = [t.name, t.panel, ...new Set(t.rows.map((r) => r.data.panel))].join(" ").toLowerCase()
+  return t.panel === "Blood count" ? `${text} cbc` : t.panel === "EKG" ? `${text} ecg electrocardiogram` : text
 }
 
 function Labs() {
-  const { tests, byId, places, open, ask } = useRecords()
+  const { tests, byId, open, ask } = useRecords()
   const [words, setWords] = React.useState("")
   const [only, setOnly] = React.useState<"" | "off" | "moving">("")
-  const [shown, setShown] = React.useState<string | null>(null)
+  const [alone, setAlone] = React.useState(false)
   const [picked, setPicked] = React.useState<string[]>([])
   const [doing, setDoing] = React.useState<"" | "together" | "questions">("")
   const some = tests.filter((t) => (!only || (only === "off" ? outside(t.rows.at(-1)!) : !!t.trend?.run)) && words.toLowerCase().split(/\s+/).every((w) => names(t).includes(w)))
+  const found = new Set(some.map((t) => t.panel)), newest = (all: Test[]) => all.reduce((day, t) => (t.rows.at(-1)!.date > day ? t.rows.at(-1)!.date : day), "")
+  const panels = panelsOf(tests).filter(([name]) => found.has(name)).sort(([, a], [, b]) => newest(b).localeCompare(newest(a)))
+  const within = new Set(panels.flatMap(([, all]) => all.map((t) => t.key))), single = alone ? some : some.filter((t) => !within.has(t.key))
   const mine = tests.filter((t) => picked.includes(t.key))
   const pick = (key: string, on: boolean) => { setPicked((p) => (on ? [...p, key] : p.filter((x) => x !== key))); if (doing === "questions") setDoing("") }
-  if (!tests.length) return <p className="text-sm text-muted-foreground">No lab results yet.</p>
+  if (!tests.length) return <p className="text-sm text-muted-foreground">No test results yet.</p>
   return (
-    <div className="grid gap-2">
+    <div className="grid grid-cols-1 gap-2">
       <div className="flex flex-wrap items-center gap-2">
-        <Input className="min-w-48 flex-1" value={words} onChange={(e) => setWords(e.target.value)} placeholder="Find a test, or a panel such as CBC" aria-label="Find a test" />
+        <Input className="min-w-48 flex-1" value={words} onChange={(e) => setWords(e.target.value)} placeholder="Find a test, or a panel such as EKG or CBC" aria-label="Find a test" />
         <Button variant={only === "off" ? "secondary" : "outline"} aria-pressed={only === "off"} onClick={() => setOnly(only === "off" ? "" : "off")}>Outside the range</Button>
         <Button variant={only === "moving" ? "secondary" : "outline"} aria-pressed={only === "moving"} title="At least three results in a row went the same way" onClick={() => setOnly(only === "moving" ? "" : "moving")}>Rising or falling</Button>
+        <Button variant={alone ? "secondary" : "outline"} aria-pressed={alone} onClick={() => setAlone(!alone)}>One by one</Button>
         <Button variant="outline" onClick={() => ask("Go through my latest lab results in plain language: which are outside the normal range, what has changed since earlier results, and what should I ask my doctor?")}>
           <SparklesIcon /> Explain my results
         </Button>
       </div>
-      {!mine.length ? <p className="text-xs text-muted-foreground">Tick tests to see them on one timeline, or to have the AI find what to ask about them.</p> : (
+      {!mine.length ? single.length > 0 && <p className="text-xs text-muted-foreground">Tick tests to see them on one timeline, or to have the AI find what to ask about them.</p> : (
         <div className="sticky top-0 z-20 grid max-h-[70vh] gap-3 overflow-auto rounded-lg border bg-popover p-3 shadow-md">
           <div className="flex flex-wrap items-center gap-2 text-sm">
             <b>{count(mine.length, "test")} ticked</b>
@@ -246,67 +250,14 @@ function Labs() {
             <Button size="sm" variant="ghost" onClick={() => { setPicked([]); setDoing("") }}><XIcon /> Clear</Button>
           </div>
           {doing === "together" && <Together tests={mine} />}
-          {doing === "questions" && <Questions url="/api/records/questions" body={{ record_ids: mine.map((t) => t.rows.at(-1)!.id) }} about={`My results of ${mine.slice(0, 8).map((t) => t.name).join(", ")}`}
+          {doing === "questions" && <Questions url="/api/records/questions" body={{ record_ids: [...new Set(mine.map((t) => t.rows.at(-1)!.of ?? t.rows.at(-1)!.id))] }} about={`My results of ${mine.slice(0, 8).map((t) => t.name).join(", ")}`}
             see={(id) => { const r = byId.get(id); return r ? { label: `See ${r.title}`, open: () => open({ id }) } : null }} />}
         </div>
       )}
-      {some.map((t) => {
-        const last = t.rows.at(-1)!, wide = shown === t.key
-        const several = placesOf(t.plot).length > 1, left = t.rows.filter((r) => r.data.num != null && r.date).length - t.plot.length
-        return (
-          <div key={t.key} className="rounded-lg border bg-card">
-            <div className="flex items-center rounded-lg hover:bg-accent">
-              <Checkbox className="ml-3" checked={picked.includes(t.key)} onCheckedChange={(on) => pick(t.key, !!on)} aria-label={`Tick ${t.name}`} />
-              <button onClick={() => setShown(wide ? null : t.key)} aria-expanded={wide} className="flex min-w-0 flex-1 items-center gap-3 p-3 text-left">
-                <span className="grid min-w-0 flex-1 gap-0.5">
-                  <span className="font-medium break-words">{t.name}</span>
-                  <span className="text-xs text-muted-foreground">{[last.date || "No date", t.rows.length > 1 && count(t.rows.length, "result"), placesOf(t.rows).length > 1 && count(placesOf(t.rows).length, "hospital"), last.data.range && `normal ${last.data.range}`].filter(Boolean).join(" · ")}</span>
-                  {t.trend && <TrendLine trend={t.trend} />}
-                </span>
-                <span className="hidden sm:block"><Sparkline points={t.plot} /></span>
-                <span className="text-right"><Value r={last} /></span>
-                <ChevronDownIcon className={cn("size-4 shrink-0 text-muted-foreground transition-transform", wide && "rotate-180")} />
-              </button>
-            </div>
-            {wide && (
-              <>
-                {t.plot.length > 1 && (
-                  <div className="grid gap-1 border-t p-3">
-                    <p className="text-xs text-muted-foreground">{[t.plot.at(-1)!.data.unit, t.plot.at(-1)!.data.range && `the shaded area is the normal range${several ? ` at ${t.plot.at(-1)!.place || "the latest hospital"}` : ""}`].filter(Boolean).join(", ")}</p>
-                    {several && <Legend points={t.plot} places={places} />}
-                    <LabChart name={t.name} points={t.plot} places={places} />
-                    {several && <p className="text-xs text-muted-foreground">Labs measure a little differently, so a small jump between hospitals can come from the lab. Compare each result with its own normal range below.</p>}
-                    {left > 0 && <p className="text-xs text-muted-foreground">{count(left, "result")} in another unit: only in the table.</p>}
-                  </div>
-                )}
-                <ResultTable rows={[...t.rows].reverse()} open={open} />
-              </>
-            )}
-          </div>
-        )
-      })}
+      {!alone && panels.map(([name, all]) => <Panel key={name} name={name} tests={all} />)}
+      {!alone && panels.length > 0 && single.length > 0 && <h3 className="mt-2 text-sm font-semibold text-muted-foreground">Single tests</h3>}
+      {single.map((t) => <TestRow key={t.key} t={t} picked={picked.includes(t.key)} pick={(on) => pick(t.key, on)} />)}
       {!some.length && <p className="text-sm text-muted-foreground">Nothing found.</p>}
-    </div>
-  )
-}
-
-/** Several tests under each other, over the same stretch of time. */
-function Together({ tests }: { tests: Test[] }) {
-  const { places } = useRecords()
-  const some = tests.filter((t) => t.plot.length > 1), alone = tests.filter((t) => t.plot.length < 2)
-  const days = some.flatMap((t) => t.plot.map((p) => time(p.date)))
-  const span: [number, number] = [Math.min(...days), Math.max(...days)]
-  return (
-    <div className="grid gap-4">
-      {some.map((t) => (
-        <div key={t.key} className="grid gap-1">
-          <p className="text-sm font-medium">{t.name} <span className="font-normal text-muted-foreground">{t.plot.at(-1)!.data.unit}</span></p>
-          {t.trend && <TrendLine trend={t.trend} />}
-          <LabChart name={t.name} points={t.plot} places={places} span={span} />
-        </div>
-      ))}
-      {placesOf(some.flatMap((t) => t.plot)).length > 1 && <Legend points={some.flatMap((t) => t.plot)} places={places} />}
-      {alone.length > 0 && <p className="text-xs text-muted-foreground">Only one result to show so far: {alone.map((t) => t.name).join(", ")}.</p>}
     </div>
   )
 }
@@ -315,10 +266,11 @@ function Together({ tests }: { tests: Test[] }) {
 
 /** What MyChart shares and nothing here has a page for (medvault/mychart/extras.py). */
 function Others({ records, open }: { records: HealthRecord[]; open: (o: Open) => void }) {
+  const { asValue } = useRecords()
   const [words, setWords] = React.useState("")
   const groups = new Map<string, HealthRecord[]>()
   for (const r of records) {
-    if (r.kind !== "other" || !words.toLowerCase().split(/\s+/).every((w) => [r.title, r.body, r.place, r.doctor, r.data.what].join(" ").toLowerCase().includes(w))) continue
+    if (r.kind !== "other" || asValue.has(r.id) || !words.toLowerCase().split(/\s+/).every((w) => [r.title, r.body, r.place, r.doctor, r.data.what].join(" ").toLowerCase().includes(w))) continue
     const what = r.data.what || KIND.other
     groups.set(what, [...(groups.get(what) || []), r])
   }

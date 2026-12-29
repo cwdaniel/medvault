@@ -8,7 +8,7 @@ import time
 from datetime import date, timedelta
 
 from .. import config, db, removal
-from . import providers
+from . import ekg, providers
 from .units import unit_of
 
 KINDS = ("visit", "note", "lab", "test", "procedure", "vaccine", "medication", "allergy", "condition", "vital",
@@ -212,10 +212,11 @@ def series(rows):
     for r in sorted(rows, key=lambda r: (r["date"], r["id"])):
         name = r["title"].lower()
         code = r["data"].get("loinc") or code_of.get(name) or name
-        tests.setdefault((r["kind"], SAME_TEST.get(code, code)), []).append(r)
-    return sorted(({"name": points[-1]["title"], "kind": kind, "points": points, "plot": (plot := _comparable(points)),
+        value = ekg.name_of(r["title"], r["data"].get("panel")) if r["kind"] == "lab" else ""
+        tests.setdefault((r["kind"], value or SAME_TEST.get(code, code)), []).append(r)
+    return sorted(({"name": code if code in ekg.ABOUT else points[-1]["title"], "kind": kind, "points": points, "plot": (plot := _comparable(points)),
                     "trend": trend(plot) if plot and plot[-1] is points[-1] else None}
-                   for (kind, _), points in tests.items()), key=lambda t: t["name"].lower())
+                   for (kind, code), points in tests.items()), key=lambda t: t["name"].lower())
 
 
 def _comparable(points):

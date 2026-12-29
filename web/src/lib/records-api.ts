@@ -5,6 +5,8 @@ export type RecordKind = "visit" | "note" | "lab" | "test" | "procedure" | "vacc
 
 export type HealthRecord = {
   id: number; file_id: number | null; kind: RecordKind
+  /** a value that is written in another record, such as an interval of an EKG: that record. Its own id is below 0 */
+  of?: number
   /** the MyChart connection that brought it */
   link_id: number | null
   /** YYYY-MM-DD, or only as much of it as is known */
@@ -76,8 +78,10 @@ export type RecordFile = {
 export type Records = {
   records: HealthRecord[]
   files: RecordFile[]
+  measures: HealthRecord[]
   /** the results test by test, oldest first */
-  tests: { name: string; kind: "lab" | "vital"; points: number[]; /** those that can be compared, so in the same unit */ plot: number[]; trend: Trend | null }[]
+  /** panel: what it is shown with, such as EKG (medvault/records/together.py). about: what it is */
+  tests: { name: string; kind: "lab" | "vital"; panel: string; about: string; points: number[]; /** those that can be compared, so in the same unit */ plot: number[]; trend: Trend | null }[]
   not_in_info: { id: number; field: "medications" | "allergies" | "conditions"; text: string }[]
 }
 /** one entry of the public list of providers */

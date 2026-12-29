@@ -3,7 +3,7 @@ up. Each line says when it was, and whether only the AI has read it so far."""
 from datetime import date
 
 from .. import db
-from . import providers, store
+from . import ekg, providers, store, together
 
 NAMES = {"visit": "Visit", "note": "Doctor's note", "lab": "Lab result", "test": "Test report", "procedure": "Procedure",
          "vaccine": "Vaccine", "medication": "Medicine", "allergy": "Allergy", "condition": "Condition",
@@ -88,8 +88,12 @@ def of_visit(pid, visit_id):
 
 
 def history(pid, name):
-    """[(test, [its results, oldest first])] of the tests whose name has all these words."""
+    """The tests (store.series) whose name has all these words, or all of a panel, such as "EKG"."""
     words = str(name or "").lower().split()
-    tests = store.series(store.listed(pid))
-    exact = [t for t in tests if t["name"].lower() == " ".join(words)]
+    tests, _ = together.tests(pid, store.listed(pid))
+    for t in tests:     # a line names the record that something is in
+        for k in ("points", "plot"):
+            t[k] = [{**p, "id": p.get("of", p["id"])} for p in t[k]]
+    exact = [t for t in tests if t["name"].lower() == " ".join(words)] or [t for t in tests if t["panel"] and t["panel"] == (
+        "EKG" if ekg.is_one(name) else next((x["panel"] for x in tests if x["panel"].lower() == " ".join(words)), None))]
     return exact or [t for t in tests if all(w in " ".join(p["title"] for p in t["points"]).lower() for w in words)]

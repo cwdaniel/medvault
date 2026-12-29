@@ -35,6 +35,8 @@ type Shared = {
   testOf: Map<number, Test>
   /** what belongs to a visit */
   partsOf: Map<number, HealthRecord[]>
+  /** the records of everything else that are shown as a value of a test */
+  asValue: Set<number>
   /** the hospitals with results, in the order they came in, so that each keeps its color */
   places: string[]
   open: (o: Open) => void
@@ -46,17 +48,20 @@ export const useRecords = () => React.useContext(RecordsCtx)!
 
 export function RecordsShared({ all, open, ask, reload, children }: Pick<Shared, "all" | "open" | "ask" | "reload"> & { children: React.ReactNode }) {
   const joined = React.useMemo(() => {
-    const byId = new Map(all.records.map((r) => [r.id, r]))
+    const every = [...all.records, ...all.measures], byId = new Map(every.map((r) => [r.id, r]))
     const rows = (ids: number[]) => ids.map((id) => byId.get(id)!)
     const tests = all.tests.map((t) => ({ ...t, key: `${t.kind}|${t.name}|${t.points[0]}`, rows: rows(t.points), plot: rows(t.plot) }))
     const partsOf = new Map<number, HealthRecord[]>()
-    for (const r of all.records) if (r.visit_id != null) partsOf.set(r.visit_id, [...(partsOf.get(r.visit_id) || []), r])
+    for (const r of every) if (r.visit_id != null) partsOf.set(r.visit_id, [...(partsOf.get(r.visit_id) || []), r])
     return {
       byId, tests, partsOf, testOf: new Map(tests.flatMap((t) => t.rows.map((r): [number, Test] => [r.id, t]))),
-      places: placesOf(all.records.filter((r) => r.data.num != null && r.place).sort((a, b) => a.id - b.id)),
+      asValue: new Set(all.measures.flatMap((m) => (byId.get(m.of!)?.kind === "other" ? [m.of!] : []))),
+      places: placesOf(every.filter((r) => r.data.num != null && r.place).sort((a, b) => (a.of ?? a.id) - (b.of ?? b.id))),
     }
   }, [all])
-  return <RecordsCtx.Provider value={{ all, ...joined, open, ask, reload }}>{children}</RecordsCtx.Provider>
+  const { byId } = joined
+  const show = (o: Open) => open(o && "id" in o && o.id < 0 ? { ...o, id: byId.get(o.id)!.of! } : o)
+  return <RecordsCtx.Provider value={{ all, ...joined, open: show, ask, reload }}>{children}</RecordsCtx.Provider>
 }
 
 export const Unchecked = () => <Badge className="bg-flag/15 text-flag">Read by AI</Badge>

@@ -242,9 +242,12 @@ Every report lists the sides of a size in its own order, so MedVault sorts them 
 is asked once a day while MedVault runs; **Check now** asks at once. It only counts results of the last 60 days, and it can miss
 something. The rules are in `medvault/records/watch.py`.
 
-**Lab results** shows every test over time with its normal range, and what has changed: up or down from the last one, rising or
-falling several times in a row, back in the range. MedVault works that out itself, not the AI. Tick several tests to see them on one timeline, or to
-get questions about them. **Medicines and conditions** offers to copy
+**Test results** shows what belongs together in one table with a column for each date: the intervals and axes of an EKG, a blood count, a
+cholesterol panel, blood pressure and the like. Press a name for its chart, or **Show all charts** for all of them on one timeline. Hospitals name and
+send an EKG in different ways, some only in the text of the report, and MedVault finds its values in each (`medvault/records/ekg.py`). **What the
+values mean** explains them. **One by one** lists every test on its own. Each says what has changed: up or down from the last one, rising or falling
+several times in a row, back in the range. MedVault works that out itself, not the AI. Tick single tests to see them on one timeline, or to get
+questions about them. **Medicines and conditions** offers to copy
 what the files say into **Health info**. The Assistant can look all of it up: "what did the cardiologist say
 in March?", "how has my cholesterol changed?". MedVault only talks to the hospitals you connect, and only reads
 there: nothing about you is sent to them or to anybody else.

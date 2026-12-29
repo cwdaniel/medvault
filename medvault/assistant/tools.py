@@ -88,7 +88,7 @@ TOOLS = [
           "reports, and every exam's details and AI summary."),
     _tool("lab_results", "Lab results and measurements such as blood pressure. With a name: every result of that test "
           "over time. Without: the latest result of every test, those outside their range first.",
-          {"name": {"type": "string", "description": "a test, e.g. 'hemoglobin a1c', 'LDL', 'blood pressure'"}}),
+          {"name": {"type": "string", "description": "a test, e.g. 'hemoglobin a1c', 'LDL', 'blood pressure', or a panel for all of its values, e.g. 'EKG', 'blood count'"}}),
     _tool("search_records", "Search the health records: visits, doctors' notes, test reports, procedures, vaccines, "
           "medicines, allergies, conditions, documents.",
           {"words": {"type": "string", "description": "words that have to be in it, e.g. a doctor's name or 'knee'"},

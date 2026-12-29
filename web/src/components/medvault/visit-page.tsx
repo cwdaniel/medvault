@@ -84,7 +84,7 @@ const Part = ({ title, children }: { title: string; children: React.ReactNode })
 )
 
 export function VisitPage({ v, back }: { v: HealthRecord; back: () => void }) {
-  const { all, partsOf, byId, open, ask, reload } = useRecords()
+  const { all, partsOf, byId, asValue, open, ask, reload } = useRecords()
   const { studies, openStudy } = useMV()
   const [body, setBody] = React.useState(v.body)
   React.useEffect(() => { api<HealthRecord>(`/api/records/${v.id}`).then((r) => setBody(r.body)).catch(failed) }, [v])        // v is another one after a change
@@ -96,7 +96,7 @@ export function VisitPage({ v, back }: { v: HealthRecord; back: () => void }) {
   const at = same.findIndex((r) => r.id === v.id), before = at > 0 && same[at - 1], after = at >= 0 && same[at + 1]
   const scans = studies.filter((s) => v.date.length === 10 && fmtDate(s.study_date) >= v.date && fmtDate(s.study_date) <= (v.data.until || v.date))
   const rest = [["Test and scan reports", of("test")], ["Procedures and vaccines", of("procedure", "vaccine")], ["Medicines ordered", of("medication")],
-    ["Diagnoses, orders and the rest", of("condition", "allergy", "other")]] as const
+    ["Diagnoses, orders and the rest", of("condition", "allergy", "other").filter((r) => !asValue.has(r.id))]] as const
   return (
     <div className="grid gap-5">
       <div className="flex flex-wrap items-center gap-2">

@@ -35,7 +35,7 @@ from .. import db, importer, jobs, ollama_client, pains, uploads
 from ..compare.report_pdf import safe_filename
 from ..profiles import store as profile_store
 from ..profiles.guard import Viewer, current_profile, found, viewer
-from . import ccda, ics, journey, pages, providers, public, questions, reader, scores, store, watch
+from . import ccda, ics, journey, pages, providers, public, questions, reader, scores, store, together, watch
 
 log = logging.getLogger("medvault.records")
 router = APIRouter(prefix="/api/records")
@@ -238,8 +238,9 @@ def list_records(pid: int = Depends(current_profile)):
     for r in rows:
         r["attached"] = files.get(r["id"], 0)
         r["points_to"], r["score"] = points.get(r["id"]), scores.meaning(r)
-    return {"records": rows, "files": store.files(pid), "tests": [
-        {**t, **{k: [p["id"] for p in t[k]] for k in ("points", "plot")}} for t in store.series(rows)],
+    tests, measures = together.tests(pid, rows)
+    return {"records": rows, "files": store.files(pid), "measures": measures, "tests": [
+        {**t, **{k: [p["id"] for p in t[k]] for k in ("points", "plot")}} for t in tests],
         "not_in_info": store.not_in_info(rows, profile_store.get_info(pid))}
 
 
