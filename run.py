@@ -15,7 +15,7 @@ from medvault import app as appmod, config, db, importer, jobs, removal, uploads
 from medvault.auth import home  # noqa: E402
 from medvault.mychart import sync as mychart  # noqa: E402
 from medvault.profiles import migrate  # noqa: E402
-from medvault.records import reader  # noqa: E402
+from medvault.records import reader, watch  # noqa: E402
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s: %(message)s")
 
@@ -56,6 +56,7 @@ def main():
     jobs.start()
     reader.start()
     mychart.start()
+    watch.start()
     everywhere = config.HOST in ("0.0.0.0", "::", "")
     url = f"http://{'127.0.0.1' if everywhere else config.HOST}:{config.PORT}"
     print(f"\n  MedVault is running at {url}\n  Data folder: {config.DATA_DIR}\n"

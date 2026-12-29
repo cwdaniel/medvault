@@ -14,7 +14,7 @@ import requests
 
 from .. import db
 from ..profiles import store as profile_store
-from ..records import providers, store
+from ..records import providers, store, watch
 from . import epic, fhir
 
 log = logging.getLogger("medvault.mychart")
@@ -139,6 +139,7 @@ def fetch(link_id):
                 providers.keep(c, link["profile_id"], name, **more)
             new = there() - before
             c.execute("UPDATE mychart_links SET synced_at=? WHERE id=?", (time.time(), link_id))
+        watch.wake()
         says = f"{new:,} new record{'' if new == 1 else 's'}" if new else "Nothing new"
         tell(says + (f". MyChart didn't share: {', '.join(reader.missed)}" if reader.missed else ""), "done")
     except _Gone:

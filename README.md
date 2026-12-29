@@ -226,6 +226,12 @@ fetched before MedVault asked for this, press **Check now** next to the hospital
 what shouldn't wait, what is for the next visit, and what a message is enough for. The ones you keep become a page under **Prepare for a visit**.
 The AI can sort them wrong: if something worries you, call.
 
+**Noticed in new results:** whenever results come in, MedVault compares them with the earlier ones and tells you in the app: "Noticed
+an increase in LDL Cholesterol", with the numbers. It speaks up when a result leaves its normal range or is back in it, makes a big step, or
+keeps moving one way. Written reports, such as an EKG or an X-ray, are compared by the local AI with the last one of the same kind. A connected hospital
+is asked once a day while MedVault runs; **Check now** asks at once. It only counts results of the last 60 days, and it can miss
+something. The rules are in `medvault/records/watch.py`.
+
 **Lab results** shows every test over time with its normal range, and what has changed: up or down from the last one, rising or
 falling several times in a row, back in the range. MedVault works that out itself, not the AI. Tick several tests to see them on one timeline, or to
 get questions about them. **Medicines and conditions** offers to copy

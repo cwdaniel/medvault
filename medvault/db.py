@@ -153,6 +153,7 @@ CREATE TABLE IF NOT EXISTS records (
     by_ai         INTEGER DEFAULT 0,         -- the AI read it from a document, and nobody has checked it yet
     edited        INTEGER DEFAULT 0,
     asof          TEXT,          -- the date of the summary that said so last
+    looked        INTEGER DEFAULT 0,         -- records/watch.py: 1 = has looked for changes, 2 = its notice has been seen
     key           TEXT,          -- what makes it the same one in the next summary
     created_at    REAL,
     updated_at    REAL
@@ -416,7 +417,7 @@ def add_columns(c):
                          ("captures", CAPTURE_EXTRA_COLS),
                          ("chat_messages", CHAT_EXTRA_COLS),
                          ("upload_batches", (("job_id", "INTEGER"),)),
-                         ("records", (("link_id", "INTEGER"),))):
+                         ("records", (("link_id", "INTEGER"), ("looked", "INTEGER DEFAULT 0")))):
         have = {r[1] for r in c.execute(f"PRAGMA table_info({table})")}
         for col, decl in extra:
             if col not in have:

@@ -27,10 +27,14 @@ export type HealthRecord = {
     visit?: string; until?: string
     /** what the AI proposed to ask about this visit */
     questions?: { day: string; list: Question[] }
+    /** what had changed when it came in */
+    notice?: RecordNotice
   }
   /** in the list: the visit it was part of. "day": the hospital didn't say, and it is the only one that fits */
   visit_id?: number | null; visit_by?: "hospital" | "day" | null
 }
+/** by_ai: the AI compared two reports; numbers are compared by rules */
+export type RecordNotice = { title: string; text: string; dir: "up" | "down" | "same" | ""; by_ai?: boolean }
 export type Question = { question: string; why: string; when: "soon" | "visit" | "message"; record: number | null }
 /** what the newest result says next to those before it; run: how many of the last ones went one way, 0 if fewer than 3 */
 export type Trend = { text: string; dir: "up" | "down" | "same"; run: number }

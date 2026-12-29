@@ -13,6 +13,7 @@ import { Button } from "@/components/ui/button"
 import { fmtDate } from "@/lib/api"
 import { cn } from "@/lib/utils"
 import { useReadyHospitals } from "./mychart-news"
+import { useRecordNews } from "./records-news"
 import { Account, PersonSwitcher } from "./people"
 import { useMV } from "./store"
 
@@ -21,7 +22,7 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
   // on a phone the sidebar is a sheet over the page: close it once something is picked, or the
   // study / view that just opened stays hidden behind it
   const { isMobile, setOpenMobile } = useSidebar()
-  const ready = useReadyHospitals()
+  const ready = useReadyHospitals(), noticed = useRecordNews()
   const go = (f: () => unknown) => () => { f(); if (isMobile) setOpenMobile(false) }
   return (
     <Sidebar collapsible="offcanvas" {...props}>
@@ -51,7 +52,8 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
                   tooltip="Visits, lab results, tests and documents from every doctor">
                   <FolderHeartIcon /> <span>Health records</span>
                 </SidebarMenuButton>
-                {ready > 0 && <SidebarMenuBadge className="bg-ok/15 text-ok" title="Hospitals you can connect now">{ready}</SidebarMenuBadge>}
+                {ready + noticed > 0 && <SidebarMenuBadge className={noticed ? "bg-info/15 text-info" : "bg-ok/15 text-ok"}
+                  title={[noticed && `Changes in new results: ${noticed}`, ready && `Hospitals you can connect now: ${ready}`].filter(Boolean).join(". ")}>{ready + noticed}</SidebarMenuBadge>}
               </SidebarMenuItem>
               <SidebarMenuItem>
                 <SidebarMenuButton isActive={view.kind === "visits"} onClick={go(() => openVisits())}

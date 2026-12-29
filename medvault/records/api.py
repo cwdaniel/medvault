@@ -5,6 +5,7 @@
   GET / PUT / DELETE /api/records/{id}
   POST   /api/records/{id}/questions        have the AI propose what to ask the doctor about a visit
   POST   /api/records/questions             ... or about some results
+  GET    /api/records/news                  what has changed in new results; POST .../seen takes some off the list
   GET / PUT /api/records/providers          who the doctors in them are; say which one it is
   POST   /api/records/providers/look-up     ask the public list of providers about them
   POST   /api/records/providers/public      ask public sources about one of them: payments, research, sanctions ...
@@ -32,7 +33,7 @@ from .. import db, importer, jobs, ollama_client, uploads
 from ..compare.report_pdf import safe_filename
 from ..profiles import store as profile_store
 from ..profiles.guard import Viewer, current_profile, found, viewer
-from . import ccda, pages, providers, public, questions, reader, store
+from . import ccda, pages, providers, public, questions, reader, store, watch
 
 log = logging.getLogger("medvault.records")
 router = APIRouter(prefix="/api/records")
@@ -173,6 +174,7 @@ def _store(files, pid, anyway):
     births = {doc["birth"] for *_, doc in read if doc and len(doc["birth"]) == 10}
     if len(births) == 1:
         profile_store.fill_in_birth_date(pid, births.pop())
+    watch.wake()
     return done
 
 
@@ -267,7 +269,22 @@ def create(body: dict = Body(...), pid: int = Depends(current_profile)):
         **texts, "profile_id": pid, "kind": kind, "data": "{}", "by_ai": 0, "edited": 1, "asof": "",
         "key": f"typed|{uuid.uuid4().hex}", "created_at": now, "updated_at": now}))
     store.change(rid, {}, data)
+    watch.wake()
     return found(store.get(rid))
+
+
+@router.get("/news")
+def news(pid: int = Depends(current_profile)):
+    return watch.news(pid)
+
+
+@router.post("/news/seen")
+def news_seen(body: dict = Body(...), pid: int = Depends(current_profile)):
+    ids = body.get("record_ids")
+    if not isinstance(ids, list) or not all(type(i) is int for i in ids):
+        raise HTTPException(400, "Say which ones")
+    watch.seen(pid, ids)
+    return {"ok": True}
 
 
 def _propose(pid, **about):
@@ -370,6 +387,7 @@ def get(record_id: int):
 def save(record_id: int, body: dict = Body(...)):
     if not store.change(record_id, _texts(body), _measures(body)):
         found(None)
+    watch.wake()
     return found(store.get(record_id))
 
 

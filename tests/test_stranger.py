@@ -79,6 +79,8 @@ CASES = {
     ("GET", "/api/records/providers/pages"): lambda v: {},
     ("POST", "/api/records/providers/pages"): lambda v: {"json": {"key": f"ann {v.get('name', '')}".lower()}},
     ("POST", "/api/records/providers/public"): lambda v: {"json": {"key": f"ann {v.get('name', '')}".lower()}},
+    ("GET", "/api/records/news"): lambda v: {},
+    ("POST", "/api/records/news/seen"): lambda v: {"json": {"record_ids": [v["record"]]}},
     ("POST", "/api/records/questions"): lambda v: {"json": {"record_ids": [v["record"]]}},
     ("POST", "/api/records/{record_id}/questions"): _path(record_id="record"),
     ("GET", "/api/records/{record_id}"): _path(record_id="record"),

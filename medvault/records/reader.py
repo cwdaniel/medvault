@@ -14,7 +14,7 @@ import pypdfium2
 from PIL import Image, ImageOps
 
 from .. import db, ollama_client
-from . import store
+from . import store, watch
 
 log = logging.getLogger("medvault.records")
 
@@ -117,6 +117,7 @@ def read_file(file_id, jid):
             c.execute("DELETE FROM records WHERE file_id=? AND edited=0", (file_id,))     # of an earlier try
             for r in found:
                 store.add(c, f["profile_id"], r, file_id, by_ai=True)
+        watch.wake()
         if unread:
             tell(f"Couldn't read {', '.join(unread)}. Look at the original.", 1, "error")
         else:

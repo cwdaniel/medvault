@@ -296,7 +296,11 @@ def change(record_id, texts, data=None):
         if row is None:
             return False
         if data is not None:
-            data = {**json.loads(row[1] or "{}"), **data}
+            had = json.loads(row[1] or "{}")
+            data = {**had, **data}
+            if data.get("value") != had.get("value"):       # what was noticed about the old number doesn't count any more
+                data.pop("notice", None)
+                texts = {**texts, "looked": 0}
             texts = {**texts, "data": json.dumps(measured(data) if row[0] in NUMBERS else data, ensure_ascii=False)}
         values = {**texts, "edited": 1, "by_ai": 0, "updated_at": time.time()}
         c.execute(f"UPDATE records SET {', '.join(f'{k}=?' for k in values)} WHERE id=?", (*values.values(), record_id))
