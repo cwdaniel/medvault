@@ -5,6 +5,7 @@
   GET / PUT / DELETE /api/records/{id}
   POST   /api/records/{id}/questions        have the AI propose what to ask the doctor about a visit
   POST   /api/records/questions             ... or about some results, a doctor, or where it hurts
+  GET / PUT / DELETE /api/records/journey   what the AI made of all of it: start, pause, the patient's own words; PUT .../asks ticks one off
   GET    /api/records/news                  what has changed in new results; POST .../seen takes some off the list
   GET / PUT /api/records/providers          who the doctors in them are; say which one it is
   POST   /api/records/providers/look-up     ask the public list of providers about them
@@ -34,7 +35,7 @@ from .. import db, importer, jobs, ollama_client, pains, uploads
 from ..compare.report_pdf import safe_filename
 from ..profiles import store as profile_store
 from ..profiles.guard import Viewer, current_profile, found, viewer
-from . import ccda, ics, pages, providers, public, questions, reader, store, watch
+from . import ccda, ics, journey, pages, providers, public, questions, reader, scores, store, watch
 
 log = logging.getLogger("medvault.records")
 router = APIRouter(prefix="/api/records")
@@ -233,8 +234,10 @@ def checked(file_id: int):
 @router.get("")
 def list_records(pid: int = Depends(current_profile)):
     rows, files = store.connected(store.listed(pid)), store.attached(pid)
+    points = scores.pointers(rows)
     for r in rows:
         r["attached"] = files.get(r["id"], 0)
+        r["points_to"], r["score"] = points.get(r["id"]), scores.meaning(r)
     return {"records": rows, "files": store.files(pid), "tests": [
         {**t, **{k: [p["id"] for p in t[k]] for k in ("points", "plot")}} for t in store.series(rows)],
         "not_in_info": store.not_in_info(rows, profile_store.get_info(pid))}
@@ -398,6 +401,35 @@ def pick_provider(body: dict = Body(...), pid: int = Depends(current_profile)):
     except requests.RequestException as e:
         raise HTTPException(502, "The public list of providers can't be reached right now. Try again in a moment.") from e
     return {"ok": True}
+
+
+@router.get("/journey")
+def the_journey(pid: int = Depends(current_profile)):
+    return journey.page(pid)
+
+
+@router.put("/journey")
+def start_journey(body: dict = Body(...), pid: int = Depends(current_profile)):
+    own, paused = body.get("own"), body.get("paused")
+    if own is not None and (not isinstance(own, str) or len(own) > 4000) or paused is not None and not isinstance(paused, bool):
+        raise HTTPException(400, "own must be a text of up to 4000 characters, and paused true or false")
+    journey.begin(pid, own if own is None else own.strip(), paused)
+    return journey.page(pid)
+
+
+@router.delete("/journey")
+def forget_journey(pid: int = Depends(current_profile)):
+    journey.forget(pid)
+    return {"ok": True}
+
+
+@router.put("/journey/asks")
+def mark_ask(body: dict = Body(...), pid: int = Depends(current_profile)):
+    record, ask = body.get("record"), body.get("ask")
+    if not isinstance(record, int) or not re.fullmatch(r"[0-9a-f]{8}", str(ask)) or body.get("mark") not in journey.MARKS:
+        raise HTTPException(400, "record and ask must be from the list, and mark done, no or empty")
+    journey.mark(pid, f"{record}:{ask}", body["mark"])
+    return journey.page(pid)
 
 
 @router.get("/{record_id}")

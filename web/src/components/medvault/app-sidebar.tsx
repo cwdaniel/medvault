@@ -3,7 +3,7 @@
 // Left navigation, adapted from shadcn's dashboard-01 block (inset sidebar).
 
 import * as React from "react"
-import { ClipboardListIcon, Columns2Icon, FileTextIcon, FolderHeartIcon, FolderOpenIcon, HeartPulseIcon, MessageCircleQuestionMarkIcon, MessageSquareTextIcon, PersonStandingIcon, ScanLineIcon, LoaderIcon, CircleAlertIcon, CheckIcon } from "lucide-react"
+import { ClipboardListIcon, Columns2Icon, FileTextIcon, FolderHeartIcon, FolderOpenIcon, HeartPulseIcon, MessageCircleQuestionMarkIcon, MessageSquareTextIcon, PersonStandingIcon, ScanLineIcon, LoaderIcon, CircleAlertIcon, CheckIcon, WaypointsIcon } from "lucide-react"
 import {
   Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupContent, SidebarGroupLabel,
   SidebarHeader, SidebarMenu, SidebarMenuBadge, SidebarMenuButton, SidebarMenuItem, SidebarRail, useSidebar,
@@ -48,12 +48,18 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
                 </SidebarMenuButton>
               </SidebarMenuItem>
               <SidebarMenuItem>
-                <SidebarMenuButton isActive={view.kind === "records"} onClick={go(openRecords)}
+                <SidebarMenuButton isActive={view.kind === "records" && !view.tab} onClick={go(() => openRecords())}
                   tooltip="Visits, lab results, tests and documents from every doctor">
                   <FolderHeartIcon /> <span>Health records</span>
                 </SidebarMenuButton>
                 {ready + noticed > 0 && <SidebarMenuBadge className={noticed ? "bg-info/15 text-info" : "bg-ok/15 text-ok"}
                   title={[noticed && `Changes in new results: ${noticed}`, ready && `Hospitals you can connect now: ${ready}`].filter(Boolean).join(". ")}>{ready + noticed}</SidebarMenuBadge>}
+              </SidebarMenuItem>
+              <SidebarMenuItem>
+                <SidebarMenuButton isActive={view.kind === "records" && view.tab === "journey"} onClick={go(() => openRecords("journey"))}
+                  tooltip="What led to what, how each doctor sees it, and what is still open">
+                  <WaypointsIcon /> <span>Journey</span>
+                </SidebarMenuButton>
               </SidebarMenuItem>
               <SidebarMenuItem>
                 <SidebarMenuButton isActive={view.kind === "body"} onClick={go(openBody)}

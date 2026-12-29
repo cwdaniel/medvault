@@ -177,6 +177,7 @@ OWN_ARGS = {
     "read_record": lambda o: {"id": o.record},
     "look_at_document": lambda o: {"record_id": o.record, "question": "what is this?"},
     "provider_details": lambda o: {"name": o.word},
+    "health_journey": lambda o: {},
 }
 
 

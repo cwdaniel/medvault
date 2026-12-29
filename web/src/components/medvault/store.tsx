@@ -21,7 +21,7 @@ export type View =
   | { kind: "empty" } | { kind: "study" } | { kind: "chat" }
   | { kind: "compare"; setId?: number } | { kind: "report"; reportId?: number } | { kind: "questions" }
   | { kind: "visits"; visitId?: number }
-  | { kind: "records" } | { kind: "body" }
+  | { kind: "records"; tab?: "journey" } | { kind: "body" }
   | { kind: "appointment"; reportId: number }
   /** the three.js fly-through view of one series (#fly/<series uid>) */
   | { kind: "fly"; seriesUid: string }
@@ -79,7 +79,7 @@ type MV = {
   openQuestions: () => void
   /** preparing for a doctor's visit: the list, or one of them */
   openVisits: (visitId?: number) => void
-  openRecords: () => void
+  openRecords: (tab?: "journey") => void
   /** where it hurts */
   openBody: () => void
   /** full-screen walkthrough of a report's tags (#appointment/<report id>) */
@@ -276,7 +276,7 @@ export function MVProvider({ children }: { children: React.ReactNode }) {
   const openReport = React.useCallback((reportId?: number) => { dropApptHash(); setApptReturn(null); setView({ kind: "report", reportId }) }, [])
   const openQuestions = React.useCallback(() => { dropApptHash(); setApptReturn(null); setView({ kind: "questions" }) }, [])
   const openVisits = React.useCallback((visitId?: number) => { dropApptHash(); setApptReturn(null); setView({ kind: "visits", visitId }) }, [])
-  const openRecords = React.useCallback(() => { dropApptHash(); setApptReturn(null); setView({ kind: "records" }) }, [])
+  const openRecords = React.useCallback((tab?: "journey") => { dropApptHash(); setApptReturn(null); setView({ kind: "records", tab }) }, [])
   const openBody = React.useCallback(() => { dropApptHash(); setApptReturn(null); setView({ kind: "body" }) }, [])
   const openAppointment = React.useCallback((reportId: number) => {
     setApptReturn(null)
@@ -452,6 +452,7 @@ export function MVProvider({ children }: { children: React.ReactNode }) {
       if (h === "#chat") { started.current = true; openChat() }
       else if (h === "#questions") { started.current = true; openQuestions() }
       else if (h === "#records" || h.startsWith("#mychart?")) { started.current = true; openRecords() }
+      else if (h === "#journey") { started.current = true; openRecords("journey") }
       else if (h === "#body") { started.current = true; openBody() }
       else if (head === "visits") { started.current = true; openVisits(num(id)) }
       else if (head === "compare") { started.current = true; openCompare(num(id)) }

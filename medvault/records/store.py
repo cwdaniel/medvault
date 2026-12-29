@@ -353,8 +353,21 @@ def delete(record_id):
         gone += left_over(c)
 
 
+def without(x, have):
+    """Without every part that names a record (journey.py) that isn't one of these any more."""
+    def gone(v):
+        return isinstance(v, dict) and v.get("record") and v["record"] not in have
+    if isinstance(x, dict):
+        return {k: without(v, have) for k, v in x.items() if not gone(v)}
+    return [without(v, have) for v in x if not gone(v)] if isinstance(x, list) else x
+
+
 def left_over(c):
-    """The hospital's files with records that aren't here any more go too, on the caller's connection. Returns where they are."""
+    """The hospital's files with records that aren't here any more go too, and what the journey says about them, on the caller's
+    connection. Returns where the files are."""
+    for pid, data in c.execute("SELECT profile_id, data FROM journeys").fetchall():
+        kept = without(json.loads(data or "{}"), {i for (i,) in c.execute("SELECT id FROM records WHERE profile_id=?", (pid,))})
+        c.execute("UPDATE journeys SET data=? WHERE profile_id=?", (json.dumps(kept, ensure_ascii=False), pid))
     ids = [i for (i,) in c.execute("SELECT id FROM record_files WHERE record_id IS NOT NULL AND record_id NOT IN (SELECT id FROM records)").fetchall()]
     c.executemany("DELETE FROM record_files WHERE id=?", [(i,) for i in ids])
     return [p for i in ids for p in folder().glob(f"{i}.*")]
@@ -375,6 +388,6 @@ def delete_file(file_id):
 def delete_for_profile(c, pid):
     """Every row, on the caller's connection. Returns the files that go with them."""
     gone = [p for (fid,) in c.execute("SELECT id FROM record_files WHERE profile_id=?", (pid,)) for p in folder().glob(f"{fid}.*")]
-    for table in ("records", "record_files", "providers", "mychart_links"):
+    for table in ("records", "record_files", "providers", "journeys", "mychart_links"):
         c.execute(f"DELETE FROM {table} WHERE profile_id=?", (pid,))
     return gone

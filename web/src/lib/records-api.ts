@@ -36,6 +36,10 @@ export type HealthRecord = {
   visit_id?: number | null; visit_by?: "hospital" | "day" | null
   /** what the hospital has with it, such as the PDF of an EKG: in the list how many, and in one record which. text: what the file says */
   attached?: number
+  /** in the list: it only says where to look. text: what is there, "" if that isn't among the records */
+  points_to?: { asked: string; text: string; records: number[] } | null
+  /** of the total of a common questionnaire: "PHQ-9: 4 of 27, none to minimal" */
+  score?: string
   file_kind?: string | null
   files?: { id: number; name: string; kind: string; status: RecordFile["status"]; text: string }[]
 }
@@ -49,6 +53,22 @@ export type RecordNotice = {
 export type Question = { question: string; why: string; when: "soon" | "visit" | "message"; record: number | null }
 /** what the newest result says next to those before it; run: how many of the last ones went one way, 0 if fewer than 3 */
 export type Trend = { text: string; dir: "up" | "down" | "same"; run: number }
+/** the journey (medvault/records/journey.py): every sentence names the record it comes from */
+export type JourneyEvent = { id: number; date: string; kind: RecordKind; title: string; topic: string; doctor: string; place: string; result: string; saw: { text: string; quote: string }[] }
+export type JourneyAsk = {
+  id: string; record: number; date: string; doctor: string; who: "office" | "patient"; kind: string; what: string; quote: string; topic: string
+  /** late: nothing in the records since, and it should have been done */
+  state: "late" | "waiting" | "planned" | "done" | "no"; by: number | null; marked: boolean
+}
+type Pointed = { text: string; record: number }
+export type Journey = {
+  on: boolean; paused: boolean; own: string; unread: number
+  busy: { step?: "start" | "read" | "topics" | "stories" | "views" | "checks"; n?: number; of?: number; waiting?: boolean; error?: string } | null
+  events: JourneyEvent[]
+  topics: { name: string; count: number; first: string; last: string; steps: (Pointed & { from: number })[]; now: Pointed | null; open: Pointed[] }[]
+  views: { key: string; name: string; first: string; last: string; visits: number; points: (Pointed & { quote: string })[] }[]
+  asks: JourneyAsk[]
+}
 export type RecordFile = {
   id: number; name: string; kind: string; status: "waiting" | "reading" | "done" | "error"; message: string
   created_at: number; records: number; unchecked: number

@@ -10,7 +10,7 @@ import threading
 from datetime import date, timedelta
 
 from .. import db, gpu, ollama_client
-from . import sizes, store
+from . import journey, sizes, store
 
 log = logging.getLogger("medvault.records")
 
@@ -64,6 +64,7 @@ def _worker():
                 look(p["profile_id"])
         except Exception:       # the next round does it
             log.exception("couldn't look at the new results")
+        journey.wake()
 
 
 def _again():

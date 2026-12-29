@@ -15,6 +15,7 @@ opens them in one dashboard in your browser, and has AI look them over:
   loops. No more per-CD viewer programs.
 - **Health records**: visits, blood tests, reports and letters from every doctor in one place, straight
   from MyChart, or from downloads, PDFs and photos. The local AI reads them and answers questions about them.
+- **Journey**: all your visits as one timeline: what led to what, how each doctor sees it, and what you or they still have to do
 - **Prepare for a visit**: describe what's going on in your own words, and the local AI turns it
   into one page your doctor can read quickly.
 - **Where it hurts**: tap the spot on a body, say how strong it is and what it feels like. It is printed for the doctor as a numbered chart.
@@ -305,6 +306,27 @@ what isn't right, and print it or save it as a PDF. Start typing a doctor's name
 
 **Hide series** hides scouts/localizers and duplicate reformats so the AI skips them.
 **Print summary** prints the study's AI summary.
+
+### Journey
+
+**Journey** in the sidebar shows how everything hangs together. Say how you would tell it, if you like, and press **Make my journey**. The AI on
+your server then reads every visit with its notes and reports once, in the background. With many visits that can take hours. It waits while you
+chat with the AI, you can pause it, and later it only reads what is new.
+
+- **The cloud** goes from left to right in time. Each health problem is a glow of its own, each visit or test a star, and the bright lines show what
+  led to what. Tap a star to see what it was.
+- **The story** has the turning points of a problem with their dates, where it stands now, and what your records don't answer.
+- **Still open** lists what was asked for in the last two years, on the doctors' side and on yours: referrals, tests, follow-ups, results. It says
+  whether that is done, booked, not due yet, or whether there is nothing about it since. What you did elsewhere looks open, so tick it off.
+- **How your doctors see it** sums up what each doctor thinks, with the words from their note. That is their view, not a verdict.
+- **Every date** is the whole timeline.
+
+Dates come from the records and never from the AI. Each sentence opens the record it comes from. What a doctor thinks or asked for is left out if the
+quote isn't in the note. The rest can still be wrong, so check what matters. In **Ask the AI**, ask for a timeline, for what was missed, or for
+what a doctor thinks.
+
+**"See PHQ-9 flowsheet"**: some records only say where a result is written down. MedVault looks for it among your records and shows it there, such as
+"PHQ-9: 4 of 27, none to minimal". If the hospital didn't share it, it says so, and what to ask the office for.
 
 ### Where it hurts
 

@@ -131,6 +131,14 @@ function Has({ parts }: { parts: HealthRecord[] }) {
   return <span className="flex flex-wrap items-center gap-1.5">{said.map((x) => <Badge key={x as string} variant="secondary">{x}</Badge>)}{off > 0 && <Badge className="bg-flag/15 text-flag">{off} outside the range</Badge>}</span>
 }
 
+/** What a record that only says "see flowsheet" points to, or that it isn't here; and what a score stands for. */
+export function PointsTo({ r }: { r: HealthRecord }) {
+  const p = r.points_to
+  if (!p) return r.score ? <span className="text-sm font-medium">{r.score}</span> : null
+  if (p.text) return <span className="text-sm"><span className="text-muted-foreground">What it points to: </span><span className="font-medium">{p.text}</span></span>
+  return <span className="flex gap-1.5 text-sm"><CircleAlertIcon className="mt-0.5 size-3.5 shrink-0 text-flag" />The result isn&apos;t in your records, only where the office keeps it. Ask them for it: {p.asked}.</span>
+}
+
 export function Told({ r, open, inVisit }: { r: HealthRecord; open: (o: Open) => void; inVisit?: boolean }) {
   const { partsOf } = useRecords()
   const Icon = ICON[r.kind] || FileTextIcon
@@ -143,6 +151,7 @@ export function Told({ r, open, inVisit }: { r: HealthRecord; open: (o: Open) =>
         <Dots>{[r.date ? (r.data.until ? `${r.date} to ${r.data.until}` : r.date) : "No date", r.data.what || KIND[r.kind], r.doctor && <Doctor name={r.doctor} />, r.place, !inVisit && r.visit_id != null && <FromVisit r={r} />,
           inVisit && r.visit_by === "day" && "same day"]}</Dots>
         {about && <span className="line-clamp-2 text-sm text-muted-foreground">{about}</span>}
+        <PointsTo r={r} />
         {r.kind === "visit" && <Has parts={partsOf.get(r.id) || []} />}
       </div>
     </div>

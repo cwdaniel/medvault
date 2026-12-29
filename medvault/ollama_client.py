@@ -237,6 +237,11 @@ def chat(prompt, images=None, model=None, system=None, temperature=0.2,
     return r.json().get("message", {}).get("content", "").strip()
 
 
+def used_lately(but, within=90):
+    """Whether another model than this one has just answered: somebody is chatting."""
+    return any(m != but and time.monotonic() - t < within for m, t in list(_used.items()))
+
+
 def unload_ours():
     """Free the GPU memory MedVault's own Ollama models hold (keep_alive 0): only models it
     used within the keep-alive window, so a model another program loaded since is left alone.

@@ -27,7 +27,7 @@ ACTION_RE = re.compile(
     r"measure|how (big|large|long|wide)|size|volume|diameter|grow|compare|chang(e|ed)|grown|shrunk|"
     r"over time|between|since|map|segment|structures?|scans?|3d|2d|slice|image|"
     r"labs?|blood|cholesterol|test results?|my results?|visits?|appointments?|medications?|medicines?|vaccin\w+|"
-    r"my records?)\b", re.I)
+    r"my records?|journey|timeline|missed|waiting (for|on)|follow[- ]?ups?|referrals?)\b", re.I)
 NUDGE = ("You answered without calling any tool, but this request needs one (an action on the screen, "
          "or a fact only a tool can give). Do not describe or assume a result: call the right tool now "
          "- for anything abnormal (tumors, nodules, cysts, lesions, bleeds, masses, 'anything wrong') "
@@ -41,6 +41,8 @@ RULES = (
     "- Use lab_results and search_records for every fact about their health records, and read_record before "
     "you explain a visit or report. Give the date of what you quote, and say so when a tool marks something as "
     "read by AI and not checked: they should compare it with the original.\n"
+    "- For how something developed, a timeline, what a doctor thinks of the patient, what was missed or is still open, use health_journey. "
+    "Pass on a doctor's view as that doctor's view, with their words, and neither defend nor dismiss it.\n"
     "- For what a picture in a document shows (photos of the retina, an EKG, ultrasound pictures) use look_at_document, and pass on that "
     "it is an AI's impression their eye doctor or other doctor has to confirm.\n"
     "- Use the tools for every fact about the scans: which scans exist, what is mapped, sizes, volumes, "

@@ -20,25 +20,26 @@ import { cn } from "@/lib/utils"
 import { Doctor, DoctorCards } from "./doctor-card"
 import { DoctorField, useDoctors } from "./doctor-field"
 import { LabChart, Legend, placesOf, Sparkline, time } from "./lab-chart"
+import { JourneyTab } from "./journey"
 import { MyChart } from "./mychart"
 import { usePeople } from "./people"
 import { Providers } from "./providers"
 import { Noticed } from "./records-news"
-import { Attached, Body, count, Dots, Entries, entriesOf, failed, FromVisit, KindSelect, outside, RecordsCtx, RecordsShared, ResultTable, SideBySide, TOLD, TrendLine, useRecords, Value, type Open, type Test } from "./records-parts"
+import { Attached, Body, count, Dots, Entries, entriesOf, failed, FromVisit, KindSelect, outside, PointsTo, RecordsCtx, RecordsShared, ResultTable, SideBySide, TOLD, TrendLine, useRecords, Value, type Open, type Test } from "./records-parts"
 import { useMV } from "./store"
 import { Visits, VisitPage } from "./visit-page"
 import { Questions } from "./visit-questions"
 
 const ACCEPT = ".zip,.xml,.ics,.pdf,.txt,.md,image/jpeg,image/png"
-type Tab = "visits" | "time" | "labs" | "health" | "providers" | "other" | "files"
+type Tab = "journey" | "visits" | "time" | "labs" | "health" | "providers" | "other" | "files"
 
-export function RecordsView() {
+export function RecordsView({ start }: { start?: Tab }) {
   const { person } = usePeople()
   const { openChat, assistantSelect, assistantSend } = useMV()
   const [all, setAll] = React.useState<Records | null>(null)
   const [open, setOpen] = React.useState<Open>(null)
   const [visit, setVisit] = React.useState<number | null>(null)       // the one whose page is open, over the tabs
-  const [tab, setTab] = React.useState<Tab>("visits")
+  const [tab, setTab] = React.useState<Tab>(start || "visits")
   const [who, setWho] = React.useState({ name: "", n: 0 })            // the provider to show; n: how often that tab was left, when they may have changed
   const box = React.useRef<HTMLDivElement>(null), was = React.useRef(0)
   const [sending, setSending] = React.useState("")
@@ -114,10 +115,11 @@ export function RecordsView() {
           : (
             <DoctorCards goTo={goTo} fresh={`${who.n}|${all.records.length}`}>
               <RecordsShared all={all} open={show} ask={ask} reload={load}>
-                {!opened && <Noticed open={show} ask={ask} />}
+                {!opened && tab !== "journey" && <Noticed open={show} ask={ask} />}
                 {opened && <VisitPage key={opened.id} v={opened} back={leave} />}
                 <Tabs value={tab} onValueChange={(t) => goTab(t as Tab)} className={cn("gap-4", opened && "hidden")}>
-                  <TabsList className="max-w-full justify-start overflow-x-auto">
+                  <TabsList className="max-w-full justify-start overflow-x-auto overflow-y-hidden [scrollbar-width:none]">
+                    <TabsTrigger value="journey">Journey</TabsTrigger>
                     <TabsTrigger value="visits">Visits</TabsTrigger>
                     <TabsTrigger value="time">Timeline</TabsTrigger>
                     <TabsTrigger value="labs">Lab results</TabsTrigger>
@@ -126,6 +128,7 @@ export function RecordsView() {
                     {all.records.some((r) => r.kind === "other") && <TabsTrigger value="other">Everything else</TabsTrigger>}
                     <TabsTrigger value="files">Files{all.files.some((f) => f.unchecked || f.status === "error") && <Badge className="bg-flag/15 text-flag">Check</Badge>}</TabsTrigger>
                   </TabsList>
+                  <TabsContent value="journey"><JourneyTab /></TabsContent>
                   <TabsContent value="visits"><Visits /></TabsContent>
                   <TabsContent value="time"><Timeline all={all} open={show} /></TabsContent>
                   <TabsContent value="labs"><Labs /></TabsContent>
@@ -536,6 +539,7 @@ function RecordWindow({ open, close, reload, ask, added }: { open: NonNullable<O
           )}
           {isNumber && <p className="text-base"><Value r={r} />{r.data.range && <span className="ml-3 text-sm text-muted-foreground">normal {r.data.range}</span>}</p>}
           {r.data.panel && <p className="text-muted-foreground">Part of {r.data.panel}</p>}
+          {listed && <PointsTo r={listed} />}
           {listed?.visit_id != null && <p>From the visit <FromVisit r={listed} /></p>}
           {r.data.notice?.by_ai && (
             <section className="grid gap-1.5 rounded-lg border p-3">

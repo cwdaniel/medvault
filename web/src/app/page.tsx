@@ -39,7 +39,7 @@ function Main() {
   if (view.kind === "report") return <ReportView />
   if (view.kind === "questions") return <QuestionsView />
   if (view.kind === "visits") return <VisitView />
-  if (view.kind === "records") return <RecordsView />
+  if (view.kind === "records") return <RecordsView key={view.tab || ""} start={view.tab} />
   if (view.kind === "body") return <BodyView />
   if (view.kind === "fly") return <FlyView key={view.seriesUid} seriesUid={view.seriesUid} />
   if (view.kind === "appointment") return <AppointmentView key={view.reportId} reportId={view.reportId} />

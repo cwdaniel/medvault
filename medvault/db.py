@@ -175,12 +175,21 @@ CREATE TABLE IF NOT EXISTS records (
     edited        INTEGER DEFAULT 0,
     asof          TEXT,          -- the date of the summary that said so last
     looked        INTEGER DEFAULT 0,         -- records/watch.py: 1 = has looked for changes, 2 = its notice has been seen
+    gist          TEXT,          -- JSON: what the AI took from this visit or test for the journey, see records/journey.py
     key           TEXT,          -- what makes it the same one in the next summary
     created_at    REAL,
     updated_at    REAL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS ix_records_key ON records(profile_id, key);
 CREATE INDEX IF NOT EXISTS ix_records_file ON records(file_id);
+CREATE TABLE IF NOT EXISTS journeys (        -- what the AI made of all the records together, see records/journey.py
+    profile_id    INTEGER PRIMARY KEY,
+    own           TEXT,          -- how the patient tells it
+    data          TEXT,          -- JSON {topics, stories, views, checks}
+    marks         TEXT,          -- JSON {what was asked for: done, or no = not needed}: said by a person
+    paused        INTEGER DEFAULT 0,
+    updated_at    REAL
+);
 CREATE TABLE IF NOT EXISTS providers (       -- who the doctors in the records are, see records/providers.py
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     profile_id    INTEGER,
@@ -441,7 +450,7 @@ def add_columns(c):
                          ("chat_messages", CHAT_EXTRA_COLS),
                          ("upload_batches", (("job_id", "INTEGER"),)),
                          ("visits", (("record_id", "INTEGER"), ("answers", "TEXT"), ("with_pains", "INTEGER DEFAULT 1"))),
-                         ("records", (("link_id", "INTEGER"), ("looked", "INTEGER DEFAULT 0"))),
+                         ("records", (("link_id", "INTEGER"), ("looked", "INTEGER DEFAULT 0"), ("gist", "TEXT"))),
                          ("record_files", (("record_id", "INTEGER"), ("src", "TEXT"))),
                          ("mychart_links", (("reads", "INTEGER DEFAULT 0"),))):
         have = {r[1] for r in c.execute(f"PRAGMA table_info({table})")}

@@ -136,6 +136,7 @@ def seed_profile(login_id, word, shared_with=None):
         "profile_id": pid, "hospital": f"{word} hospital", "base": "https://hospital.example/api/FHIR/R4", "state": v["mychart_state"],
         "patient": word, "patient_name": word, "private_key": word, "status": "done", "message": "", "created_at": 1, "tried_at": 1})
     v["record"] = db.one("SELECT id FROM records WHERE profile_id=?", (pid,))["id"]
+    db.execute("INSERT INTO journeys (profile_id, own, data, marks) VALUES (?,?,?,?)", (pid, f"{word} says", f'{{"topics": {{"of": "{word}", "list": []}}}}', "{}"))
     v["job"] = db.new_job("import", f"{word} disc", f"Reading {word}", profile_id=pid)
     v["upload"] = f"{pid:032x}"
     (uploads.incoming() / v["upload"]).mkdir(parents=True)

@@ -24,7 +24,7 @@ import numpy as np
 from . import config, db, gpu, imaging, ollama_client, pains, places, volume3d
 from .importer import _safe
 from .profiles import store as profile_store
-from .records import context as record_context, pictures
+from .records import context as record_context, journey, pictures
 
 log = logging.getLogger("medvault.analysis")
 
@@ -814,6 +814,8 @@ def records_context(pid, max_chars=16000):
     records = record_context.overview(pid)
     if records:
         parts.append(records)
+    if so_far := journey.brief(pid):
+        parts.append(so_far)
     info = profile_store.get_info(pid)
     for s in db.rows("SELECT * FROM studies WHERE profile_id=? ORDER BY study_date DESC", (pid,)):
         d = s.get("study_date") or ""

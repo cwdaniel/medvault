@@ -16,7 +16,7 @@ import numpy as np
 from .. import analysis, db, jobs, synthseg, volume3d
 from ..measure import api as measure_api
 from ..measure import compute, store
-from ..records import context as records, pages, pictures, providers, public, store as record_store
+from ..records import context as records, journey, pages, pictures, providers, public, scores, store as record_store
 from ..tags import geometry, validate
 from ..tags.images import Bad
 from . import catalog, lesions
@@ -97,6 +97,11 @@ TOOLS = [
            "to_date": {"type": "string", "description": "YYYY-MM-DD"}}),
     _tool("read_record", "The whole text of one health record; of a visit also everything that belongs to it: results, notes, reports, medicines.",
           {"id": {"type": "integer", "description": "the number after 'record' in what the other tools gave"}}, ["id"]),
+    _tool("health_journey", "The patient's journey over time, put together from all visits: how one thing led to the next, where each problem stands, how each doctor "
+          "sees it (from their notes), what was asked for and hasn't happened yet on the doctors' or the patient's side, and every date. For timelines, "
+          "'what did I miss', 'what am I waiting for', 'what does Dr. X think'.",
+          {"provider": {"type": "string", "description": "only what has to do with this doctor"},
+           "words": {"type": "string", "description": "only what has to do with this problem or test, e.g. 'dizziness'"}}),
     _tool("look_at_document", "Ask the picture model (MedGemma) what it sees on the pictures in a document of the health records: a PDF or photo, "
           "such as photos of the retina, an EKG or ultrasound pictures. An impression, not a diagnosis.",
           {"question": {"type": "string"}, "file_id": {"type": "integer", "description": "the number after 'file'"},
@@ -799,7 +804,16 @@ def t_read_record(args, ctx):
         f" Its text, copied by the AI, so numbers can be wrong:\n{f['text'][:4000]}" if f["text"] and f["text"] not in r["body"] else "") for f in r["files"][:10])
     if r["file_id"]:
         files += f"\nThis came from a document (file {r['file_id']})."
+    points = scores.pointers(record_store.connected(record_store.listed(ctx["profile_id"]))).get(r["id"])
+    if points:
+        files += f"\nThis only points to a result. {'What it points to: ' + points['text'] if points['text'] else 'The result itself (' + points['asked'] + ') is not in the health records: the office has it, so they have to ask there.'}"
+    elif scores.meaning(r):
+        files += f"\nOn the usual scale: {scores.meaning(r)}."
     return ok(f"{records.line(r, 0)}\n{r['body'][:12000]}{files}" + ("\nPart of this visit:\n" + "\n".join(more[:80]) if more else ""))
+
+
+def t_health_journey(args, ctx):
+    return ok(journey.text(ctx["profile_id"], str(args.get("provider") or ""), str(args.get("words") or "")))
 
 
 def t_look_at_document(args, ctx):
@@ -842,7 +856,7 @@ _RUN = {
     "compare_over_time": t_compare_over_time, "show_structures": t_show_structures, "set_view": t_set_view, "focus_on": t_focus_on,
     "close_up": t_close_up, "update_measurement": t_update_measurement, "delete_measurement": t_delete_measurement,
     "look_at_image": t_look_at_image, "patient_records": t_patient_records, "lab_results": t_lab_results,
-    "search_records": t_search_records, "read_record": t_read_record, "look_at_document": t_look_at_document, "provider_details": t_provider_details,
+    "search_records": t_search_records, "read_record": t_read_record, "health_journey": t_health_journey, "look_at_document": t_look_at_document, "provider_details": t_provider_details,
 }
 
 
@@ -892,4 +906,5 @@ def describe(name, args):
         "read_record": "Reading a health record",
         "look_at_document": "Looking at the pictures in the document",
         "provider_details": "Looking at the providers",
+        "health_journey": "Following the journey",
     }.get(name, name.replace("_", " ").capitalize())
