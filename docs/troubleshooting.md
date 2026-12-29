@@ -24,7 +24,7 @@ programs on the PC itself: set the environment variable `OLLAMA_HOST=0.0.0.0` fo
 - **"CUDA available: False"** after setup: run `setup.bat` again; it force-reinstalls the CUDA build of PyTorch. Make sure your NVIDIA driver is current.
 - **Docker: "could not select device driver nvidia"**: Docker can't see the GPU. On Windows update Docker Desktop and the NVIDIA driver; on Linux install the NVIDIA Container Toolkit. Or [run it without one](install.md#without-an-nvidia-gpu).
 - **Images show an error / grey:** a rare compression format. The error is in the Info tab, and in `docker compose logs app` (Docker) or the console window (start.bat).
-- **TotalSegmentator failed:** the error appears in the Activity panel and the Organs tab. A series with gaps or mixed slice sizes can't be mapped; others in the study still will be.
+- **TotalSegmentator failed:** the error appears in the Activity panel and the Organs tab. A series with gaps, uneven spacing or mixed slice sizes can't be mapped, because its organs would get a wrong size; others in the study still will be.
 - **Port in use:** set `MEDVAULT_PORT=8766` in `.env` (Docker) or `config.env` (start.bat).
 
 - **A phone can't open MedVault:** see [Other devices at home](logins.md#other-devices-at-home).

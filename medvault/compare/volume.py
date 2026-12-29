@@ -4,7 +4,7 @@ import numpy as np
 import pydicom
 import SimpleITK as sitk
 
-from .. import imaging
+from .. import imaging, stack
 
 
 class GeometryError(Exception):
@@ -75,10 +75,8 @@ def load_volume(series_uid: str) -> sitk.Image:
         if gaps.max() - gaps.min() > 0.10 * gaps.mean():
             raise GeometryError(f"Series '{name}' has uneven slice spacing")
 
-    reader = sitk.ImageSeriesReader()
-    reader.SetFileNames([str(p) for p in paths])
     try:
-        img = reader.Execute()
+        img = stack.read(paths)
     except Exception as e:
         raise GeometryError(f"Series '{name}' could not be read: {e}")
     return sitk.Cast(img, sitk.sitkFloat32)

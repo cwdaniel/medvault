@@ -21,7 +21,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import config, db, gpu, imaging, ollama_client, pains, places, volume3d
+from . import config, db, gpu, imaging, ollama_client, pains, places, stack, volume3d
 from .importer import _safe
 from .profiles import store as profile_store
 from .records import context as record_context, journey, pictures
@@ -300,16 +300,13 @@ def _results_dir(series_uid):
 
 
 def _to_nifti(series_uid, out_path):
-    """Write the series as NIfTI with SimpleITK and return slice-order -> file path."""
+    """Write the series as NIfTI (stack.read, so a tilted scan doesn't lean) and return slice-order -> file path."""
     import SimpleITK as sitk
     series = db.one("SELECT * FROM series WHERE series_uid=?", (series_uid,))
-    reader = sitk.ImageSeriesReader()
-    names = reader.GetGDCMSeriesFileNames(series["path"])
+    names = sitk.ImageSeriesReader.GetGDCMSeriesFileNames(series["path"])
     if not names:
         raise RuntimeError("No readable CT slices for conversion")
-    reader.SetFileNames(names)
-    img = reader.Execute()
-    sitk.WriteImage(img, str(out_path))
+    sitk.WriteImage(stack.read(names), str(out_path))
     return [str(Path(n).resolve()) for n in names]
 
 
@@ -320,6 +317,12 @@ def totalseg_series(series_uid, progress=None, *, profile_id):
     idx = imaging.complete_index(series_uid)
     if len(idx) < 20 or any(f is not None for _, f in idx.entries):
         return  # scouts / multi-frame: not a real volume
+    reason = volume3d.why_not(series)
+    if reason:      # its organs would get a wrong size
+        db.clear_findings(series_uid, ["totalseg"], profile_id=profile_id)
+        db.add_finding(series["study_uid"], series_uid, "totalseg",
+                       {"error": f"Organs can't be mapped on this scan: {reason}."}, profile_id=profile_id)
+        return
     if not totalseg_available():
         db.clear_findings(series_uid, ["totalseg"], profile_id=profile_id)
         db.add_finding(series["study_uid"], series_uid, "totalseg",
@@ -341,6 +344,7 @@ def totalseg_series(series_uid, progress=None, *, profile_id):
                 progress(0.05, f"Converting {series['description']} for TotalSegmentator")
             volume3d.clear_labels(series_uid)
             order = volume3d.write_ct(series_uid)
+            moved = stack.moves(order)      # now: an image can be in use when the organs are done
             for d in (seg_dir, seg_tmp):
                 if d.exists():
                     shutil.rmtree(d)
@@ -357,7 +361,7 @@ def totalseg_series(series_uid, progress=None, *, profile_id):
                 progress(0.8, "Building overlay and checking volumes")
     stats_path = seg_dir / "statistics.json"
     stats = json.loads(stats_path.read_text()) if stats_path.exists() else {}
-    overlay = _build_overlay(seg_dir, rd, order, idx)
+    overlay = _build_overlay(seg_dir, rd, order, idx, moved)
     _overlay_cache.pop(series_uid, None)
     result = summarize_stats(stats, overlay.get("slices", {}))
     result["overlay"] = bool(overlay.get("ok"))
@@ -596,8 +600,8 @@ def summarize_stats(stats, slices, expected=_CT_EXPECTED):
     return {"structures": structures, "flags": flags, "not_found": missing}
 
 
-def _build_overlay(seg_dir, rd, order, idx):
-    """Combine the per-structure masks into one label volume aligned with our slice order."""
+def _build_overlay(seg_dir, rd, order, idx, moved=None):
+    """Combine the per-structure masks into one label volume aligned with our slice order. moved: stack.moves(order)."""
     try:
         import SimpleITK as sitk
     except ImportError:
@@ -625,6 +629,7 @@ def _build_overlay(seg_dir, rd, order, idx):
     if len(z_to_view) != labels.shape[0] or min(z_to_view) < 0:
         log.warning("Overlay alignment failed; skipping overlay")
         return {"ok": False, "slices": {}}
+    labels = stack.as_images(labels, moved)
     view_labels = np.zeros_like(labels)
     for z, v in enumerate(z_to_view):
         view_labels[v] = labels[z]

@@ -3,8 +3,9 @@ segmented MR, one merged TotalSegmentator label map that lines up with it voxel 
 
 Files, all under results/<_safe(uid)>/:
   * ct.nii.gz      - CT only: the exact TotalSegmentator input written by analysis._to_nifti
-                     (SimpleITK ImageSeriesReader, GDCM file order). Never rewritten here unless
-                     it is missing while masks exist (then it is regenerated with the same code).
+                     (stack.read, GDCM file order). Never rewritten here unless it is missing
+                     while masks exist, or leans because it was made of a tilted scan before
+                     stack.read (then it is regenerated with the same code).
   * volume.nii.gz  - every other eligible stack (MR, or CT never sent to TotalSegmentator),
                      written from compare.volume.load_volume (position-sorted, geometry-checked).
   * labels.nii.gz  - one label map merged from seg/*.nii.gz; 0 = background. CT masks come
@@ -47,7 +48,7 @@ from pathlib import Path
 import numpy as np
 import pydicom
 
-from . import config, db, imaging, removal
+from . import config, db, imaging, removal, stack
 from .importer import _safe
 
 log = logging.getLogger("medvault.volume3d")
@@ -279,6 +280,14 @@ def _regenerate_ct(uid):
     return ct_path(uid)
 
 
+def _leans(uid, path):
+    """True for a tilted scan's volume from before stack.read: it is no wider than the images."""
+    if not path.exists():
+        return False
+    size = stack.tilted([p for p, _ in imaging.get_index(uid).entries])
+    return size is not None and tuple(_info(path)["size"][:2]) == size
+
+
 def clear_labels(uid):
     """Drop labels.nii.gz / labels.json / the refusal marker (before ct.nii.gz is rewritten)."""
     with lock(uid):
@@ -316,9 +325,10 @@ def _ensure_volume(uid, row):
     _dir(uid).mkdir(parents=True, exist_ok=True)
     with lock(uid):
         if _is_ct(row):
-            if ct_path(uid).exists():
+            leans = _leans(uid, ct_path(uid))
+            if ct_path(uid).exists() and not leans:
                 return ct_path(uid)
-            if _masks(uid):  # labels exist on the ct.nii.gz grid: serve that grid, nothing else
+            if leans or _masks(uid):  # labels exist on the ct.nii.gz grid: serve that grid, nothing else
                 try:
                     return _regenerate_ct(uid)
                 except Exception as e:
@@ -327,7 +337,7 @@ def _ensure_volume(uid, row):
         meta = _dir(uid) / "volume.json"
         stamp = _series_stamp(row)
         try:
-            if out.exists() and json.loads(meta.read_text()) == stamp:
+            if out.exists() and json.loads(meta.read_text()) == stamp and not _leans(uid, out):
                 return out
         except (OSError, ValueError):
             pass
@@ -437,7 +447,7 @@ def _build_labels_locked(uid):
     for lab, m in enumerate(masks, start=1):
         if not _same_grid(_info(m), g):
             refuse(f"mask {m.name} is not on the {what} grid (size/origin/spacing/direction "
-                   "differ); refusing to build a misaligned label map")
+                   "differ); refusing to build a misaligned label map. Analyse the scan again")
         # a copy: a view of a temporary image would point at freed memory
         arr = sitk.GetArrayFromImage(sitk.ReadImage(str(m)))  # z, y, x like labels
         if arr.shape != labels.shape:
@@ -471,6 +481,8 @@ def ensure_labels(uid):
     if not row or not eligible(row):
         return None
     with lock(uid):
+        if _is_ct(row) and _leans(uid, ct_path(uid)):
+            _regenerate_ct(uid)     # the masks were made on the old one, so they are refused below
         masks = _masks(uid)
         reason = _refusal(uid, masks) if masks else None
         if reason:
