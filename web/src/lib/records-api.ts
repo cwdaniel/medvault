@@ -72,7 +72,7 @@ export type Journey = {
     checked: { causes: { name: string; /** out: a doctor or a report says it isn't */ state: "likely" | "out" | "open"; why: string; record: number; quote: string }[]
       tried: { what: string; came: "helped" | "no" | "stopped" | "now" | ""; record: number; quote: string }[] } | null
     /** every test for it, oldest first */
-    tests: { record: number; date: string; title: string; looked: string; showed: string }[] }[]
+    tests: { record: number; date: string; title: string; looked: string; showed: string; written?: boolean }[] }[]
   views: { key: string; name: string; first: string; last: string; visits: number; points: (Pointed & { quote: string })[] }[]
   asks: JourneyAsk[]
 }

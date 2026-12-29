@@ -162,7 +162,7 @@ export function Checked({ j, topic, working }: { j: Journey; topic: string; work
                   <tbody>{tests.map((x, n) => (
                     <tr key={n} className="border-b align-top last:border-0"><td className="py-2 pr-4 text-xs leading-5 whitespace-nowrap text-muted-foreground tabular-nums">{x.date}</td>
                       <td className="py-2 pr-4"><button type="button" className={link} onClick={() => open({ id: x.record })}>{x.title}</button></td><td className="py-2 pr-4 text-muted-foreground">{x.looked}</td>
-                      <td className="py-2">{x.showed || <span className="text-muted-foreground">No result in your records</span>}</td></tr>
+                      <td className="py-2">{x.showed || (x.written === false ? <span className="text-muted-foreground">No result in your records</span> : <button type="button" className={link} onClick={() => open({ id: x.record })}>Read the result</button>)}</td></tr>
                   ))}</tbody></table></div>
               </div>
             )}

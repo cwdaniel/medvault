@@ -491,18 +491,22 @@ def _checked(pid, some, rows):
     _keep(pid, "checked", now)
 
 
-def _tests(mine, checked):
-    """Every test there was for a problem, oldest first, with what the AI took from it."""
+def _tests(mine, checked, filed):
+    """Every test there was for a problem, oldest first, with what the AI took from it, else its own words if they are few.
+    written: whether the records say what it showed. filed: the records with files."""
     said, out = {t["record"]: t for t in (checked or {}).get("tests", [])}, []
     for e in mine:
         for r in (e["r"], *e["parts"]):
             if r["kind"] in TESTS:
                 t, own = said.get(r["id"], {}), e["gist"] if r is e["r"] else {}
-                out.append({"record": r["id"], "date": r["date"] or e["date"], "title": own.get("title") or r["title"], "looked": t.get("looked", ""), "showed": t.get("showed") or own.get("result", "")})
+                words = " ".join((r["body"] or "").split())
+                showed = t.get("showed") or own.get("result", "") or (words if len(words) <= 160 and "#" not in words else "")
+                out.append({"record": r["id"], "date": r["date"] or e["date"], "title": own.get("title") or r["title"], "looked": t.get("looked", ""), "showed": showed,
+                            "written": bool(showed or words or r["id"] in filed)})
         labs = [p for p in e["parts"] if p["kind"] == "lab"]
         if labs:
             names, off = list(dict.fromkeys(p["data"].get("panel") or p["title"] for p in labs)), [p["title"] for p in labs if p["data"].get("flag") not in (None, "", "normal")]
-            out.append({"record": e["id"], "date": e["date"], "title": ", ".join(names[:3]) + (f" and {len(names) - 3} more" if len(names) > 3 else ""), "looked": "",
+            out.append({"record": e["id"], "date": e["date"], "title": ", ".join(names[:3]) + (f" and {len(names) - 3} more" if len(names) > 3 else ""), "looked": "", "written": True,
                         "showed": f"{len(labs)} value{'s' * (len(labs) != 1)}, " + (f"{len(off)} outside the range: {', '.join(off[:4])}" if off else "none marked outside the range")})
     return out
 
@@ -593,13 +597,13 @@ def page(pid):
     out = {"on": bool(row), "paused": bool(row and row["paused"]), "own": (row or {}).get("own") or "", "busy": _busy.get(pid) if row else None,
            "events": [], "topics": [], "views": [], "asks": [], "unread": sum(1 for e in some if e["gist"].get("failed"))}
     data, marks = (json.loads(row["data"] or "{}"), json.loads(row["marks"] or "{}")) if row else ({}, {})
-    topic = {}
+    topic, filed = {}, {f["record_id"] for f in db.rows("SELECT DISTINCT record_id FROM record_files WHERE profile_id=? AND record_id IS NOT NULL", (pid,))}
     for name, mine in _sorted(some, data):
         topic.update({e["id"]: name for e in mine})
         story, checked = data.get("stories", {}).get(name, {}), data.get("checked", {}).get(name)
         out["topics"].append({"name": name, "count": len(mine), "first": mine[0]["date"], "last": mine[-1]["date"],
                               "steps": story.get("steps", []), "now": story.get("now"), "open": story.get("open", []),
-                              "checked": {k: checked[k] for k in ("causes", "tried")} if checked else None, "tests": _tests(mine, checked)})
+                              "checked": {k: checked[k] for k in ("causes", "tried")} if checked else None, "tests": _tests(mine, checked, filed)})
     for e in some:
         g = e["gist"]
         out["events"].append({"id": e["id"], "date": e["date"], "kind": e["r"]["kind"], "title": g.get("title") or e["r"]["title"], "topic": topic.get(e["id"], ""), "doctor": e["doctor"],
@@ -649,7 +653,7 @@ def text(pid, provider="", words="", most=14000):
         if has(t["name"], *lines):
             out.append(f"Journey \"{t['name']}\", {t['first']} to {t['last']}, {t['count']} visits and tests:\n" + "\n".join(
                 [*lines, *([f"Where it stands: {t['now']['text']}"] if t["now"] else []), *(f"Not answered: {x['text']} [record {x['record']}]" for x in t["open"]), *_found(t),
-                 *(f"Test: {x['date']} {x['title']}: {x['showed'] or 'no result in the records'} [record {x['record']}]" for x in t["tests"][-25:])]))
+                 *(f"Test: {x['date']} {x['title']}: {x['showed'] or ('read the record for the result' if x['written'] else 'no result in the records')} [record {x['record']}]" for x in t["tests"][-25:])]))
     for v in p["views"]:
         if has(v["name"], *(x["text"] for x in v["points"])) and (provider or words or len(out) < 12):
             out.append(f"How {v['name']} sees it, from their notes:\n" + "\n".join(f"- {x['text']} [record {x['record']}]" + (f" They wrote: \"{x['quote']}\"" if x["quote"] else "") for x in v["points"]))

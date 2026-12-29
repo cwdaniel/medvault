@@ -111,6 +111,13 @@ def test_what_has_been_checked(web):
     assert web.get("/api/records/journey").json()["topics"][0]["checked"]["causes"] == []
 
 
+def test_a_test_with_a_report_is_never_without_a_result(web):
+    """Also when it belongs to a visit and the AI said nothing about it."""
+    e = {"id": 1, "date": "2024-01-01", "gist": {}, "r": {"id": 1, "kind": "visit", "date": "2024-01-01", "title": "Visit", "body": "", "data": {}},
+         "parts": [{"id": n, "kind": "test", "date": "2024-01-01", "title": f"Test {n}", "body": b, "data": {}} for n, b in ((2, "Both ears\nwork normally."), (3, "word " * 60), (4, ""), (5, ""))]}
+    assert [(x["showed"], x["written"]) for x in journey._tests([e], None, {4})] == [("Both ears work normally.", True), ("", True), ("", True), ("", False)]
+
+
 def test_the_ai_gets_it(web):
     make(web)
     said = tools.run("health_journey", {"provider": "Dr. Bob Ray"}, {"profile_id": 1})["text"]
