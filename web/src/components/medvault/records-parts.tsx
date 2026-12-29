@@ -6,7 +6,7 @@ import * as React from "react"
 import { ActivityIcon, ArrowDownIcon, ArrowRightIcon, ArrowUpIcon, ChevronDownIcon, CircleAlertIcon, FileTextIcon, FlaskConicalIcon, PillIcon, ScanLineIcon, ScissorsIcon, StethoscopeIcon, SyringeIcon } from "lucide-react"
 import { toast } from "sonner"
 import { Badge } from "@/components/ui/badge"
-import { KIND, type HealthRecord, type RecordKind, type Records, type Trend } from "@/lib/records-api"
+import { KIND, type HealthRecord, type RecordKind, type RecordNotice, type Records, type Trend } from "@/lib/records-api"
 import { cn } from "@/lib/utils"
 import { Doctor } from "./doctor-card"
 import { placesOf } from "./lab-chart"
@@ -200,6 +200,34 @@ export function ResultTable({ rows, open, name }: { rows: HealthRecord[]; open: 
           ))}
         </tbody>
       </table>
+    </div>
+  )
+}
+
+/** Two reports side by side: what each says about the same thing, and by how much it differs. On a phone the name has a line of its own. */
+export function SideBySide({ notice, date }: { notice: RecordNotice; date: string }) {
+  const rows = notice.rows || []
+  if (!rows.length) return null
+  const line = "max-sm:grid max-sm:grid-cols-3 max-sm:py-1.5", cell = "py-1 pr-3 align-top break-words max-sm:py-0"
+  return (
+    <div className="grid gap-1.5">
+      <table className="w-full text-sm tabular-nums max-sm:block">
+        <thead className="text-left text-xs text-muted-foreground max-sm:block">
+          <tr className={line}><th className={cn(cell, "font-normal max-sm:sr-only")}>Finding</th><th className={cn(cell, "font-normal")}>{notice.old?.date || "Before"}</th>
+            <th className={cn(cell, "font-normal")}>{date}</th><th className={cn(cell, "font-normal")}>Difference</th></tr>
+        </thead>
+        <tbody className="max-sm:block">
+          {rows.map((x, i) => (
+            <tr key={i} className={cn(line, "border-t")}>
+              <th scope="row" className={cn(cell, "text-left font-medium max-sm:col-span-3")}>{x.name}</th>
+              <td className={cell}>{x.before || <span className="text-muted-foreground">Not mentioned</span>}</td>
+              <td className={cell}>{x.now || <span className="text-muted-foreground">Not mentioned</span>}</td>
+              <td className={cn(cell, x.says === "Same" && "text-muted-foreground")}>{x.says && <span className={cn("block", x.says !== "Same" && "font-semibold")}>{x.says}</span>}{x.by}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {rows.some((x) => /\d × /.test(x.before + x.now)) && <p className="text-xs text-muted-foreground">Sizes are sorted largest first, because every report lists them in its own order. Small differences can come from the measuring itself.</p>}
     </div>
   )
 }

@@ -24,7 +24,7 @@ import { MyChart } from "./mychart"
 import { usePeople } from "./people"
 import { Providers } from "./providers"
 import { Noticed } from "./records-news"
-import { Body, count, Dots, Entries, entriesOf, failed, FromVisit, KindSelect, outside, RecordsCtx, RecordsShared, ResultTable, TOLD, TrendLine, useRecords, Value, type Open, type Test } from "./records-parts"
+import { Body, count, Dots, Entries, entriesOf, failed, FromVisit, KindSelect, outside, RecordsCtx, RecordsShared, ResultTable, SideBySide, TOLD, TrendLine, useRecords, Value, type Open, type Test } from "./records-parts"
 import { useMV } from "./store"
 import { Visits, VisitPage } from "./visit-page"
 import { Questions } from "./visit-questions"
@@ -532,7 +532,13 @@ function RecordWindow({ open, close, reload, ask, added }: { open: NonNullable<O
           {isNumber && <p className="text-base"><Value r={r} />{r.data.range && <span className="ml-3 text-sm text-muted-foreground">normal {r.data.range}</span>}</p>}
           {r.data.panel && <p className="text-muted-foreground">Part of {r.data.panel}</p>}
           {listed?.visit_id != null && <p>From the visit <FromVisit r={listed} /></p>}
-          {r.data.notice?.by_ai && <p><b>{r.data.notice.title}:</b> {r.data.notice.text} <span className="text-muted-foreground">Compared by AI, so check it against both reports.</span></p>}
+          {r.data.notice?.by_ai && (
+            <section className="grid gap-1.5 rounded-lg border p-3">
+              <h3 className="font-semibold">Compared with the report before</h3>
+              {r.data.notice.rows?.length ? <SideBySide notice={r.data.notice} date={r.date} /> : <p>{r.data.notice.text}</p>}
+              <p className="text-xs text-muted-foreground">Compared by AI, so check it against both reports.</p>
+            </section>
+          )}
           {test?.trend && <TrendLine trend={test.trend} />}
           {test && test.plot.length > 1 && <LabChart name={test.name} points={test.plot} places={shared!.places} at={r.id} />}
           {[r.data.about?.join(", "), r.data.with && `Also there: ${r.data.with.join(", ")}`, r.data.how, r.data.reaction && `Reaction: ${r.data.reaction}`, r.data.severity, r.data.stop && `Until ${r.data.stop}`]

@@ -1,7 +1,7 @@
 """Looks at every result that comes in, and says so when something has changed: "Noticed an increase in LDL".
 
 Numbers are compared here, by rules (noticed). A written report, such as an EKG or an X-ray, is compared by the local AI
-with the last one of the same kind. What it finds is kept with the record, as data.notice, until somebody has seen it.
+with the last one of the same kind: it picks out what both say about the same thing, and sizes.py lines that up. What it finds is kept with the record, as data.notice, until somebody has seen it.
 Only results of the last two months count: years of old ones, which a first connection brings, are no news."""
 import json
 import logging
@@ -10,24 +10,35 @@ import threading
 from datetime import date, timedelta
 
 from .. import db, gpu, ollama_client
-from . import store
+from . import sizes, store
 
 log = logging.getLogger("medvault.records")
 
 RECENT = 60             # days
 AGAIN_S = 3600          # until the next try, when the AI wasn't there
 CLIP = 6000             # characters of each report
+MOST = 12               # findings side by side
 OFF = {"high": "above", "low": "below", "abnormal": "outside"}
 SYSTEM = (
     "You compare two reports of the same medical test of one patient, an earlier and a new one.\n"
     "Rules:\n"
     "- Use only what the two reports say. Don't diagnose, explain or advise.\n"
+    "- items: what both reports say about the same thing, side by side: every measurement, score and category first, then the "
+    f"findings and conclusions that differ. At most {MOST}. Pair only what is clearly the same thing in both.\n"
+    "- name: what it is and where, in a few plain words, such as \"Left lobe\" or \"Nodule in the left lobe\". A size, a score and "
+    "a description are items of their own.\n"
+    "- before, now: what the earlier and the new report say, as short as possible. Copy numbers and units exactly as they are "
+    "written there. Leave one empty if that report doesn't mention it.\n"
+    "- Reports list the sides of a size in any order: 0.7 x 1.0 x 0.5 cm and 1.0 x 0.5 x 0.7 cm are the same size.\n"
     "- changed: true only if a finding, a measurement or the conclusion differs in a way a doctor would care about. Another "
     "wording, order, date, doctor or level of detail is no change.\n"
-    "- what: one or two short sentences in plain words: what the new report says that differs, and what the earlier one said. "
+    "- what: one short sentence in plain words: what the new report says that differs, and what the earlier one said. "
     "Empty if nothing has changed."
 )
-SCHEMA = {"type": "object", "required": ["changed", "what"], "properties": {"changed": {"type": "boolean"}, "what": {"type": "string"}}}
+SCHEMA = {"type": "object", "required": ["items", "changed", "what"], "properties": {
+    "items": {"type": "array", "maxItems": MOST, "items": {"type": "object", "required": ["name", "before", "now"], "properties": {
+        "name": {"type": "string"}, "before": {"type": "string"}, "now": {"type": "string"}}}},
+    "changed": {"type": "boolean"}, "what": {"type": "string"}}}
 
 _wake = threading.Event()
 
@@ -43,6 +54,7 @@ def wake():
 
 def _worker():
     pause = 10      # soon after the start: for what came in just before MedVault was closed
+    _again()
     while True:
         _wake.wait(pause)
         _wake.clear()
@@ -52,6 +64,12 @@ def _worker():
                 look(p["profile_id"])
         except Exception:       # the next round does it
             log.exception("couldn't look at the new results")
+
+
+def _again():
+    """Notices from before findings were put side by side: the reports are compared once more, and the old notice stays until then."""
+    db.execute("UPDATE records SET looked=0 WHERE looked=1 AND date>=? AND json_extract(data, '$.notice.by_ai') AND json_extract(data, '$.notice.rows') IS NULL",
+               ((date.today() - timedelta(days=RECENT)).isoformat(),))
 
 
 def look(pid):
@@ -78,9 +96,9 @@ def _done(notices):
     with db.conn() as c:
         for i, n in notices.items():
             if n:
-                c.execute("UPDATE records SET looked=1, data=json_set(data, '$.notice', json(?)) WHERE id=?", (json.dumps(n, ensure_ascii=False), i))
+                c.execute("UPDATE records SET looked=1, data=json_set(data, '$.notice', json(?)) WHERE id=? AND looked=0", (json.dumps(n, ensure_ascii=False), i))
             else:
-                c.execute("UPDATE records SET looked=1 WHERE id=?", (i,))
+                c.execute("UPDATE records SET looked=1, data=json_remove(data, '$.notice') WHERE id=? AND looked=0", (i,))
 
 
 # ---- numbers -------------------------------------------------------------------------------------
@@ -142,18 +160,38 @@ def compare(r, before):
     if not old or not new or " ".join(old["body"].split()) == " ".join(new["body"].split()):
         return None
     prompt = f"Test: {new['title']}\n\nEarlier report, {old['date']}:\n{old['body'][:CLIP]}\n\nNew report, {new['date']}:\n{new['body'][:CLIP]}"
-    how = {"system": SYSTEM, "schema": SCHEMA, "max_tokens": 400, "temperature": 0}
+    how = {"system": SYSTEM, "schema": SCHEMA, "max_tokens": 1500, "temperature": 0}
     try:
         answer = ollama_client.chat(prompt, **how)
     except gpu.GpuBusy:         # no room on the graphics card for half an hour: slower, then
         answer = ollama_client.chat(prompt, wait=False, **how)
     try:
         said = json.loads(answer)
-        what = " ".join(str(said["what"]).replace("**", "").split())[:500] if said["changed"] is True else ""
-    except (ValueError, KeyError, TypeError):
+        what, changed = _line(said["what"], 500), said["changed"] is True
+        items = [[_line(i.get(k), 200) for k in ("name", "before", "now")] for i in (said.get("items") or [])[:MOST]]
+    except (ValueError, KeyError, TypeError, AttributeError):
         log.warning("the AI's comparison of a report couldn't be read")
         return None
-    return {"title": f"Noticed a change in {new['title']}", "text": f"{what} Compared with {old['date']}.", "dir": "", "by_ai": True} if what else None
+    # a number that isn't in the report is a mistake of the AI
+    right = [i for i in items if i[0] and (i[1] or i[2]) and sizes.copied(i[1], old["body"]) and sizes.copied(i[2], new["body"])]
+    lined = [sizes.side_by_side(*i) for i in right]
+    rows, much = [row for row, _ in lined], any(m for _, m in lined)
+    differ = [row for row in rows if row["says"] != "Same"]
+    if not much and not (changed and (differ or what and len(rows) == 0 or what and len(right) < len(items))):
+        return None         # also if the AI took the same size in another order for a change
+    text = ". ".join(map(_told, differ[:4])) + (", and more." if len(differ) > 4 else ".") if differ else what
+    return {"title": f"Noticed a change in {new['title']}", "text": f"{text} Compared with {old['date']}.", "dir": "", "by_ai": True,
+            "rows": rows, "old": {"id": old["id"], "date": old["date"]}}
+
+
+def _line(text, most):
+    return " ".join(str(text or "").replace("**", "").split())[:most]
+
+
+def _told(row):
+    if row["by"]:
+        return f"{row['name']}: {row['says'].lower()} ({row['by']})"
+    return f"{row['name']}: {row['now'] or 'not mentioned any more'}, {'before ' + row['before'] if row['before'] else 'not mentioned before'}"
 
 
 # ---- for the page --------------------------------------------------------------------------------
@@ -161,10 +199,10 @@ def compare(r, before):
 def news(pid):
     """What nobody has seen yet, newest first."""
     return [{"id": r["id"], "kind": r["kind"], "date": r["date"], "place": r["place"], "read_by_ai": bool(r["by_ai"]), **json.loads(r["notice"])} for r in db.rows(
-        "SELECT id, kind, date, place, by_ai, json_extract(data, '$.notice') AS notice FROM records WHERE profile_id=? AND looked=1 "
+        "SELECT id, kind, date, place, by_ai, json_extract(data, '$.notice') AS notice FROM records WHERE profile_id=? AND looked<2 "
         "AND json_extract(data, '$.notice') IS NOT NULL ORDER BY date DESC, id DESC", (pid,))]
 
 
 def seen(pid, ids):
     with db.conn() as c:
-        c.executemany("UPDATE records SET looked=2 WHERE id=? AND profile_id=? AND looked=1", [(i, pid) for i in ids])
+        c.executemany("UPDATE records SET looked=2 WHERE id=? AND profile_id=? AND looked<2", [(i, pid) for i in ids])

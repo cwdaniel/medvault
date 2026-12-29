@@ -10,7 +10,7 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { api, post } from "@/lib/api"
 import type { RecordKind, RecordNotice } from "@/lib/records-api"
-import { failed, Unchecked, type Open } from "./records-parts"
+import { failed, SideBySide, Unchecked, type Open } from "./records-parts"
 import { useMV } from "./store"
 import { Questions } from "./visit-questions"
 
@@ -83,10 +83,11 @@ export function Noticed({ open, ask }: { open: (o: Open) => void; ask: (text: st
               <Icon className="mt-0.5 size-4 shrink-0 text-info" />
               <div className="grid min-w-48 flex-1 gap-0.5">
                 <span className="flex flex-wrap items-center gap-2 font-medium break-words">{x.title}{x.by_ai && <Badge variant="secondary">Compared by AI</Badge>}{x.read_by_ai && <Unchecked />}</span>
-                <span className="break-words text-muted-foreground">{x.text}{x.place && ` ${x.place}.`}</span>
+                {x.rows?.length ? <SideBySide notice={x} date={x.date} /> : <span className="break-words text-muted-foreground">{x.text}{x.place && ` ${x.place}.`}</span>}
               </div>
-              <span className="flex gap-1">
-                <Button size="sm" variant="outline" onClick={() => open({ id: x.id })}>See it</Button>
+              <span className="flex flex-wrap gap-1">
+                <Button size="sm" variant="outline" onClick={() => open({ id: x.id })}>{x.old ? "New report" : "See it"}</Button>
+                {x.old && <Button size="sm" variant="outline" onClick={() => open({ id: x.old!.id })}>Earlier report</Button>}
                 <Button size="sm" variant="outline" onClick={() => ask(`MedVault noticed this in my new results: "${x.title}. ${x.text}" What does that mean in plain language, what else in my records could it have to do with, and what should I ask my doctor? (record ${x.id})`)}><SparklesIcon /> Ask the AI</Button>
                 <Button size="icon-sm" variant="ghost" aria-label={`Dismiss: ${x.title}`} title="Dismiss" onClick={() => dismiss([x])}><XIcon /></Button>
               </span>

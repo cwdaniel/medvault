@@ -233,7 +233,8 @@ The AI can sort them wrong: if something worries you, call.
 
 **Noticed in new results:** whenever results come in, MedVault compares them with the earlier ones and tells you in the app: "Noticed
 an increase in LDL Cholesterol", with the numbers. It speaks up when a result leaves its normal range or is back in it, makes a big step, or
-keeps moving one way. Written reports, such as an EKG or an X-ray, are compared by the local AI with the last one of the same kind. A connected hospital
+keeps moving one way. Written reports, such as an EKG or an X-ray, are compared by the local AI with the last one of the same kind, and shown side by side: what each report says about the same thing, and the difference.
+Every report lists the sides of a size in its own order, so MedVault sorts them largest first and does the math itself, not the AI. A connected hospital
 is asked once a day while MedVault runs; **Check now** asks at once. It only counts results of the last 60 days, and it can miss
 something. The rules are in `medvault/records/watch.py`.
 

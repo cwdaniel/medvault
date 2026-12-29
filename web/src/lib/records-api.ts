@@ -36,7 +36,12 @@ export type HealthRecord = {
   visit_id?: number | null; visit_by?: "hospital" | "day" | null
 }
 /** by_ai: the AI compared two reports; numbers are compared by rules */
-export type RecordNotice = { title: string; text: string; dir: "up" | "down" | "same" | ""; by_ai?: boolean }
+export type RecordNotice = {
+  title: string; text: string; dir: "up" | "down" | "same" | ""; by_ai?: boolean
+  /** what both reports say about the same thing, sizes largest first (medvault/records/sizes.py), and the earlier report */
+  rows?: { name: string; before: string; now: string; says: "Larger" | "Smaller" | "Higher" | "Lower" | "Changed" | "Same" | ""; by: string }[]
+  old?: { id: number; date: string }
+}
 export type Question = { question: string; why: string; when: "soon" | "visit" | "message"; record: number | null }
 /** what the newest result says next to those before it; run: how many of the last ones went one way, 0 if fewer than 3 */
 export type Trend = { text: string; dir: "up" | "down" | "same"; run: number }
