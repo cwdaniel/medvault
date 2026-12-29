@@ -22,16 +22,12 @@ const failed = (e: unknown) => toast.error((e as Error).message)
 const day = (ago: number) => new Date(Date.now() - ago * 864e5).toLocaleDateString("en-CA")
 const picker = "h-9 rounded-md border bg-background px-2 text-sm"
 
-export function BodyView() {
-  const { openVisits, openChat, assistantSelect, assistantSend } = useMV()
-  const { person } = usePeople()
+/** What is marked, and changing it. What is typed is saved a moment later, and when the page is left. */
+export function usePains() {
   const [all, setAll] = React.useState<Pains | null>(null)
-  const [figure, setFigure] = React.useState<Figure | null>(null)
+  const [figure, setFigure] = React.useState<Figure>("female")
   const [sel, setSel] = React.useState<number | null>(null)
-  const engine = React.useRef<BodyEngine | null>(null)
-  React.useEffect(() => { api<Pains>("/api/pains").then((r) => { setAll(r); setFigure(r.figure) }).catch(failed) }, [])
-
-  // what is changed is saved a moment later, and when the page is left
+  React.useEffect(() => { api<Pains>("/api/pains").then((r) => { setFigure(r.figure); setAll(r) }).catch(failed) }, [])
   const waiting = React.useRef(new Map<number, Changes>())
   const timer = React.useRef<ReturnType<typeof setTimeout>>(undefined)
   const save = React.useCallback(async () => {
@@ -44,100 +40,118 @@ export function BodyView() {
     }
   }, [])
   React.useEffect(() => () => { save().catch(failed) }, [save])
-
   const now = React.useMemo(() => all?.pains.filter((p) => !p.ended) ?? [], [all])
-  if (!all || !figure) return <Loader2Icon className="m-auto animate-spin text-muted-foreground" />
-  const gone = all.pains.filter((p) => p.ended), names = all.areas[figure]
   const put = (p: Pain) => setAll((o) => o && { ...o, pains: o.pains.some((x) => x.id === p.id) ? o.pains.map((x) => (x.id === p.id ? p : x)) : [...o.pains, p] })
-  const change = (id: number, c: Changes) => {
-    setAll((o) => o && { ...o, pains: o.pains.map((p) => (p.id === id ? { ...p, ...c } : p)) })
-    waiting.current.set(id, { ...waiting.current.get(id), ...c })
-    clearTimeout(timer.current)
-    timer.current = setTimeout(() => { save().catch(failed) }, 500)
+  return {
+    ready: !!all, figure, setFigure, sel, setSel, save, now, gone: all?.pains.filter((p) => p.ended) ?? [], names: all?.areas[figure] ?? {},
+    change: (id: number, c: Changes) => {
+      setAll((o) => o && { ...o, pains: o.pains.map((p) => (p.id === id ? { ...p, ...c } : p)) })
+      waiting.current.set(id, { ...waiting.current.get(id), ...c })
+      clearTimeout(timer.current)
+      timer.current = setTimeout(() => { save().catch(failed) }, 500)
+    },
+    add: async (region: string, spot: Spot | null) => {
+      try {
+        const p = await post<Pain>("/api/pains", { figure, region, spot })
+        put(p)
+        setSel(p.id)
+      } catch (e) { failed(e) }
+    },
+    end: async (p: Pain, ended: boolean) => {
+      try { await save(); put(await post<Pain>(`/api/pains/${p.id}`, { ended }, "PUT")); setSel(ended ? null : p.id) } catch (e) { failed(e) }
+    },
+    remove: async (p: Pain) => {
+      if (!window.confirm(`Delete "${p.name}"? If it stopped hurting, choose "It's gone" instead, which keeps it.`)) return
+      try {
+        await save()
+        await api(`/api/pains/${p.id}`, { method: "DELETE" })
+        setAll((o) => o && { ...o, pains: o.pains.filter((x) => x.id !== p.id) })
+        setSel(null)
+      } catch (e) { failed(e) }
+    },
   }
-  const add = async (region: string, spot: Spot | null) => {
-    try {
-      const p = await post<Pain>("/api/pains", { figure, region, spot })
-      put(p)
-      setSel(p.id)
-    } catch (e) { failed(e) }
-  }
-  const end = async (p: Pain, ended: boolean) => {
-    try { await save(); put(await post<Pain>(`/api/pains/${p.id}`, { ended }, "PUT")); setSel(ended ? null : p.id) } catch (e) { failed(e) }
-  }
-  const remove = async (p: Pain) => {
-    if (!window.confirm(`Delete "${p.name}"? If it stopped hurting, choose "It's gone" instead, which keeps it.`)) return
-    try {
-      await save()
-      await api(`/api/pains/${p.id}`, { method: "DELETE" })
-      setAll((o) => o && { ...o, pains: o.pains.filter((x) => x.id !== p.id) })
-      setSel(null)
-    } catch (e) { failed(e) }
-  }
-  const ask = async () => {
-    try { await save() } catch (e) { failed(e); return }
-    const { pains } = await api<Pains>("/api/pains")
-    openChat()
-    assistantSelect(null)
-    setTimeout(() => assistantSend(`This is where it hurts:\n${pains.filter((p) => !p.ended).map((p) => `- ${p.text}`).join("\n")}\n\nLook in my health records and scans for anything that has to do with it. Then tell me in plain language what it could come from, when I shouldn't wait for an appointment, and what to ask my doctor.`).catch(failed))
-  }
-  const p = now.find((x) => x.id === sel)
+}
+export type Body = ReturnType<typeof usePains>
 
+export function BodyView() {
+  const { openVisits, openChat, assistantSelect, assistantSend } = useMV()
+  const { person } = usePeople()
+  const body = usePains()
+  const engine = React.useRef<BodyEngine | null>(null)
+  if (!body.ready) return <Loader2Icon className="m-auto animate-spin text-muted-foreground" />
+  const ask = async () => {
+    try {
+      await body.save()
+      const { pains } = await api<Pains>("/api/pains")
+      openChat()
+      assistantSelect(null)
+      setTimeout(() => assistantSend(`This is where it hurts:\n${pains.filter((p) => !p.ended).map((p) => `- ${p.text}`).join("\n")}\n\nLook in my health records and scans for anything that has to do with it. Then tell me in plain language what it could come from, when I shouldn't wait for an appointment, and what to ask my doctor.`).catch(failed))
+    } catch (e) { failed(e) }
+  }
   return (
     <div className="grid h-full min-h-0 overflow-auto lg:grid-cols-[minmax(0,1fr)_minmax(320px,400px)] lg:overflow-hidden">
-      <Stage figure={figure} setFigure={setFigure} marks={now} sel={sel} select={setSel} add={add} names={names} engineRef={engine} />
+      <Stage body={body} engineRef={engine} className="h-[68vh] min-h-96" />
       <section aria-label="Details" className="flex flex-col gap-4 p-4 lg:overflow-auto lg:p-5">
         <div>
           <h2 className="text-xl font-semibold">Where does it hurt?</h2>
           <p className="text-sm text-muted-foreground">Tap the spot on the body to mark it for {person.name}. Drag to turn it, pinch or scroll to zoom.</p>
         </div>
-        <div className="grid gap-1.5">
-          <Label htmlFor="mv-pain-add">Or choose an area</Label>
-          <select id="mv-pain-add" className={picker} value="" onChange={(e) => { if (e.target.value) void add(e.target.value, engine.current?.anchor(e.target.value) ?? null) }}>
-            <option value="">Select an area</option>
-            {Object.entries(names).sort(([, a], [, b]) => a.replace(/^(Left|Right) /, "").localeCompare(b.replace(/^(Left|Right) /, ""))).map(([id, name]) => <option key={id} value={id}>{name}</option>)}
-          </select>
-        </div>
-        {now.length ? (
-          <ul className="grid gap-1.5">
-            {now.map((x, i) => (
-              <li key={x.id}>
-                <button aria-pressed={x.id === sel} onClick={() => setSel(x.id === sel ? null : x.id)}
-                  className={cn("flex w-full items-center gap-2 rounded-lg border bg-card px-3 py-2 text-left text-sm hover:bg-accent", x.id === sel && "border-info bg-accent")}>
-                  <span className="min-w-0 flex-1 break-words">{i + 1}. {x.name}</span>
-                  <span className="text-xs text-muted-foreground">{strength(x.level)}</span><b className="w-5 text-right tabular-nums" title="of 10">{x.level}</b>
-                </button>
-              </li>
-            ))}
-          </ul>
-        ) : <p className="text-sm text-muted-foreground">Nothing marked.</p>}
-
-        {p && <PainForm key={p.id} p={p} change={(c) => change(p.id, c)} end={() => end(p, true)} remove={() => remove(p)} />}
-
-        {now.length > 0 && (
+        <Marks body={body} engineRef={engine} />
+        {body.now.length > 0 && (
           <div className="grid gap-2 border-t pt-4">
-            <Button onClick={() => { save().then(() => openVisits()).catch(failed) }}><ClipboardListIcon /> Prepare for a visit</Button>
+            <Button onClick={() => { body.save().then(() => openVisits()).catch(failed) }}><ClipboardListIcon /> Prepare for a visit</Button>
             <Button variant="outline" onClick={ask}><SparklesIcon /> Ask the AI about it</Button>
             <p className="text-xs text-muted-foreground">The marks are printed on the page for the doctor. The areas describe where it hurts. They don&apos;t say what it comes from.</p>
           </div>
         )}
-        {gone.length > 0 && (
-          <details className="text-sm">
-            <summary className="cursor-pointer text-muted-foreground">Gone ({gone.length})</summary>
-            <ul className="mt-2 grid gap-1.5">
-              {gone.map((x) => (
-                <li key={x.id} className="flex items-start gap-2 rounded-lg border p-2">
-                  <span className="min-w-0 flex-1 break-words">{x.text}</span>
-                  <Button size="xs" variant="outline" onClick={() => end(x, false)}>It&apos;s back</Button>
-                  <Button size="icon-xs" variant="ghost" aria-label={`Delete ${x.name}`} onClick={() => remove(x)}><Trash2Icon /></Button>
-                </li>
-              ))}
-            </ul>
-          </details>
-        )}
         <p className="text-xs text-muted-foreground">In an emergency, such as chest pain, trouble breathing or sudden weakness, call your emergency number.</p>
       </section>
     </div>
+  )
+}
+
+/** The list beside the body: what is marked, and what the chosen mark is like. */
+export function Marks({ body, engineRef }: { body: Body; engineRef: React.RefObject<BodyEngine | null> }) {
+  const { now, gone, names, sel, setSel, add, end, remove } = body
+  const p = now.find((x) => x.id === sel)
+  return (
+    <>
+      <div className="grid gap-1.5">
+        <Label htmlFor="mv-pain-add">Or choose an area</Label>
+        <select id="mv-pain-add" className={picker} value="" onChange={(e) => { if (e.target.value) void add(e.target.value, engineRef.current?.anchor(e.target.value) ?? null) }}>
+          <option value="">Select an area</option>
+          {Object.entries(names).sort(([, a], [, b]) => a.replace(/^(Left|Right) /, "").localeCompare(b.replace(/^(Left|Right) /, ""))).map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+        </select>
+      </div>
+      {now.length ? (
+        <ul className="grid gap-1.5">
+          {now.map((x, i) => (
+            <li key={x.id}>
+              <button aria-pressed={x.id === sel} onClick={() => setSel(x.id === sel ? null : x.id)}
+                className={cn("flex w-full items-center gap-2 rounded-lg border bg-card px-3 py-2 text-left text-sm hover:bg-accent", x.id === sel && "border-info bg-accent")}>
+                <span className="min-w-0 flex-1 break-words">{i + 1}. {x.name}</span>
+                <span className="text-xs text-muted-foreground">{strength(x.level)}</span><b className="w-5 text-right tabular-nums" title="of 10">{x.level}</b>
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : <p className="text-sm text-muted-foreground">Nothing marked.</p>}
+      {p && <PainForm key={p.id} p={p} change={(c) => body.change(p.id, c)} end={() => end(p, true)} remove={() => remove(p)} />}
+      {gone.length > 0 && (
+        <details className="text-sm">
+          <summary className="cursor-pointer text-muted-foreground">Gone ({gone.length})</summary>
+          <ul className="mt-2 grid gap-1.5">
+            {gone.map((x) => (
+              <li key={x.id} className="flex items-start gap-2 rounded-lg border p-2">
+                <span className="min-w-0 flex-1 break-words">{x.text}</span>
+                <Button size="xs" variant="outline" onClick={() => end(x, false)}>It&apos;s back</Button>
+                <Button size="icon-xs" variant="ghost" aria-label={`Delete ${x.name}`} onClick={() => remove(x)}><Trash2Icon /></Button>
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+    </>
   )
 }
 
@@ -191,10 +205,8 @@ function Chips({ label, all, on, set }: { label: string; all: string[]; on: stri
 const onStage = "border-white/30 bg-slate-900/70 text-white hover:bg-slate-700 hover:text-white dark:border-white/30 dark:bg-slate-900/70 dark:hover:bg-slate-700"
 const chosen = "bg-white text-slate-900 hover:bg-white hover:text-slate-900 dark:bg-white dark:hover:bg-white"
 
-function Stage({ figure, setFigure, marks, sel, select, add, names, engineRef }: {
-  figure: Figure; setFigure: (f: Figure) => void; marks: Pain[]; sel: number | null; select: (id: number) => void
-  add: (region: string, spot: Spot) => void; names: Record<string, string>; engineRef: React.RefObject<BodyEngine | null>
-}) {
+export function Stage({ body, engineRef, className }: { body: Body; engineRef: React.RefObject<BodyEngine | null>; /** its height on a phone */ className: string }) {
+  const { figure, setFigure, now: marks, sel, setSel: select, add, names } = body
   const host = React.useRef<HTMLDivElement>(null), canvas = React.useRef<HTMLCanvasElement>(null), pins = React.useRef<HTMLDivElement>(null)
   const [state, setState] = React.useState<"loading" | "ready" | "none">("loading")
   const [flat, setFlat] = React.useState(false)
@@ -220,7 +232,7 @@ function Stage({ figure, setFigure, marks, sel, select, add, names, engineRef }:
   const choice = (label: string, on: boolean, go: () => void) => <Button key={label} size="sm" variant="outline" aria-pressed={on} className={cn(onStage, on && chosen)} onClick={go}>{label}</Button>
 
   return (
-    <section ref={host} aria-label="Body" className="relative h-[68vh] min-h-96 overflow-hidden bg-slate-800 text-white select-none lg:h-full">
+    <section ref={host} aria-label="Body" className={cn("relative overflow-hidden bg-slate-800 text-white select-none lg:h-full", className)}>
       <canvas ref={canvas} className="absolute inset-0 block size-full" aria-label="A body to mark. The list beside it does the same with the keyboard." />
       {state !== "ready" && (
         <div className="absolute inset-0 grid place-items-center p-6 text-center text-sm">

@@ -4,7 +4,8 @@
 // "Prepare for a visit" shows (medvault/visits.py), here next to the visit in the health records.
 
 import * as React from "react"
-import { ClipboardListIcon, Loader2Icon, PlusIcon, Trash2Icon } from "lucide-react"
+import dynamic from "next/dynamic"
+import { ClipboardListIcon, Loader2Icon, PersonStandingIcon, PlusIcon, Trash2Icon } from "lucide-react"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
@@ -17,6 +18,9 @@ import type { HealthRecord, Question, Records } from "@/lib/records-api"
 import { useDoctors, type Doctors } from "./doctor-field"
 import { useMV } from "./store"
 import { aboutVisit, Questions } from "./visit-questions"
+
+// with three.js, so only once somebody opens it
+const Conversation = dynamic(() => import("./conversation").then((m) => m.Conversation), { ssr: false })
 
 export type Texts = Record<"doctor" | "visit_date" | "story" | "concern" | "details" | "tried" | "also" | "questions" | "hoping" | "missing", string>
 /** answers: of the questions that were asked, what the doctor said */
@@ -147,6 +151,7 @@ export function VisitNotes({ v, upcoming }: { v: HealthRecord; upcoming: boolean
   const doctors = useDoctors()
   const [page, setPage] = React.useState<Pick<Page, "story" | "questions" | "answers"> | null>(null)
   const [shown, setShown] = React.useState(upcoming)
+  const [talking, setTalking] = React.useState(false)
   const id = React.useRef<number | null>(null)
   const url = `/api/visits/for/${v.id}`
   React.useEffect(() => {
@@ -168,8 +173,10 @@ export function VisitNotes({ v, upcoming }: { v: HealthRecord; upcoming: boolean
     <section className="grid gap-4 rounded-lg border bg-card p-4">
       <div className="flex flex-wrap items-center gap-2">
         <h3 className="flex-1 font-semibold">{upcoming ? "For this visit" : "My notes and questions"}</h3>
+        {upcoming && <Button size="sm" disabled={!page} onClick={() => setTalking(true)}><PersonStandingIcon /> Show where it hurts</Button>}
         <Button size="sm" variant="outline" disabled={!page} onClick={write}><ClipboardListIcon /> {upcoming ? "Make a page for the doctor" : "Open the page for the doctor"}</Button>
       </div>
+      {talking && page && <Conversation page={page} set={set} doctor={v.doctor} close={() => setTalking(false)} write={write} writeLabel="Make a page for the doctor" />}
       {!page ? <Loader2Icon className="animate-spin text-muted-foreground" /> : (
         <>
           <div className="grid gap-1.5">

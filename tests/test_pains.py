@@ -90,3 +90,23 @@ def test_left_and_right_are_the_patients_own():
     side, x, y = pains._where(spot, "female")
     knee = pains._shapes("female", "front")["knee_front_r"][0]
     assert side == "front" and min(knee[::2]) < x < max(knee[::2]) and min(knee[1::2]) < y < max(knee[1::2])
+
+
+def test_questions_from_what_is_marked(web, monkeypatch):
+    def add(kind, title, body, day="2026-05-01"):
+        return web.post("/api/records", json={"kind": kind, "title": title, "body": body, "date": day}).json()["id"]
+    mri, eyes, _ = add("test", "MRI lower extremity", "Small tear of the medial meniscus."), add("visit", "Eye exam", "All fine."), add("visit", "Knee check", "Planned", "2099-01-01")
+    asked = []
+    answer = [{"question": "Did the tear get bigger?", "why": "The MRI showed one", "when": "visit", "record": mri}, {"question": "Is it an emergency?", "why": "It is a 6", "when": "soon", "record": 0},
+              {"question": "And my eyes?", "why": "-", "when": "message", "record": eyes}]
+    monkeypatch.setattr(ollama_client, "chat", lambda prompt, **k: asked.append(prompt) or json.dumps({"questions": answer}))
+    assert web.post("/api/records/questions", json={"pains": True}).status_code == 400 and not asked      # nothing is marked
+    web.post("/api/pains", json=KNEE)
+    got = web.post("/api/records/questions", json={"pains": True}).json()["list"]
+    assert [(q["question"], q["record"]) for q in got] == [("Is it an emergency?", None), ("Did the tear get bigger?", mri), ("And my eyes?", None)]
+    assert "- Right knee: 6 of 10" in asked[0] and "medial meniscus" in asked[0] and "Eye exam" not in asked[0] and "Knee check" not in asked[0]
+
+
+def test_every_area_has_words_for_the_records():
+    assert all(pains.words(region) for areas in pains.AREAS.values() for region in areas)
+    assert "retina" in pains.words("eye_l") and "arm" in pains.words("upperarm_back_r") and "lumbar" in pains.words("back_lower_l")

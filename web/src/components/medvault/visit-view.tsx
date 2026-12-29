@@ -4,6 +4,7 @@
 // page for the doctor, and they change, print or save it. What is typed is saved by itself.
 
 import * as React from "react"
+import dynamic from "next/dynamic"
 import { ArrowLeftIcon, Loader2Icon, PersonStandingIcon, PlusIcon, PrinterIcon, SparklesIcon, Trash2Icon } from "lucide-react"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
@@ -16,6 +17,9 @@ import { usePeople } from "./people"
 import { useMV } from "./store"
 import { DoctorField, useDoctors } from "./doctor-field"
 import { linesOf, QuestionList, Suggest, useSaving, withMore, type Change, type Page, type Texts } from "./visit-notes"
+
+// with three.js, so only once somebody opens it
+const Conversation = dynamic(() => import("./conversation").then((m) => m.Conversation), { ssr: false })
 
 type Row = Pick<Page, "id" | "doctor" | "visit_date" | "concern" | "story"> & { first: string; questions: number; asked: number }
 
@@ -78,7 +82,8 @@ function VisitList({ open }: { open: (id: number) => void }) {
 }
 
 function VisitEditor({ id, back }: { id: number; back: () => void }) {
-  const { dialog, setDialog, openBody } = useMV()
+  const { dialog, setDialog } = useMV()
+  const [talking, setTalking] = React.useState(false)
   const [v, setV] = React.useState<Page | null>(null)
   const [busy, setBusy] = React.useState(false)
   const [answers, setAnswers] = React.useState<Record<string, string>>({})
@@ -88,16 +93,16 @@ function VisitEditor({ id, back }: { id: number; back: () => void }) {
   const { later, now: save, forget } = useSaving((texts) => post(url, texts, "PUT"))
   const set = (texts: Change) => { setV((o) => o && { ...o, ...texts }); later(texts) }
 
-  // again when the Health info window closes, for what was changed there
-  const inHealth = dialog === "profile"
+  // again when the Health info window or the one with the body closes, for what was changed there
+  const elsewhere = dialog === "profile" || talking
   React.useEffect(() => {
-    if (inHealth) return
+    if (elsewhere) return
     let alive = true
-    api<Page>(url).then((r) => alive && setV((o) => (o ? { ...o, health: r.health } : r)))
+    api<Page>(url).then((r) => alive && setV((o) => (o ? { ...o, health: r.health, pains: r.pains } : r)))
       .catch((e) => { if (alive) { toast.error((e as Error).message); back() } })
     return () => { alive = false }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [url, inHealth])
+  }, [url, elsewhere])
 
   if (!v) return <Loader2Icon className="m-auto animate-spin text-muted-foreground" />
 
@@ -120,6 +125,7 @@ function VisitEditor({ id, back }: { id: number; back: () => void }) {
     try { await api(url, { method: "DELETE" }); back() } catch (e) { toast.error((e as Error).message) }
   }
   const written = PAGE.some(({ k }) => v[k].trim())
+  const again = PAGE.some(({ k }) => k !== "questions" && v[k].trim())      // questions are also there before the AI has written anything
   const hurts = v.with_pains && v.pains.length > 0
   const missing = v.missing.split("\n").filter(Boolean)
 
@@ -156,11 +162,13 @@ function VisitEditor({ id, back }: { id: number; back: () => void }) {
         <div className="flex flex-wrap items-center gap-2">
           {v.pains.length > 0
             ? <label className="flex min-w-48 flex-1 items-center gap-2 font-medium"><Checkbox checked={v.with_pains} onCheckedChange={(on) => set({ with_pains: on === true })} /> Put where it hurts on the page</label>
-            : <span className="min-w-48 flex-1 text-muted-foreground">Does something hurt? Mark it on a body, and the doctor sees where.</span>}
-          <Button size="sm" variant="outline" onClick={openBody}><PersonStandingIcon /> {v.pains.length ? "Change" : "Mark where it hurts"}</Button>
+            : <span className="min-w-48 flex-1 text-muted-foreground">Show it on a body, put it in words, and collect your questions, all in one window.</span>}
+          <Button size="sm" disabled={busy} onClick={() => setTalking(true)}><PersonStandingIcon /> {v.pains.length ? "Open the body and questions" : "Show where it hurts"}</Button>
         </div>
         {hurts && <ol className="list-inside list-decimal text-muted-foreground">{v.pains.map((p) => <li key={p.id}>{p.text}</li>)}</ol>}
       </section>
+
+      {talking && <Conversation page={v} set={set} doctor={v.doctor} close={() => setTalking(false)} write={write} writeLabel={again ? "Write the page again" : "Write the page"} />}
 
       <Suggest doctor={v.doctor} doctors={doctors} add={(some) => set({ questions: withMore(v.questions, some) })} />
 
@@ -181,11 +189,11 @@ function VisitEditor({ id, back }: { id: number; back: () => void }) {
       )}
 
       <div className="flex flex-wrap items-center gap-3">
-        <Button onClick={write} disabled={busy || (!v.story.trim() && !v.questions.trim() && !hurts)} variant={written ? "outline" : "default"}>
+        <Button onClick={write} disabled={busy || (!v.story.trim() && !v.questions.trim() && !hurts)} variant={again ? "outline" : "default"}>
           {busy ? <Loader2Icon className="animate-spin" /> : <SparklesIcon />}
-          {busy ? "Writing the page…" : written ? "Write the page again" : "Write the page"}
+          {busy ? "Writing the page…" : again ? "Write the page again" : "Write the page"}
         </Button>
-        {written && !busy && <span className="text-xs text-muted-foreground">This replaces your changes to the page below.</span>}
+        {again && !busy && <span className="text-xs text-muted-foreground">This replaces your changes to the page below.</span>}
       </div>
 
       {written && (

@@ -312,6 +312,10 @@ Open **Where it hurts** in the sidebar and tap the spot on the body, in 3D or on
 it is, what it feels like, since when, and what makes it better or worse. When that changes, move the slider: MedVault keeps what it was on
 which day. **It's gone** takes a mark off the body and keeps it in the list.
 
+- **On the page of a visit**, **Show where it hurts** opens the body in a window of its own with three steps: show it, say it (with sentences made
+  from the marks to start with), and ask (common questions about the spot, and those the AI finds in the visits, notes and reports that mention
+  it). All of it goes on the page for that visit. At the appointment the same window shows the body next to the questions, to tick off and write
+  the answers.
 - **Prepare for a visit** prints the marks as a numbered chart with a line about each, and the AI uses them for the rest of the page. For a
   visit about something else, untick **Put where it hurts on the page**.
 - **Ask the AI about it** looks in the records and scans for anything that has to do with it.

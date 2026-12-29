@@ -4,7 +4,7 @@
   POST   /api/records                       something typed in
   GET / PUT / DELETE /api/records/{id}
   POST   /api/records/{id}/questions        have the AI propose what to ask the doctor about a visit
-  POST   /api/records/questions             ... or about some results
+  POST   /api/records/questions             ... or about some results, a doctor, or where it hurts
   GET    /api/records/news                  what has changed in new results; POST .../seen takes some off the list
   GET / PUT /api/records/providers          who the doctors in them are; say which one it is
   POST   /api/records/providers/look-up     ask the public list of providers about them
@@ -30,7 +30,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, Response
 from starlette.concurrency import run_in_threadpool
 
-from .. import db, importer, jobs, ollama_client, uploads
+from .. import db, importer, jobs, ollama_client, pains, uploads
 from ..compare.report_pdf import safe_filename
 from ..profiles import store as profile_store
 from ..profiles.guard import Viewer, current_profile, found, viewer
@@ -308,7 +308,12 @@ def _propose(pid, **about):
 
 @router.post("/questions")
 def questions_about(body: dict = Body(...), pid: int = Depends(current_profile)):
-    """About these results, or about what there is from one doctor: {record_ids} or {doctor}."""
+    """About these results, about what there is from one doctor, or about where it hurts: {record_ids}, {doctor} or {pains: true}."""
+    if body.get("pains") is True:
+        hurts = pains.current(pid)
+        if not hurts:
+            raise HTTPException(400, "Mark where it hurts first")
+        return {"list": _propose(pid, ids=questions.of_pains(pid, hurts), hurts=hurts)}
     ids, doctor = body.get("record_ids"), body.get("doctor")
     if isinstance(doctor, str) and ids is None:
         ids = questions.of_doctor(pid, doctor)

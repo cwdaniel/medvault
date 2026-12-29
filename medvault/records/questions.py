@@ -8,7 +8,7 @@ import logging
 import re
 from datetime import date
 
-from .. import analysis, db, ollama_client
+from .. import analysis, db, ollama_client, pains
 from . import context, providers, store
 
 log = logging.getLogger("medvault.records")
@@ -63,6 +63,15 @@ def of_doctor(pid, name):
     return [*visits, *more][:40]
 
 
+def of_pains(pid, hurts, most=12):
+    """The ids of the newest visits, notes and reports that mention where it hurts."""
+    said = re.compile(rf"\b({'|'.join(sorted({w for p in hurts for w in pains.words(p['region'])}))})\b", re.I)
+    bodies = {r["id"]: r["body"] for r in db.rows("SELECT id, body FROM records WHERE profile_id=?", (pid,))}
+    today = date.today().isoformat()
+    return [r["id"] for r in store.listed(pid) if r["kind"] not in (*store.NUMBERS, *store.INFO) and r["date"] <= today
+            and said.search(" ".join((r["title"], *(r["data"].get("about") or []), bodies.get(r["id"]) or "")))][:most]
+
+
 def material(pid, ids, visit=None):
     """(what the AI gets to read, the numbers of the records in it)"""
     rows = store.connected(store.listed(pid))
@@ -89,9 +98,13 @@ def material(pid, ids, visit=None):
     return text, {int(n) for n in re.findall(r"\[record (\d+)\]", text)}
 
 
-def propose(pid, ids=(), visit=None):
-    """[{question, why, when, record}], the most urgent first."""
+def propose(pid, ids=(), visit=None, hurts=()):
+    """[{question, why, when, record}], the most urgent first. hurts: what is marked on the body (pains.current), if it is about that."""
     text, known = material(pid, set(ids), visit)
+    if hurts:
+        text = ("The questions are for a visit about where it hurts, as they marked it on a body (their own left and right):\n"
+                + "\n".join(f"- {p['text']}" for p in hurts) + "\nLook for what has to do with it in the records, and leave the rest of them alone. "
+                f"A question that comes from a mark and from no record has the record 0.\n\n{text}")
     who = analysis.patient_context(pid)
     answer = ollama_client.chat(f"{who}\n\n{text}\n\n{ASK}".strip(), system=SYSTEM, schema=SCHEMA, max_tokens=2500, num_ctx=16384, wait=False)
     try:

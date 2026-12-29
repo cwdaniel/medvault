@@ -87,6 +87,8 @@ export class BodyEngine {
       this.cam.aspect = this.w / this.h
       this.cam.updateProjectionMatrix()
       this.look()
+      this.dirty = false
+      this.draw()       // now: the new size has emptied the picture
     })
     this.sizes.observe(host)
     this.listen()

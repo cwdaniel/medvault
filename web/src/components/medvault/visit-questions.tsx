@@ -22,7 +22,7 @@ const WHEN: [Question["when"], string, string][] = [
 /** What goes into the visit prep, so that the AI can write the page from it. */
 export const asStory = (about: string, some: Question[]) => [`${about}. I want to ask:`, ...some.map((q) => `- ${q.question}${q.why ? ` (${q.why})` : ""}`)].join("\n")
 
-export function Questions({ url, body, kept, about, doctor = "", see, take, done }: {
+export function Questions({ url, body, kept, about, doctor = "", see, take, done, before }: {
   /** what to ask the server for them */
   url: string; body?: unknown
   /** those from the last time */
@@ -33,6 +33,8 @@ export function Questions({ url, body, kept, about, doctor = "", see, take, done
   /** instead of a new visit prep */
   take?: (some: Question[]) => void
   done?: () => void
+  /** first, such as saving what they are about */
+  before?: () => Promise<unknown>
 }) {
   const { openVisits } = useMV()
   const ids = React.useId()
@@ -47,7 +49,7 @@ export function Questions({ url, body, kept, about, doctor = "", see, take, done
     setBusy(what)
     try { await act() } catch (e) { toast.error((e as Error).message) } finally { setBusy("") }
   }
-  const ask = () => run("ask", async () => { setGot(await post<NonNullable<typeof kept>>(url, body || {})); setOff([]); done?.() })
+  const ask = () => run("ask", async () => { await before?.(); setGot(await post<NonNullable<typeof kept>>(url, body || {})); setOff([]); done?.() })
   const list = got?.list || [], some = list.filter((_, i) => !off.includes(i))
   const put = () => take ? take(some) : run("put", async () => {
     if (goal) {

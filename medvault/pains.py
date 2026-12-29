@@ -127,6 +127,24 @@ def delete(pain_id: int):
     return {"ok": True}
 
 
+# ---- in the records ------------------------------------------------------------------------------
+
+_BELLY, _HEAD, _ARM = "abdomen abdominal stomach belly bowel", "head headache headaches migraine migraines brain", "arm arms"
+_HAND, _FOOT, _LEG, _BACK = "hand hands finger fingers thumb", "foot feet toe toes heel", "leg legs", "back lumbar thoracic spine spinal disc"
+_SAID = {"back": _BACK, "spine": _BACK, "sacrum": f"{_BACK} tailbone sacrum", "scapula": "shoulder scapula back", "trapezius": "shoulder neck cervical", "neck": "neck throat cervical thyroid",
+         "buttock": "buttock hip sciatica sciatic", "hip": "hip hips", "genital": "genital pelvis pelvic", "crown": _HEAD, "head": _HEAD, "forehead": _HEAD, "temple": _HEAD,
+         "cheek": "face facial sinus", "jaw": "jaw tooth teeth", "mouth": "mouth tooth teeth", "nose": "nose nasal sinus", "eye": "eye eyes vision retina retinal", "ear": "ear ears hearing",
+         "epigastric": _BELLY, "hypochondriac": f"{_BELLY} liver gallbladder", "umbilical": _BELLY, "suprapubic": f"{_BELLY} bladder pelvic", "iliac": f"{_BELLY} groin", "flank": f"{_BELLY} kidney kidneys",
+         "chest": "chest heart lung lungs rib ribs breast", "sternum": "chest heart sternum", "collarbone": "collarbone clavicle shoulder", "shoulder": "shoulder shoulders rotator",
+         "upperarm": _ARM, "forearm": f"{_ARM} forearm", "elbow": "elbow elbows", "wrist": "wrist wrists carpal", "hand": _HAND, "palm": _HAND, "finger": _HAND, "thumb": _HAND,
+         "thigh": f"{_LEG} thigh", "calf": f"{_LEG} calf", "shin": f"{_LEG} shin", "knee": "knee knees meniscus", "ankle": "ankle ankles", "foot": _FOOT, "sole": _FOOT, "heel": _FOOT, "toe": _FOOT, "toes": _FOOT}
+
+
+def words(region):
+    """What doctors' notes and reports call this part of the body."""
+    return _SAID[region.split("_")[0]].split()
+
+
 # ---- on paper ------------------------------------------------------------------------------------
 
 W, H, PIXEL = 916, 1550, 0.0012       # of the flat charts, and how many metres one of their units is
