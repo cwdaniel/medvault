@@ -40,7 +40,7 @@ EKG = "Sinus rhythm with a rate of 71. No change since the last tracing was take
 def north(web, monkeypatch):  # noqa: F811
     """A hospital with these reports, documents, pictures and files; read(): the AI's turn, which copies out a picture's words."""
     h = web.north
-    h.reports, h.docs, h.media, h.files, h.single = [], [], [], {}, {}
+    h.reports, h.docs, h.files, h.single = [], [], {}, {}
     usual = h.page
 
     def page(path, params):
@@ -48,8 +48,7 @@ def north(web, monkeypatch):  # noqa: F811
             return h.answer(bundle(*h.reports))
         if path == "DocumentReference" and not {"type", "category"} & set(params):
             return h.answer(bundle(*h.docs))
-        if path == "Media":
-            return h.answer(bundle(*h.media))
+        assert path != "Media"      # Epic turns that down
         if path in h.single:
             return h.answer(h.single[path])
         if path in h.files:
@@ -113,11 +112,10 @@ def test_an_old_file_is_fetched_once(web, north):  # noqa: F811
 
 
 def test_pictures_go_with_their_report(web, north):  # noqa: F811
-    north.reports = [report("u1", "US THYROID", conclusion="A small nodule.", media=[{"link": {"reference": f"{BASE}/Media/m1"}}], basedOn=[{"reference": "ServiceRequest/s1"}])]
+    north.reports = [report("u1", "US THYROID", conclusion="A small nodule.", media=[{"link": {"reference": f"{BASE}/Media/{m}"}} for m in ("m1", "m2", "gone")])]
     north.single["Media/m1"] = {"resourceType": "Media", "id": "m1", "status": "completed", "content": form("Binary/m1", "image/png", title="Left lobe")}
-    north.media = [{"resourceType": "Media", "id": "m2", "status": "completed", "basedOn": [{"reference": "ServiceRequest/s1"}], "content": {
-                        "contentType": "image/tiff", "data": base64.b64encode(picture("blue", "TIFF")).decode()}},
-                   {"resourceType": "Media", "id": "m3", "status": "completed", "createdDateTime": day(3), "modality": {"text": "EKG strip"}, "content": form("Binary/m3", "image/jpeg")}]
+    north.single["Media/m2"] = {"resourceType": "Media", "id": "m2", "status": "completed", "content": {"contentType": "image/tiff", "data": base64.b64encode(picture("blue", "TIFF")).decode()}}
+    north.docs = [{"resourceType": "DocumentReference", "id": "m3", "status": "current", "type": {"text": "EKG strip"}, "date": f"{day(3)}T15:00:00Z", "content": [{"attachment": form("Binary/m3", "image/jpeg")}]}]
     north.files |= {"Binary/m1": picture(), "Binary/m3": picture("green", "JPEG")}
     web.connect()
     r = north.found("US THYROID")

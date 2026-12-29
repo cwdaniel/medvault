@@ -20,6 +20,14 @@ from medvault.records import journey, reader, watch  # noqa: E402
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s: %(message)s")
 
 
+def _https(line):
+    """uvicorn's words for a browser that tries https here say nothing to anybody."""
+    if str(line.msg).startswith("Invalid HTTP request"):
+        line.msg = ("A browser tried https, and MedVault here only has http. After signing in to a hospital that's the page that "
+                    "doesn't open: change https to http in its address.")
+    return True
+
+
 def _backfill_3d():
     """Label maps for CT analysed before the 3D view existed (runs once, in the background)."""
     try:
@@ -70,6 +78,7 @@ def main():
             + f"\n  Password: {password}\n", flush=True), daemon=True).start()
     if config.OPEN_BROWSER:
         threading.Thread(target=lambda: (time.sleep(1.5), webbrowser.open(url)), daemon=True).start()
+    logging.getLogger("uvicorn.error").addFilter(_https)
     uvicorn.run(appmod.app, host=config.HOST, port=config.PORT, log_level="warning")
 
 

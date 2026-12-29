@@ -441,6 +441,26 @@ def test_providers_and_everything_else_come_along(web):
     assert plan["body"] == "Status: active\nSubscriber id: X12\nPayor: Good Health Plan\nPeriod: 2025-01-01 to 2025-12-31\nClass: type: Group, value: 77"
 
 
+def test_a_refusal_costs_only_what_was_refused(web, monkeypatch, caplog):
+    h, usual = web.north, web.north.page
+    plans = []
+
+    def page(path, params):
+        if path == "Location/l1":
+            return h.answer({"resourceType": "OperationOutcome", "issue": [{"details": {"text": "The resource was not found."}, "diagnostics": "P1"}]}, 404)
+        if path == "CarePlan":
+            plans.append(params["category"])
+            return h.answer(bundle({"resourceType": "CarePlan", "id": "c9", "status": "active", "title": "Headache plan"}))
+        return usual(path, params)
+    monkeypatch.setattr(h, "page", page)
+    caplog.set_level("INFO")
+    web.connect()
+    ann = next(p for p in web.get("/api/records/providers").json() if p["key"] == "ann lee")
+    assert (ann["npi"], ann["specialty"], ann.get("address")) == ("1000000001", "Neurology", None)
+    assert "a provider's office: The hospital's server said no (404) The resource was not found." in caplog.text and "P1" not in caplog.text
+    assert len(plans) == 3 and [r["title"] for r in web.get("/api/records").json()["records"] if r["title"] == "Headache plan"] == ["Headache plan"]
+
+
 def test_anything_can_be_asked_for(web):
     web.connect()
     at = f"/api/mychart/{web.link()['id']}/fhir"

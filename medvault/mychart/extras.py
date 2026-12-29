@@ -6,7 +6,8 @@ import re
 # what it is called in FHIR, what to ask for, what it is called here, where its name is
 KINDS = (
     ("Coverage", {}, "Insurance", ("payor", "type")),
-    ("CarePlan", {}, "Care plans", ("title", "category", "description")),
+    # Epic wants to know which: the plan as a whole, that of one stay, and what every certified server has
+    *(("CarePlan", {"category": c}, "Care plans", ("title", "category", "description")) for c in ("38717003", "734163000", "assess-plan")),
     ("Goal", {}, "Goals", ("description",)),
     ("Device", {}, "Implants and devices", ("deviceName", "type")),
     ("MedicationDispense", {}, "Pharmacy fills", ("medicationReference", "medicationCodeableConcept")),

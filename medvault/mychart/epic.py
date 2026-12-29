@@ -31,7 +31,16 @@ KEY_ID = "medvault"
 
 
 class Refused(Exception):
-    """The hospital's server said no. The message is for people."""
+    """The hospital's server said no. The message is for people, `why` (what the server said about it) for the log."""
+
+    def __init__(self, message, why=""):
+        super().__init__(message)
+        self.why = why
+
+
+def reason(e):
+    """What went wrong, for the log: never a name or a number of somebody's."""
+    return f"{e} {e.why}".strip() if isinstance(e, Refused) else type(e).__name__
 
 
 class SignInAgain(Refused):
@@ -187,6 +196,14 @@ def renew(link):
 
 # ---- asking --------------------------------------------------------------------------------------
 
+def _why(r):
+    """The standard sentence that Epic gives with a refusal. Its details aren't taken along: they can have somebody's number in them."""
+    try:
+        return "; ".join(dict.fromkeys(str(i["details"]["text"])[:200] for i in r.json()["issue"] if (i.get("details") or {}).get("text")))
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return ""
+
+
 class Server:
     """One hospital's server, asked on behalf of one connection."""
 
@@ -219,7 +236,7 @@ class Server:
                 time.sleep(wait)
                 continue
             if 400 <= r.status_code < 500:
-                raise Refused(f"The hospital's server said no ({r.status_code})")
+                raise Refused(f"The hospital's server said no ({r.status_code})", _why(r))
             r.raise_for_status()
             return r
 

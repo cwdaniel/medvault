@@ -13,7 +13,7 @@ import requests
 from ..records import ccda, providers, store
 from ..records.ccda import FLAGS, LONG, _unit
 from . import extras
-from .epic import Refused, SignInAgain
+from .epic import Refused, SignInAgain, reason
 
 log = logging.getLogger("medvault.mychart")
 WORDS = ("text/html", "text/plain", "application/xhtml")        # the forms of a text that are read as text
@@ -118,6 +118,7 @@ class Reader:
         self.server, self.place, self.zone, self.known, self.tell = server, place, zone(zone_name), set(known), tell
         self.records, self.missed, self.plans = [], [], None
         self.files, self.have, self.in_reports, self.not_given = [], set(have), set(), 0
+        self.offices = {}
         self.met, self.doctors, self.providers = {}, set(doctors), {}      # a doctor's name -> their number here; what the hospital says about them
 
     def everything(self):
@@ -156,13 +157,13 @@ class Reader:
         try:
             self.add("other", "What the hospital has about you", body=extras.lines(self.server.read(f"Patient/{self.server.patient}"), self.day), id="Patient", what="Contact details")
         except (Refused, requests.RequestException) as e:
-            log.info("contact details: %s", type(e).__name__)
+            log.info("contact details: %s", reason(e))
         seen = {("Observation", i) for i in self.in_reports}
         for kind, ask, what, names in extras.KINDS:
             try:
                 found = self.server.search(kind, **ask)
             except (Refused, requests.RequestException) as e:
-                log.info("%s %s: %s", kind, ask, type(e).__name__)
+                log.info("%s: %s", " ".join([what.lower(), *ask.values()]), reason(e))
                 continue
             for x in found:
                 about = x.get("category") if isinstance(x.get("category"), list) else []
@@ -185,14 +186,14 @@ class Reader:
                     if name in self.met:
                         self._say(name, role=_said(_first(m.get("role"))))
         except (Refused, requests.RequestException) as e:
-            log.info("care team: %s", type(e).__name__)
+            log.info("care team: %s", reason(e))
         new, no = [(n, id) for n, id in self.met.items() if (providers.person(n) or {}).get("key") not in {None, *self.doctors}], 0
         for i, (name, id) in enumerate(new):
             self.tell(f"Getting your providers, {i + 1} of {len(new)}")
             try:
                 x = self.server.read(f"Practitioner/{id}")
             except (Refused, requests.RequestException) as e:
-                log.info("a provider: %s", type(e).__name__)
+                log.info("a provider: %s", reason(e))
                 no += 1
                 if no == 3:
                     return
@@ -200,16 +201,24 @@ class Reader:
             no = 0
             self._say(name, npi=next((str(n["value"]) for n in x.get("identifier") or [] if n.get("system") in providers.NPI and n.get("value")), ""), **self._reach(x))
             try:
-                for e in self.server.read(f"PractitionerRole?practitioner={id}").get("entry") or []:
-                    role = e.get("resource") or {}
-                    if role.get("resourceType") == "PractitionerRole":
-                        at = next((str(a.get("reference") or "") for a in role.get("location") or []), "")
-                        office = self._reach(self.server.read(f"Location/{at.rsplit('/', 1)[-1]}")) if at else {}
-                        self._say(name, **office, **{k: v for k, v in self._reach(role).items() if k not in office},
-                                  specialty=next(filter(None, map(_said, role.get("specialty") or [])), ""))
-                        break
+                roles = [e.get("resource") or {} for e in self.server.read(f"PractitionerRole?practitioner={id}").get("entry") or []]
             except (Refused, requests.RequestException) as e:
-                log.info("a provider's office: %s", type(e).__name__)
+                log.info("what a provider does: %s", reason(e))
+                continue
+            role = next((r for r in roles if r.get("resourceType") == "PractitionerRole"), {})
+            at = next((str(a.get("reference") or "").rsplit("/", 1)[-1] for a in role.get("location") or []), "")
+            self._say(name, **self._reach(role), specialty=next(filter(None, map(_said, role.get("specialty") or [])), ""))
+            self._say(name, **self._office(at))
+
+    def _office(self, at):
+        """Many share one, so each is asked for once. Without it there is still the rest about them."""
+        if at and at not in self.offices:
+            try:
+                self.offices[at] = self._reach(self.server.read(f"Location/{at}"))
+            except (Refused, requests.RequestException) as e:
+                log.info("a provider's office: %s", reason(e))
+                self.offices[at] = {}
+        return self.offices.get(at, {})
 
     def _reach(self, x):
         """{address, phone, fax}, of what there is"""
@@ -276,35 +285,22 @@ class Reader:
         return content
 
     def pictures(self, reports):
-        """The pictures of studies. Those of a report go with it, the others get a record of their own."""
+        """The pictures of studies, by way of their reports: Epic doesn't list a patient's pictures."""
         self.tell("Looking for pictures")
-        try:
-            found = {m["id"]: m for m in self.server.search("Media") if m.get("status") not in VOID}
-        except (Refused, requests.RequestException) as e:
-            log.info("pictures: %s", e if isinstance(e, Refused) else type(e).__name__)
-            found = {}
-        no = 0
+        seen, no = set(), 0
         for r, record in reports:
-            orders = {_id_of(o) for o in r.get("basedOn") or []}
-            mine = dict.fromkeys(filter(None, (_id_of(m.get("link")) for m in r.get("media") or [])))
-            mine |= dict.fromkeys(i for i, m in found.items() if orders & {_id_of(o) for o in m.get("basedOn") or []})
-            for id in mine:
-                if id not in found and no < 3:
-                    try:
-                        found[id] = self.server.read(f"Media/{id}")
-                        no = 0
-                    except (Refused, requests.RequestException):
-                        no += 1
-                m = found.get(id)
-                if m and not m.get("told"):
-                    m["told"] = True
+            for id in filter(None, (_id_of(m.get("link")) for m in r.get("media") or [])):
+                if id in seen or no == 3:
+                    continue
+                seen.add(id)
+                try:
+                    m, no = self.server.read(f"Media/{id}"), 0
+                except (Refused, requests.RequestException) as e:
+                    log.info("a picture: %s", reason(e))
+                    no += 1
+                    continue
+                if m.get("status") not in VOID:
                     self.attach(record, f"Media/{id}", [m.get("content") or {}])
-        for id, m in found.items():
-            if not m.get("told"):
-                a = m.get("content") or {}
-                title = _line(a.get("title")) or _said(m.get("modality")) or _said(m.get("view")) or _said(m.get("type")) or "Picture"
-                self.attach(self.make("test", title, self.when(m, "createdDateTime", "createdPeriod", "issued"), id=f"Media/{id}", visit=_visit_of(m),
-                                      doctor=self.who([m.get("operator") or {}]), body="\n".join(str(n.get("text") or "") for n in m.get("note") or [])), f"Media/{id}", [a])
 
     # ---- one for each kind of thing --------------------------------------------------------------
 
@@ -357,7 +353,7 @@ class Reader:
             for n in self.server.search("DocumentReference"):
                 found.setdefault(n["id"], n)
         except (Refused, requests.RequestException) as e:
-            log.info("other documents: %s", type(e).__name__)
+            log.info("other documents: %s", reason(e))
         # a summary lists what the other questions bring anyway (upcoming)
         all_ = [n for n in found.values() if n.get("status") not in VOID and n.get("docStatus") not in VOID
                 and not all("xml" in str((c.get("attachment") or {}).get("contentType")) for c in n.get("content") or [{}])]
