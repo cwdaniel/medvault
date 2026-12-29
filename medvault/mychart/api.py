@@ -9,7 +9,7 @@
   GET    /mychart/callback              where the hospital sends the browser; it goes on to the dashboard
   POST   /api/mychart/finish            {state, code}: what came back with it
   POST   /api/mychart/{link_id}/fetch   look for something new; also the yes to "these are X's records"
-  GET    /api/mychart/{link_id}/fhir/{path}      anything the hospital shares, straight from its server (README: Build on it)
+  GET    /api/mychart/{link_id}/fhir/{path}      anything the hospital shares, straight from its server (docs/develop.md)
   DELETE /api/mychart/{link_id}?records=true    forget it; and what came from it"""
 import logging
 import random

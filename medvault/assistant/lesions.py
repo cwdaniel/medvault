@@ -78,7 +78,7 @@ def tasks_for(row, structures=None):
 def run_task(nii_path, task, out_dir):
     """TotalSegmentator -ta <task> on one NIfTI into out_dir (one mask file per class)."""
     if shutil.which(config.TOTALSEG_CMD) is None:
-        raise RuntimeError("TotalSegmentator is not installed (see README step 4).")
+        raise RuntimeError("TotalSegmentator is not installed (run setup.bat again).")
     cmd = [config.TOTALSEG_CMD, "-i", str(nii_path), "-o", str(out_dir), "-ta", task]
     with _lock:
         proc = gpu.run_totalseg(cmd[1:], timeout=TIMEOUT_S)

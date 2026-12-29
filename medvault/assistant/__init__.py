@@ -1,5 +1,4 @@
-"""The assistant: a local tool-calling model that works the viewer (see
-docs/superpowers/specs/2026-11-08-assistant-tools-design.md).
+"""The assistant: a local tool-calling model that works the viewer.
 
   catalog  - what scans and mapped structures there are, structure lookup and metrics
   lesions  - abnormality finding with TotalSegmentator's lesion tasks, saved as measurements

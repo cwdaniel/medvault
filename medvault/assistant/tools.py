@@ -388,7 +388,7 @@ def t_map_structures(args, ctx):
         what = "brain map (SynthSeg)"
     elif (row.get("modality") or "").upper() == "CT":
         if not analysis.totalseg_available():
-            return err("TotalSegmentator is not installed (see README step 4).")
+            return err("TotalSegmentator is not installed (run setup.bat again).")
         jid = jobs.enqueue_analysis(row["study_uid"], [uid], ("totalseg",))
         what = "organ map (TotalSegmentator)"
     else:
@@ -462,7 +462,7 @@ def t_find_abnormalities(args, ctx, progress=None):
         what = " ".join(x for x in ((row.get("modality") or ""), (row.get("body_part") or "").lower()) if x)
         return ok(NO_FINDER.format(what=what or "this scan"))
     if not analysis.totalseg_available():
-        return err("TotalSegmentator is not installed (see README step 4), so nothing can be searched.")
+        return err("TotalSegmentator is not installed (run setup.bat again), so nothing can be searched.")
     found, failed = [], []
     for t in tasks:
         if not db.study_exists(row["study_uid"]):

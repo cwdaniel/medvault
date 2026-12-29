@@ -323,7 +323,7 @@ def totalseg_series(series_uid, progress=None, *, profile_id):
     if not totalseg_available():
         db.clear_findings(series_uid, ["totalseg"], profile_id=profile_id)
         db.add_finding(series["study_uid"], series_uid, "totalseg",
-                       {"error": "TotalSegmentator is not installed (see README step 4)."},
+                       {"error": "TotalSegmentator is not installed (run setup.bat again)."},
                        profile_id=profile_id)
         return
     rd = _results_dir(series_uid)
@@ -488,7 +488,7 @@ def can_segment_mr(row):
     if reason:
         return reason
     if not totalseg_available():
-        return "TotalSegmentator is not installed (see README step 4)"
+        return "TotalSegmentator is not installed (run setup.bat again)"
     return None
 
 
@@ -508,7 +508,7 @@ def totalseg_mr_series(series_uid, progress=None, *, profile_id):
     if not totalseg_available():
         db.clear_findings(series_uid, ["totalseg"], profile_id=profile_id)
         db.add_finding(series["study_uid"], series_uid, "totalseg",
-                       {"error": "TotalSegmentator is not installed (see README step 4).",
+                       {"error": "TotalSegmentator is not installed (run setup.bat again).",
                         "modality": "MR"}, profile_id=profile_id)
         return False
     rd = _results_dir(series_uid)

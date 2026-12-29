@@ -33,7 +33,7 @@ services:
       MEDVAULT_AUTO_ANALYZE: "${MEDVAULT_AUTO_ANALYZE:-1}"
       MEDVAULT_AUTO_SLICES: "${MEDVAULT_AUTO_SLICES:-6}"
       MEDVAULT_TOTALSEG_FAST: "${MEDVAULT_TOTALSEG_FAST:-0}"
-      # connecting to MyChart (see the README)
+      # connecting to MyChart (see docs/mychart.md)
       MEDVAULT_EPIC_CLIENT_ID: "${MEDVAULT_EPIC_CLIENT_ID:-}"
       MEDVAULT_EPIC_SANDBOX_CLIENT_ID: "${MEDVAULT_EPIC_SANDBOX_CLIENT_ID:-}"
       # sharing the PC: CPU threads (empty = half the CPUs), Ollama keep-alive, GPU room

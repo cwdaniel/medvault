@@ -62,7 +62,7 @@ export function SiteHeader() {
                 : <Chip tone="warn" label="Assistant: no model" tip={`The Assistant needs a model with tool calling: ollama pull ${o.tool_model_wanted || "qwen3.6:35b"}`} />)}
               {status.totalseg
                 ? <Chip tone="ok" label="TotalSegmentator" tip="Organ mapping for CT scans" />
-                : <Chip tone="warn" label="TotalSegmentator: not installed" tip="See README step 4" />}
+                : <Chip tone="warn" label="TotalSegmentator: not installed" tip="Run setup.bat again, then restart MedVault" />}
             </>
           )}
         </div>

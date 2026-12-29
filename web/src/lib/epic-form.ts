@@ -3,7 +3,7 @@
 // it isn't sure of and says so. It never saves the form and never accepts anything.
 
 // Everything Epic hands out to a patient's app by itself (USCDI v3), by the names on its form. A live app can't be changed any more, so
-// this is all of it: MedVault shows most of it, and what people build themselves can reach the rest (README: Build on it). Not the "Outside Record" ones: those are
+// this is all of it: MedVault shows most of it, and what people build themselves can reach the rest (docs/develop.md). Not the "Outside Record" ones: those are
 // what an insurance company was sent.
 const PAIRS = [
   "AllergyIntolerance (Patient Chart)", "Binary (Clinical Notes)", "Binary (Generated CDAs)", "Binary (Labs)", "Binary (Study)",
