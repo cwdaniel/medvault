@@ -15,12 +15,16 @@ import logging
 import re
 import shutil
 import time
+import zipfile
+from contextlib import contextmanager
 from pathlib import Path
 
 import numpy as np
 
-from . import config, db, gpu, imaging, ollama_client, volume3d
+from . import config, db, gpu, imaging, ollama_client, pains, places, volume3d
 from .importer import _safe
+from .profiles import store as profile_store
+from .records import context as record_context, journey, pictures
 
 log = logging.getLogger("medvault.analysis")
 
@@ -164,9 +168,12 @@ def _age_at(study, profile):
     return None
 
 
-def patient_context(study=None, full=True):
-    """Background text for prompts. `full=False` = just age/sex/reason (for per-image reads)."""
-    p = db.get_profile()
+def patient_context(pid, study=None, full=True):
+    """Background text about person `pid` for prompts. `full=False` = just age/sex/reason (for
+    per-image reads)."""
+    if not isinstance(pid, int):   # a caller that left the person out must not get blanks quietly
+        raise TypeError("patient_context needs the profile's id")
+    p = profile_store.get_info(pid)
     sex = p.get("sex") or {"M": "male", "F": "female"}.get(((study or {}).get("patient_sex") or "").upper(), "")
     age = _age_at(study, p)
     who = " ".join(x for x in (f"{age}-year-old" if age is not None else "", sex) if x)
@@ -177,6 +184,8 @@ def patient_context(study=None, full=True):
                          ("family", "Family history"), ("other", "Other notes from the patient")):
             if p.get(k):
                 lines.append(f"{label}: {p[k]}")
+        if hurts := pains.current(pid):
+            lines.append("Where it hurts now, as they marked it on a body: " + " | ".join(p["text"] for p in hurts))
     if study and study.get("reason"):
         lines.append(f"Reason for this exam / symptoms: {study['reason']}")
     if study and full and study.get("clinical_notes"):
@@ -188,10 +197,9 @@ def patient_context(study=None, full=True):
 # vision pass
 # ---------------------------------------------------------------------------
 
-def vision_series(series_uid, progress=None, n_images=None):
-    series = db.one("SELECT * FROM series WHERE series_uid=?", (series_uid,))
-    study = db.one("SELECT * FROM studies WHERE study_uid=?", (series["study_uid"],))
-    idx = imaging.get_index(series_uid)
+def vision_series(series_uid, progress=None, n_images=None, *, profile_id):
+    series, study = db.scan_of(profile_id, series_uid)
+    idx = imaging.complete_index(series_uid)
     total = len(idx)
     if total == 0:
         return
@@ -199,14 +207,17 @@ def vision_series(series_uid, progress=None, n_images=None):
     k = n_images or (min(total, 12) if total <= 12 else config.AUTO_SLICES_PER_SERIES)
     picks = imaging.pick_slices(total, k)
     preset = imaging.default_preset(series)
-    db.clear_findings(series_uid, ["vision"])
+    db.clear_findings(series_uid, ["vision"], profile_id=profile_id)
     ctx = _study_context(study, series)
     hint = _kind_hint(study, series)
-    bg = patient_context(study, full=False)
+    bg = patient_context(profile_id, study, full=False)
     bg = (f"{bg}\n(Background only — report what you can actually see on this image.)\n") if bg else ""
-    for n, i in enumerate(picks):
+    first = idx
+    for n, pick in enumerate(picks):
         if progress:
-            progress(n / len(picks), f"MedGemma reading image {i + 1}/{total} of {series['description']}")
+            progress(n / len(picks), f"MedGemma reading image {pick + 1}/{len(first)} of {series['description']}")
+        idx = imaging.complete_index(series_uid)    # with images that came in meanwhile, this one is in another place
+        i, total = places.moves(first.entries, idx.entries)(pick), len(idx)
         png = imaging.render(series_uid, i, preset=preset, max_size=896)
         prompt = (f"{ctx}. Image {i + 1} of {total} in this series.\n{bg}{hint}\n\n"
                   "Reply in this format:\n"
@@ -220,22 +231,58 @@ def vision_series(series_uid, progress=None, n_images=None):
         flag = _flag(text)
         db.add_finding(series["study_uid"], series_uid, "vision", text,
                        title="flag" if flag else ("clear" if flag is False else "unknown"),
-                       image_index=i)
+                       image_index=i, profile_id=profile_id, now=_where_now(idx))
 
 
-def ask_image(series_uid, i, question, preset="auto", wc=None, ww=None):
-    series = db.one("SELECT * FROM series WHERE series_uid=?", (series_uid,))
-    study = db.one("SELECT * FROM studies WHERE study_uid=?", (series["study_uid"],))
-    total = len(imaging.get_index(series_uid))
+def ask_image(series_uid, i, question, preset="auto", wc=None, ww=None, *, profile_id):
+    series, study = db.scan_of(profile_id, series_uid)
+    on_screen, idx = imaging.get_index(series_uid), imaging.complete_index(series_uid)
+    i, total = places.moves(on_screen.entries, idx.entries)(i), len(idx)
     png = imaging.render(series_uid, i, preset=preset, max_size=896, wc=wc, ww=ww)
-    bg = patient_context(study)
+    bg = patient_context(profile_id, study)
     prompt = (f"{_study_context(study, series)}. Image {i + 1} of {total}.\n"
               + (f"{bg}\n" if bg else "") +
               f"{_kind_hint(study, series)}\n\nQuestion from the patient: {question}\n\n"
               f"When you mention a specific spot on the image, put {BOX_FORMAT} right after it.")
-    text = clean_repeats(ollama_client.chat(prompt, images=[png], system=SYSTEM))
-    db.add_finding(series["study_uid"], series_uid, "question", text, title=question, image_index=i)
+    text = clean_repeats(ollama_client.chat(prompt, images=[png], system=SYSTEM, wait=False))
+    db.add_finding(series["study_uid"], series_uid, "question", text, title=question, image_index=i,
+                   profile_id=profile_id, now=_where_now(idx))
     return text
+
+
+DOCUMENT_SYSTEM = (
+    "You are a careful assistant helping a patient understand the pictures in their own medical documents, such as photos of the "
+    "retina, eye scans, heart tracings or ultrasound pictures, before they talk to their doctor. You are not making a diagnosis. Say "
+    "first what kind of picture it is and, if it is printed there, of which side. Then describe in plain language what you see and where, "
+    "what looks usual, and what a doctor may want to look at more closely. Numbers come only from the printed text. Never invent "
+    "findings you cannot see; if a picture is too small or unclear to judge, say so."
+)
+
+
+def ask_document(pid, f, question, page=None):
+    """What the picture model sees in one of pid's documents (a row of record_files)."""
+    if f["profile_id"] != pid:
+        raise ValueError("not this person's document")
+    shown, text, total = pictures.of(f, page)
+    bg = patient_context(pid)
+    prompt = (f"The document '{f['name']}' ({total} page{'' if total == 1 else 's'}). "
+              + " ".join(f"Picture {n} is {what}." for n, (what, _) in enumerate(shown, 1)) + "\n"
+              + (f"{bg}\n" if bg else "") + (f'What is printed there:\n"""\n{text[:4000]}\n"""\n' if text else "")
+              + f"\nQuestion from the patient: {question}")
+    return clean_repeats(ollama_client.chat(prompt, images=[png for _, png in shown], system=DOCUMENT_SYSTEM, wait=False))
+
+
+def _where_now(idx):
+    """For db.add_finding: something was found in the series as it was in `idx`. The AI takes its time, and new
+    images can have come in meanwhile, so it goes to where its image is by then. OSError if that can't be found out
+    just now: nothing is stored."""
+    def now(content, image_index):
+        try:
+            place = places.moves(idx.entries, imaging.complete_index(idx.series_uid).entries)
+        except KeyError:        # deleted, so it won't be stored either
+            return content, image_index
+        return places.organs(content, place) if isinstance(content, dict) else content, place(image_index)
+    return now
 
 
 # ---------------------------------------------------------------------------
@@ -266,30 +313,32 @@ def _to_nifti(series_uid, out_path):
     return [str(Path(n).resolve()) for n in names]
 
 
-def totalseg_series(series_uid, progress=None):
-    series = db.one("SELECT * FROM series WHERE series_uid=?", (series_uid,))
+def totalseg_series(series_uid, progress=None, *, profile_id):
+    series, _ = db.scan_of(profile_id, series_uid)
     if (series["modality"] or "").upper() != "CT":
         return
-    idx = imaging.get_index(series_uid)
+    idx = imaging.complete_index(series_uid)
     if len(idx) < 20 or any(f is not None for _, f in idx.entries):
         return  # scouts / multi-frame: not a real volume
     if not totalseg_available():
-        db.clear_findings(series_uid, ["totalseg"])
+        db.clear_findings(series_uid, ["totalseg"], profile_id=profile_id)
         db.add_finding(series["study_uid"], series_uid, "totalseg",
-                       {"error": "TotalSegmentator is not installed (see README step 4)."})
+                       {"error": "TotalSegmentator is not installed (run setup.bat again)."},
+                       profile_id=profile_id)
         return
     rd = _results_dir(series_uid)
     nii = rd / "ct.nii.gz"
     seg_dir = rd / "seg"
-    if progress:
-        progress(0.05, f"Converting {series['description']} for TotalSegmentator")
     # ct.nii.gz is about to be rewritten: drop the 3D label map built on the old one, write the
     # new ct.nii.gz atomically, and let TotalSegmentator write to seg.partial so the 3D view
     # never builds labels from a half-written mask set.
     seg_tmp = rd / "seg.partial"
-    # GPU first: the old map is only cleared once there is room to make the new one
+    # GPU first: the old map is only cleared once there is room to make the new one. That can take
+    # long, so only then is it asked (by saying what comes next) whether the scan is still theirs.
     with gpu.reserve(progress):
         with volume3d.lock(series_uid):
+            if progress:
+                progress(0.05, f"Converting {series['description']} for TotalSegmentator")
             volume3d.clear_labels(series_uid)
             order = volume3d.write_ct(series_uid)
             for d in (seg_dir, seg_tmp):
@@ -300,13 +349,12 @@ def totalseg_series(series_uid, progress=None):
             cmd.append("--fast")
         if progress:
             progress(0.15, f"TotalSegmentator mapping organs in {series['description']} (first run downloads models)")
-        proc = gpu.run_reserved(cmd[1:])
-    if proc.returncode != 0:
-        raise RuntimeError("TotalSegmentator failed: " + (proc.stderr or proc.stdout)[-800:])
-    with volume3d.lock(series_uid):
-        seg_tmp.rename(seg_dir)
-    if progress:
-        progress(0.8, "Building overlay and checking volumes")
+        with _masks_into(series_uid, seg_tmp, seg_dir):
+            proc = gpu.run_reserved(cmd[1:])
+            if proc.returncode != 0:
+                raise RuntimeError("TotalSegmentator failed: " + (proc.stderr or proc.stdout)[-800:])
+            if progress:
+                progress(0.8, "Building overlay and checking volumes")
     stats_path = seg_dir / "statistics.json"
     stats = json.loads(stats_path.read_text()) if stats_path.exists() else {}
     overlay = _build_overlay(seg_dir, rd, order, idx)
@@ -314,13 +362,33 @@ def totalseg_series(series_uid, progress=None):
     result = summarize_stats(stats, overlay.get("slices", {}))
     result["overlay"] = bool(overlay.get("ok"))
     result["modality"], result["intensity_unit"] = "CT", "HU"
-    db.clear_findings(series_uid, ["totalseg"])
-    db.add_finding(series["study_uid"], series_uid, "totalseg", result)
+    imaging.complete_index(series_uid)      # or it ends here: better the old ones than none
+    db.clear_findings(series_uid, ["totalseg"], profile_id=profile_id)
+    db.add_finding(series["study_uid"], series_uid, "totalseg", result, profile_id=profile_id, now=_where_now(idx))
+    if progress:
+        progress(0.9, "Building the 3D structure map")
     try:  # merged label map for the 3D view; never let it break the organ results above
         with volume3d.lock(series_uid):
             volume3d.build_labels(series_uid)
     except Exception:
+        _labels_failed(series_uid, profile_id)
+
+
+def _labels_failed(series_uid, profile_id):
+    if db.profile_of_series(series_uid) == profile_id:     # else it's gone, which the job sees for itself
         log.exception("couldn't build 3D labels for %s", series_uid)
+
+
+@contextmanager
+def _masks_into(series_uid, tmp, folder):
+    """TotalSegmentator writes into tmp here. That becomes `folder` if all of it went well, and goes if
+    not: the folder around it may be somebody else's by then."""
+    try:
+        yield
+        with volume3d.lock(series_uid):
+            tmp.rename(folder)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 # ---------------------------------------------------------------------------
@@ -420,7 +488,7 @@ def can_segment_mr(row):
     if reason:
         return reason
     if not totalseg_available():
-        return "TotalSegmentator is not installed (see README step 4)"
+        return "TotalSegmentator is not installed (run setup.bat again)"
     return None
 
 
@@ -430,26 +498,26 @@ def mr_labels_current(series_uid):
     return volume3d.labels_current(series_uid)
 
 
-def totalseg_mr_series(series_uid, progress=None):
+def totalseg_mr_series(series_uid, progress=None, *, profile_id):
     """TotalSegmentator `-ta total_mr` on the exact volume.nii.gz the 3D view serves, so the
     masks (seg/) and the merged labels.nii.gz share its grid by construction. Writes a "totalseg"
     finding (modality MR, intensity_unit "signal", overlay false). Returns True if it ran."""
-    series = db.one("SELECT * FROM series WHERE series_uid=?", (series_uid,))
-    if not series or (series["modality"] or "").upper() != "MR" or not volume3d.eligible(series):
+    series, _ = db.scan_of(profile_id, series_uid)
+    if (series["modality"] or "").upper() != "MR" or not volume3d.eligible(series):
         return False
     if not totalseg_available():
-        db.clear_findings(series_uid, ["totalseg"])
+        db.clear_findings(series_uid, ["totalseg"], profile_id=profile_id)
         db.add_finding(series["study_uid"], series_uid, "totalseg",
-                       {"error": "TotalSegmentator is not installed (see README step 4).",
-                        "modality": "MR"})
+                       {"error": "TotalSegmentator is not installed (run setup.bat again).",
+                        "modality": "MR"}, profile_id=profile_id)
         return False
     rd = _results_dir(series_uid)
     seg_dir, seg_tmp = rd / "seg", rd / "seg.partial"
-    if progress:
-        progress(0.05, f"Preparing {series['description']} for structure mapping")
-    # GPU first: the old map is only cleared once there is room to make the new one
+    # GPU first, and then the question whether the scan is still theirs, as in totalseg_series
     with gpu.reserve(progress):
         with volume3d.lock(series_uid):
+            if progress:
+                progress(0.05, f"Preparing {series['description']} for structure mapping")
             volume3d.clear_labels(series_uid)
             vol = volume3d.ensure_volume(series_uid)
             for d in (seg_dir, seg_tmp):
@@ -461,13 +529,12 @@ def totalseg_mr_series(series_uid, progress=None):
         if progress:
             progress(0.15, f"TotalSegmentator mapping structures in {series['description']} "
                            "(first run downloads the MR models)")
-        proc = gpu.run_reserved(cmd[1:])
-    if proc.returncode != 0:
-        raise RuntimeError("TotalSegmentator (MR) failed: " + (proc.stderr or proc.stdout)[-800:])
-    with volume3d.lock(series_uid):
-        seg_tmp.rename(seg_dir)
-    if progress:
-        progress(0.85, "Building the 3D structure map")
+        with _masks_into(series_uid, seg_tmp, seg_dir):
+            proc = gpu.run_reserved(cmd[1:])
+            if proc.returncode != 0:
+                raise RuntimeError("TotalSegmentator (MR) failed: " + (proc.stderr or proc.stdout)[-800:])
+            if progress:
+                progress(0.85, "Building the 3D structure map")
     stats_path = seg_dir / "statistics.json"
     stats = json.loads(stats_path.read_text()) if stats_path.exists() else {}
     result = summarize_stats(stats, {}, expected=())
@@ -477,7 +544,7 @@ def totalseg_mr_series(series_uid, progress=None):
         with volume3d.lock(series_uid):
             mapping = volume3d.build_labels(series_uid)
     except Exception:
-        log.exception("couldn't build 3D labels for %s", series_uid)
+        _labels_failed(series_uid, profile_id)
     if mapping:
         # found, but cut off by the edge of the scan: TotalSegmentator reports volume 0 for
         # those (a partial volume would mislead), so they are in 3D but not in "structures"
@@ -485,8 +552,8 @@ def totalseg_mr_series(series_uid, progress=None):
                                    not float((stats.get(n) or {}).get("volume", 0) or 0))
     else:
         result["at_edge"] = []
-    db.clear_findings(series_uid, ["totalseg"])
-    db.add_finding(series["study_uid"], series_uid, "totalseg", result)
+    db.clear_findings(series_uid, ["totalseg"], profile_id=profile_id)
+    db.add_finding(series["study_uid"], series_uid, "totalseg", result, profile_id=profile_id)
     return True
 
 
@@ -590,9 +657,21 @@ def label_colors(ids):
 _overlay_cache = {}
 
 
+def has_overlay(series_uid):
+    """Its layers are the images there were when it was made. With others in between, the organs would be drawn
+    on the wrong ones, so until the next organ map there is none."""
+    try:
+        with zipfile.ZipFile(volume3d._dir(series_uid) / "overlay.npz") as z, z.open("labels.npy") as f:
+            np.lib.format.read_magic(f)
+            layers = np.lib.format.read_array_header_1_0(f)[0][0]      # only the size, not all of it
+    except FileNotFoundError:
+        return False
+    return layers == len(imaging.get_index(series_uid))
+
+
 def _overlay(series_uid):
-    p = _results_dir(series_uid) / "overlay.npz"
-    if not p.exists():
+    p = volume3d._dir(series_uid) / "overlay.npz"      # looking for it makes no folder
+    if not has_overlay(series_uid):
         return None
     if series_uid not in _overlay_cache:
         _overlay_cache.clear()
@@ -665,8 +744,8 @@ def flagged_structure_boxes(series_uid, i):
 # study summary
 # ---------------------------------------------------------------------------
 
-def summarize_study(study_uid, progress=None):
-    study = db.one("SELECT * FROM studies WHERE study_uid=?", (study_uid,))
+def summarize_study(study_uid, progress=None, *, profile_id):
+    study = db.study_of(profile_id, study_uid)
     series = {s["series_uid"]: s for s in db.rows("SELECT * FROM series WHERE study_uid=?", (study_uid,))}
     notes = []
     for f in db.rows("SELECT * FROM findings WHERE study_uid=? AND kind IN ('vision','totalseg') "
@@ -690,7 +769,7 @@ def summarize_study(study_uid, progress=None):
         return
     if progress:
         progress(0.9, "Writing study summary")
-    bg = patient_context(study)
+    bg = patient_context(profile_id, study)
     prompt = (
         f"Study: {study.get('description')} ({study.get('study_date')}).\n"
         + (f"{bg}\nUse this background to judge what matters, but only report what the notes support.\n\n"
@@ -707,9 +786,7 @@ def summarize_study(study_uid, progress=None):
     )
     text = clean_repeats(ollama_client.chat(prompt, model=config.TEXT_MODEL, system=SYSTEM,
                                             max_tokens=1500, num_ctx=16384))
-    db.execute("DELETE FROM findings WHERE study_uid=? AND kind='summary'", (study_uid,))
-    db.add_finding(study_uid, None, "summary", text)
-    db.execute("UPDATE studies SET summary=? WHERE study_uid=?", (text, study_uid))
+    db.store_summary(study_uid, text, profile_id=profile_id)
 
 
 # ---------------------------------------------------------------------------
@@ -727,17 +804,24 @@ CHAT_SYSTEM = (
 )
 
 
-def records_context(max_chars=16000):
-    """The patient's profile plus every study's details and AI summary, newest first."""
+def records_context(pid, max_chars=16000):
+    """That person's health info, an overview of their health records, and each of their studies' details
+    and AI summary, newest first."""
     parts = []
-    bg = patient_context(None)
+    bg = patient_context(pid)
     if bg:
         parts.append(bg)
-    for s in db.rows("SELECT * FROM studies ORDER BY study_date DESC"):
+    records = record_context.overview(pid)
+    if records:
+        parts.append(records)
+    if so_far := journey.brief(pid):
+        parts.append(so_far)
+    info = profile_store.get_info(pid)
+    for s in db.rows("SELECT * FROM studies WHERE profile_id=? ORDER BY study_date DESC", (pid,)):
         d = s.get("study_date") or ""
         head = f"--- Exam: {s.get('description') or 'untitled'} on {d[:4]}-{d[4:6]}-{d[6:8]} ({s.get('modalities')})"
         body = [head]
-        age = _age_at(s, db.get_profile())
+        age = _age_at(s, info)
         if age is not None:
             body.append(f"Age at exam: {age}")
         if s.get("reason"):
@@ -750,21 +834,47 @@ def records_context(max_chars=16000):
     return "\n\n".join(parts)[:max_chars]
 
 
-def chat_reply(conv_id, message, include_records=True):
-    """Add the user's message to a conversation (new one if conv_id is None) and get a reply."""
+class ChatNotFound(ValueError):
+    """No such conversation, or it is somebody else's: the same answer for both."""
+
+    def __init__(self):
+        super().__init__("Not found")
+
+
+class ChatLocked(Exception):
+    """A scan it talked about has moved to another person, so it can't go on."""
+
+    def __init__(self):
+        super().__init__("This conversation is from before a scan was moved. Start a new one.")
+
+
+def check_chat(pid, conv_id):
+    """Raise unless pid may add to conversation conv_id (None = a new one)."""
     if conv_id is None:
-        conv_id = (db.one("SELECT MAX(conv_id) m FROM chat_messages")["m"] or 0) + 1
+        return
+    # the number comes from the browser: anything else can't be one of ours
+    c = db.chat(conv_id) if isinstance(conv_id, int) and 0 < conv_id < 2 ** 63 else None
+    if not c or c["profile_id"] != pid:
+        raise ChatNotFound()
+    if c["locked_at"] is not None:
+        raise ChatLocked()
+
+
+def chat_reply(pid, conv_id, message, include_records=True):
+    """Add the user's message to one of pid's conversations (new one if conv_id is None) and get
+    a reply."""
+    check_chat(pid, conv_id)
     history = db.rows("SELECT role, content FROM chat_messages WHERE conv_id=? ORDER BY id", (conv_id,))[-20:]
     system = CHAT_SYSTEM
     if include_records:
-        rec = records_context()
+        rec = records_context(pid)
         if rec:
             system += "\n\nThe patient's records in MedVault:\n" + rec
-    text = clean_repeats(ollama_client.chat(message, model=config.TEXT_MODEL, system=system,
+    text = clean_repeats(ollama_client.chat(message, model=config.TEXT_MODEL, system=system, wait=False,
                                             history=history, temperature=0.4,
                                             max_tokens=1500, num_ctx=16384))
     # saved only once the AI has answered, so a failed request doesn't leave a dangling question
-    for role, content in (("user", message), ("assistant", text)):
-        db.execute("INSERT INTO chat_messages(conv_id, role, content, created_at) VALUES (?,?,?,?)",
-                   (conv_id, role, content, time.time()))
+    now = time.time()
+    conv_id = db.save_turn(pid, conv_id, [("user", message, now, None),
+                                          ("assistant", text, now, None)])
     return conv_id, text

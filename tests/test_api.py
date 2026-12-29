@@ -1,15 +1,15 @@
 import pytest
-from fastapi.testclient import TestClient
 
 from conftest import phantom, write_series
-from medvault import app as medapp, jobs
+from medvault import app as medapp, db, jobs
 from medvault.compare import prepare, store
+from people import api_client
 
 
 @pytest.fixture
 def client(mv, monkeypatch):
     monkeypatch.setattr(jobs, "enqueue_compare", lambda sid: (prepare.prepare_set(sid), 1)[1])
-    return TestClient(medapp.app)
+    return api_client()
 
 
 def _study(mv, tag, date, vol, spacing, desc):
@@ -74,7 +74,7 @@ def test_same_date_rejected(mv, client):
     assert r.status_code == 400
     r = client.post("/api/compare/sets", json={"reference_series_uid": "UR",
                                                "earlier_series_uids": ["nope"]})
-    assert r.status_code == 400
+    assert r.status_code == 404
     r = client.post("/api/compare/sets", json={"reference_series_uid": "UR",
                                                "earlier_series_uids": []})
     assert r.status_code == 400
@@ -92,6 +92,10 @@ def test_image_endpoint_clamps_and_rejects_bad_plane(stack):
                      params={"series": "UE", "plane": "axial"}).status_code == 404
     r = stack.get(f"/api/compare/sets/{sid}/image",
                   params={"series": "zzz", "plane": "axial"})
+    assert r.status_code == 404
+    db.upsert_series("UX", "SE", "nowhere")      # there, but not in this comparison
+    r = stack.get(f"/api/compare/sets/{sid}/image",
+                  params={"series": "UX", "plane": "axial"})
     assert r.status_code == 400
 
 
@@ -137,11 +141,14 @@ def test_bad_inputs_are_json_errors(pair):
     assert r.status_code == 400 and "error" in r.json()
     sid = _create(pair)
     r = pair.post(f"/api/compare/sets/{sid}/members/zzz/quality", json={"flag": "off"})
+    assert r.status_code == 404 and "error" in r.json()
+    db.upsert_series("UX", "SE", "nowhere")      # there, but not in this comparison
+    r = pair.post(f"/api/compare/sets/{sid}/members/UX/quality", json={"flag": "off"})
     assert r.status_code == 400 and "error" in r.json()
     r = pair.get(f"/api/compare/sets/{sid}/image",
                  params={"series": "UE", "plane": "axial", "aligned": 2})
     assert r.status_code == 400
-    assert pair.get("/api/compare/sets/999").json() == {"error": "comparison set not found"}
+    assert pair.get("/api/compare/sets/999").json() == {"detail": "Not found", "error": "Not found"}
 
 
 def test_quality_flag_overrides(pair):

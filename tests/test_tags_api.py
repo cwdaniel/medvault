@@ -5,18 +5,18 @@ from pathlib import Path
 import numpy as np
 import pydicom
 import pytest
-from fastapi.testclient import TestClient
 
 from conftest import phantom, write_series
 from medvault import app as medapp, db, imaging, jobs, volume3d
 from medvault.compare import prepare
 from medvault.tags import mapping, store as tag_store
+from people import api_client
 
 
 @pytest.fixture
 def client(mv, monkeypatch):
     monkeypatch.setattr(jobs, "enqueue_compare", lambda sid: (prepare.prepare_set(sid), 1)[1])
-    return TestClient(medapp.app)
+    return api_client()
 
 
 def _mr(mv, study="SA", uid="UA", date="20250102", nz=24, **kw):
@@ -295,7 +295,8 @@ def test_remove_study_deletes_tags(mv, client):
     keep = _tag(client, study_uid="SB", series_uid="UB", image_index=1, point_px=[5, 5]).json()
     assert client.get("/api/studies/SA").json()["tag_count"] == 3
     assert client.delete("/api/studies/SA").json() == {"ok": True}
-    assert tag_store.list_tags(study_uid="SA") == []
+    # the table itself: lists join studies, so they are empty once the study is gone anyway
+    assert db.rows("SELECT id FROM tags WHERE study_uid='SA'") == []
     assert [t["id"] for t in client.get("/api/tags").json()] == [keep["id"]]
     assert client.get("/api/studies/SB").json()["tag_count"] == 1
 
@@ -397,7 +398,7 @@ def test_image_tags_reads_compare_sets_once(trio, monkeypatch):
     for uid, st in (("UR", "SR"), ("UA", "SA"), ("UB", "SB")):
         _tag(c, study_uid=st, series_uid=uid, image_index=20, point_px=[10, 10])
     real, calls = cs.list_sets, []
-    monkeypatch.setattr(cs, "list_sets", lambda: (calls.append(1), real())[1])
+    monkeypatch.setattr(cs, "list_sets", lambda pid: (calls.append(1), real(pid))[1])
     out = _image_tags(c, "UB", 20)
     assert len(calls) <= 1 and any(o["mapped"] for o in out)
 

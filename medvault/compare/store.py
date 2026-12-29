@@ -1,9 +1,8 @@
 """SQL for compare_sets / compare_members / compare_findings / reports / report_items."""
 import json
-import shutil
 import time
 
-from .. import config, db
+from .. import config, db, removal
 
 MEMBER_FIELDS = {"status", "message", "auto_quality", "user_quality", "info"}
 REPORT_FIELDS = {"title", "appointment"}
@@ -49,12 +48,22 @@ def _update(table, where_sql, where_args, fields):
 # ---- compare sets -----------------------------------------------------------
 
 def create_set(region, reference_uid, earlier_uids, kind, seq):
-    sid = db.execute(
-        "INSERT INTO compare_sets (region, seq, kind, reference_series_uid, status, created_at) "
-        "VALUES (?,?,?,?,?,?)", (region, seq, kind, reference_uid, "queued", time.time()))
-    for uid in earlier_uids:
-        db.execute("INSERT INTO compare_members (set_id, series_uid, status) VALUES (?,?,?)",
-                   (sid, uid, "queued"))
+    """The comparison belongs to the reference series' person; ValueError if another series
+    in it is somebody else's. None (nothing stored) if one of the scans has been deleted."""
+    with db.conn() as c:
+        c.execute("BEGIN IMMEDIATE")     # so a delete can't slip in between the check and the rows
+        pid, *others = (db.profile_of_series(u, c) for u in (reference_uid, *earlier_uids))
+        if None in (pid, *others):
+            return None
+        if set(others) - {pid}:
+            raise ValueError("These scans belong to different people, so they can't be compared")
+        sid = db.insert_for_profile("compare_sets", {
+            "region": region, "seq": seq, "kind": kind, "reference_series_uid": reference_uid,
+            "status": "queued", "created_at": time.time(), "profile_id": pid}, c)
+        if sid is None:
+            return None
+        c.executemany("INSERT INTO compare_members (set_id, series_uid, status) VALUES (?,?,'queued')",
+                      [(sid, uid) for uid in earlier_uids])
     return sid
 
 
@@ -78,18 +87,27 @@ def get_set(set_id):
     return s
 
 
-def list_sets():
-    out = db.rows("SELECT * FROM compare_sets ORDER BY id DESC")
+def list_sets(pid):
+    out = db.rows("SELECT * FROM compare_sets WHERE profile_id=? ORDER BY id DESC", (pid,))
     for s in out:
         s["members"] = _members(s["id"])
     return out
 
 
+def set_folder(set_id):
+    return config.RESULTS_DIR / "compare" / str(set_id)
+
+
+def delete_set_rows(c, set_id):
+    c.execute("DELETE FROM compare_members WHERE set_id=?", (set_id,))
+    c.execute("DELETE FROM compare_findings WHERE set_id=?", (set_id,))
+    c.execute("DELETE FROM compare_sets WHERE id=?", (set_id,))
+
+
 def delete_set(set_id):
-    db.execute("DELETE FROM compare_members WHERE set_id=?", (set_id,))
-    db.execute("DELETE FROM compare_findings WHERE set_id=?", (set_id,))
-    db.execute("DELETE FROM compare_sets WHERE id=?", (set_id,))
-    shutil.rmtree(config.RESULTS_DIR / "compare" / str(set_id), ignore_errors=True)
+    with removal.delete() as (c, files):   # all at once: a note arriving from the AI can't land in between
+        delete_set_rows(c, set_id)
+        files.append(set_folder(set_id))
 
 
 BUSY = ("queued", "preparing")
@@ -111,28 +129,33 @@ def update_member(set_id, series_uid, **fields):
     _update("compare_members", "set_id=? AND series_uid=?", (set_id, series_uid), _enc(fields))
 
 
-def sets_for_study(study_uid):
+def sets_for_study(c, study_uid):
     """Ids of sets whose reference or any member series belongs to the study."""
-    return [r["id"] for r in db.rows(
+    return [r["id"] for r in c.execute(
         "SELECT DISTINCT s.id FROM compare_sets s "
         "LEFT JOIN compare_members m ON m.set_id = s.id "
         "WHERE s.reference_series_uid IN (SELECT series_uid FROM series WHERE study_uid=?) "
         "OR m.series_uid IN (SELECT series_uid FROM series WHERE study_uid=?) "
-        "ORDER BY s.id", (study_uid, study_uid))]
+        "ORDER BY s.id", (study_uid, study_uid)).fetchall()]
 
 
 def add_compare_finding(set_id, earlier_uid, plane, index, text):
-    return db.execute(
-        "INSERT INTO compare_findings (set_id, earlier_series_uid, plane, image_index, content, "
-        "created_at) VALUES (?,?,?,?,?,?)", (set_id, earlier_uid, plane, index, text, time.time()))
+    """Returns its id, or None (nothing stored) if the comparison has been deleted."""
+    with db.conn() as c:
+        cur = c.execute(
+            "INSERT INTO compare_findings (set_id, earlier_series_uid, plane, image_index, content, "
+            "created_at) SELECT ?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM compare_sets WHERE id=?)",
+            (set_id, earlier_uid, plane, index, text, time.time(), set_id))
+        return cur.lastrowid if cur.rowcount else None
 
 
 # ---- reports ----------------------------------------------------------------
 
-def create_report(title):
+def create_report(pid, title):
+    """None (nothing stored) if the person has been deleted."""
     now = time.time()
-    return db.execute("INSERT INTO reports (title, created_at, updated_at) VALUES (?,?,?)",
-                      (title, now, now))
+    return db.insert_for_profile("reports", {"title": title, "created_at": now, "updated_at": now,
+                                             "profile_id": pid})
 
 
 def _items(report_id):
@@ -148,9 +171,10 @@ def get_report(report_id):
     return r
 
 
-def list_reports():
+def list_reports(pid):
     return db.rows("SELECT r.*, (SELECT COUNT(*) FROM report_items i WHERE i.report_id=r.id) "
-                   "AS n_items FROM reports r ORDER BY r.updated_at DESC, r.id DESC")
+                   "AS n_items FROM reports r WHERE r.profile_id=? "
+                   "ORDER BY r.updated_at DESC, r.id DESC", (pid,))
 
 
 def _touch(report_id):
@@ -168,24 +192,49 @@ def delete_report(report_id):
     db.execute("DELETE FROM reports WHERE id=?", (report_id,))
 
 
+# the report item fields that name a record which belongs to a person through its study
+_STUDY_LINKS = (("tag_id", "tags"), ("measurement_id", "measurements"),
+                ("view_id", "saved_views"), ("capture_id", "captures"))
+
+
+def _check_owner(report_id, fields):
+    """ValueError when a field would put somebody else's record into the report. Records that
+    don't exist are left alone: they show as deleted."""
+    report = db.one("SELECT profile_id FROM reports WHERE id=?", (report_id,))
+    if not report:
+        return
+    owners = {db.profile_of_series(u) for u in fields.get("earlier_series_uids") or []}
+    if fields.get("set_id") is not None:
+        s = db.one("SELECT profile_id FROM compare_sets WHERE id=?", (fields["set_id"],))
+        owners.add((s or {}).get("profile_id"))
+    for key, table in _STUDY_LINKS:
+        if fields.get(key) is not None:
+            row = db.one(f"SELECT study_uid FROM {table} WHERE id=?", (fields[key],))
+            owners.add(db.profile_of_study((row or {}).get("study_uid")))
+    if owners - {None, report["profile_id"]}:
+        raise ValueError("That belongs to someone else, so it can't go in this report")
+
+
 def add_item(report_id, **fields):
+    """None (nothing stored) if the report has been deleted."""
     _check(fields, ITEM_FIELDS)
+    _check_owner(report_id, fields)
     f = _enc(fields)
     if f.get("position") is None:
         f["position"] = (db.one("SELECT COALESCE(MAX(position), -1) + 1 AS p FROM report_items "
                                 "WHERE report_id=?", (report_id,)) or {"p": 0})["p"]
     f["report_id"] = report_id
-    cols = list(f)
-    iid = db.execute(f"INSERT INTO report_items ({', '.join(cols)}) "
-                     f"VALUES ({', '.join('?' * len(cols))})", [f[c] for c in cols])
+    iid = db.insert_while("reports", "id", report_id, "report_items", f)
     _touch(report_id)
     return iid
 
 
 def update_item(item_id, **fields):
     _check(fields, ITEM_FIELDS)
-    _update("report_items", "id=?", (item_id,), _enc(fields))
     it = db.one("SELECT report_id FROM report_items WHERE id=?", (item_id,))
+    if it:
+        _check_owner(it["report_id"], fields)
+    _update("report_items", "id=?", (item_id,), _enc(fields))
     if it:
         _touch(it["report_id"])
 

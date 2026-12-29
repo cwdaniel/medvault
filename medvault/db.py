@@ -1,10 +1,13 @@
 """Tiny SQLite layer. One connection per call keeps it thread-safe."""
 import json
+import logging
 import sqlite3
 import time
-from contextlib import contextmanager
+from contextlib import closing, contextmanager, nullcontext
 
 from . import config
+
+log = logging.getLogger("medvault.db")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS studies (
@@ -16,7 +19,9 @@ CREATE TABLE IF NOT EXISTS studies (
     modalities    TEXT,
     source        TEXT,
     imported_at   REAL,
-    summary       TEXT
+    summary       TEXT,
+    profile_id    INTEGER,
+    dicom_uid     TEXT
 );
 CREATE TABLE IF NOT EXISTS series (
     series_uid    TEXT PRIMARY KEY,
@@ -27,7 +32,8 @@ CREATE TABLE IF NOT EXISTS series (
     series_number INTEGER,
     num_files     INTEGER DEFAULT 0,
     path          TEXT,
-    hidden        INTEGER DEFAULT 0
+    hidden        INTEGER DEFAULT 0,
+    dicom_uid     TEXT
 );
 CREATE TABLE IF NOT EXISTS findings (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -43,15 +49,191 @@ CREATE TABLE IF NOT EXISTS jobs (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     kind          TEXT,
     target        TEXT,
-    status        TEXT,          -- queued | running | done | error
+    status        TEXT,          -- queued | running | asking (an import) | done | error
     message       TEXT,
     progress      REAL DEFAULT 0,
     created_at    REAL,
+    updated_at    REAL,
+    profile_id    INTEGER,
+    study_uid     TEXT,
+    question      TEXT           -- what it is asking, as JSON: [{key, name, birth, images}]
+);
+CREATE TABLE IF NOT EXISTS logins (          -- people who have signed in
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    sub           TEXT UNIQUE,
+    username      TEXT,
+    first_seen    REAL,
+    last_seen     REAL,
+    is_owner      INTEGER DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS profiles (        -- whose records these are
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    name          TEXT,
+    creator_login_id INTEGER,    -- NULL = nobody yet
+    created_at    REAL,
+    reassigned_at REAL
+);
+CREATE TABLE IF NOT EXISTS profile_shares (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    profile_id    INTEGER,
+    login_id      INTEGER,       -- NULL = waiting for that username to sign in
+    username      TEXT,
+    created_at    REAL
+);
+CREATE TABLE IF NOT EXISTS profile_info (    -- each person's own health info, entered in the app
+    profile_id    INTEGER,
+    key           TEXT,
+    value         TEXT,
+    PRIMARY KEY (profile_id, key)
+);
+CREATE TABLE IF NOT EXISTS chats (           -- one per conversation in chat_messages
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    profile_id    INTEGER,
+    created_at    REAL,
+    locked_at     REAL
+);
+CREATE TABLE IF NOT EXISTS removals (        -- files of deleted records, still to be removed
+    path          TEXT PRIMARY KEY,
+    created_at    REAL
+);
+CREATE TABLE IF NOT EXISTS upload_batches (
+    id            TEXT PRIMARY KEY,
+    profile_id    INTEGER,
+    created_at    REAL,
+    job_id        INTEGER        -- the import it was handed to
+);
+CREATE TABLE IF NOT EXISTS sessions (        -- who is signed in, see auth/sessions.py
+    id_hash       TEXT PRIMARY KEY,          -- of the cookie, which itself is stored nowhere
+    login_id      INTEGER,
+    created_at    REAL,
+    last_used_at  REAL,
+    checked_at    REAL,          -- when Keycloak last said this login is still welcome
+    refresh_token TEXT,
+    id_token      TEXT
+);
+CREATE TABLE IF NOT EXISTS visits (          -- preparing for a doctor's visit, see visits.py
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    profile_id    INTEGER,
+    doctor        TEXT,
+    visit_date    TEXT,
+    story         TEXT,          -- in their own words
+    concern       TEXT,          -- from here on the page for the doctor; lists have one item per line
+    details       TEXT,
+    tried         TEXT,
+    also          TEXT,
+    questions     TEXT,
+    hoping        TEXT,
+    missing       TEXT,          -- what the doctor will ask and the story doesn't say (not printed)
+    record_id     INTEGER,       -- the visit in the health records this is for
+    answers       TEXT,          -- JSON {question: what the doctor said}: those that were asked
+    with_pains    INTEGER DEFAULT 1,         -- where it hurts is on the page too
+    created_at    REAL,
     updated_at    REAL
 );
-CREATE TABLE IF NOT EXISTS profile (       -- the patient's own health info, entered in the app
+CREATE TABLE IF NOT EXISTS pains (           -- where it hurts, see pains.py
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    profile_id    INTEGER,
+    figure        TEXT,          -- male / female: the one it was marked on
+    region        TEXT,          -- the area, as in body/regions-*.json
+    spot          TEXT,          -- JSON {p: the point in metres, n: which way the skin faces}; NULL = the area as a whole
+    level         INTEGER,       -- 0 to 10
+    levels        TEXT,          -- JSON {day: level}: how that changed
+    types         TEXT,          -- JSON list: aching, sharp ...
+    since         TEXT,
+    often         TEXT,
+    note          TEXT,
+    ended         TEXT,          -- the day it was gone
+    created_at    REAL,
+    updated_at    REAL
+);
+CREATE TABLE IF NOT EXISTS record_files (    -- what health records came from, see records/
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    profile_id    INTEGER,
+    name          TEXT,
+    kind          TEXT,          -- xml (a portal's summary) | pdf | jpg | png | txt; also its extension
+    sha           TEXT,
+    status        TEXT,          -- waiting | reading (by the AI) | done | error
+    message       TEXT,
+    text          TEXT,          -- everything it says, for searching
+    record_id     INTEGER,       -- a hospital's file that belongs to this record (records/attached.py), and
+    src           TEXT,          -- where it was there; NULL = somebody added it here
+    created_at    REAL
+);
+CREATE TABLE IF NOT EXISTS records (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    profile_id    INTEGER,
+    file_id       INTEGER,       -- NULL = typed in, or fetched
+    link_id       INTEGER,       -- the MyChart connection that brought it
+    kind          TEXT,          -- records/store.py KINDS
+    date          TEXT,          -- YYYY-MM-DD, or only as much of it as is known
+    title         TEXT,
+    doctor        TEXT,
+    place         TEXT,
+    body          TEXT,
+    data          TEXT,          -- JSON: a result's value, unit, range ...
+    by_ai         INTEGER DEFAULT 0,         -- the AI read it from a document, and nobody has checked it yet
+    edited        INTEGER DEFAULT 0,
+    asof          TEXT,          -- the date of the summary that said so last
+    looked        INTEGER DEFAULT 0,         -- records/watch.py: 1 = has looked for changes, 2 = its notice has been seen
+    gist          TEXT,          -- JSON: what the AI took from this visit or test for the journey, see records/journey.py
+    key           TEXT,          -- what makes it the same one in the next summary
+    created_at    REAL,
+    updated_at    REAL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ix_records_key ON records(profile_id, key);
+CREATE INDEX IF NOT EXISTS ix_records_file ON records(file_id);
+CREATE TABLE IF NOT EXISTS journeys (        -- what the AI made of all the records together, see records/journey.py
+    profile_id    INTEGER PRIMARY KEY,
+    own           TEXT,          -- how the patient tells it
+    data          TEXT,          -- JSON {topics, stories, views, checks}
+    marks         TEXT,          -- JSON {what was asked for: done, or no = not needed}: said by a person
+    paused        INTEGER DEFAULT 0,
+    updated_at    REAL
+);
+CREATE TABLE IF NOT EXISTS providers (       -- who the doctors in the records are, see records/providers.py
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    profile_id    INTEGER,
+    key           TEXT,          -- first and last name
+    npi           TEXT,
+    source        TEXT,          -- of the NPI: 'hospital', 'name' (found by it) or 'picked' by a person
+    data          TEXT,          -- JSON: specialty, address, phone ..., or those it could be
+    updated_at    REAL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ix_providers_key ON providers(profile_id, key);
+CREATE TABLE IF NOT EXISTS provider_sites (  -- the hospitals' websites that have pages about them, see records/sites.py
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    profile_id    INTEGER,
+    name          TEXT,
+    url           TEXT,
+    how           TEXT,          -- JSON, where the pages of its doctors are: lists and their count, or the form or address of its search
+    created_at    REAL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ix_provider_sites_url ON provider_sites(profile_id, url);
+CREATE TABLE IF NOT EXISTS settings (        -- of this server, set in the app: MedVault's IDs at Epic
     key           TEXT PRIMARY KEY,
     value         TEXT
+);
+CREATE TABLE IF NOT EXISTS mychart_links (   -- connections to a hospital's MyChart, see mychart/sync.py
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    profile_id    INTEGER,
+    hospital      TEXT,
+    base          TEXT,          -- the address of its server
+    token_url     TEXT,
+    zone          TEXT,          -- the time zone the patient's days are in
+    state         TEXT,          -- of a sign-in that isn't finished yet, and so is the verifier
+    verifier      TEXT,
+    patient       TEXT,          -- the hospital's number for whose records these are
+    patient_name  TEXT,
+    birth         TEXT,
+    client_id     TEXT DEFAULT '',           -- this connection's own; '' = its records could be read only once
+    private_key   TEXT DEFAULT '',
+    status        TEXT,
+    message       TEXT,
+    deleted       TEXT DEFAULT '',           -- keys of fetched records somebody deleted here, one per line
+    reads         INTEGER DEFAULT 0,         -- sync.READS when everything was read last
+    created_at    REAL,
+    tried_at      REAL,
+    synced_at     REAL
 );
 CREATE TABLE IF NOT EXISTS chat_messages (  -- general "Ask the AI" conversations
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -68,7 +250,8 @@ CREATE TABLE IF NOT EXISTS compare_sets (
     reference_series_uid TEXT,
     status        TEXT DEFAULT 'queued',
     message       TEXT,
-    created_at    REAL
+    created_at    REAL,
+    profile_id    INTEGER
 );
 CREATE TABLE IF NOT EXISTS compare_members (
     set_id        INTEGER,
@@ -94,7 +277,8 @@ CREATE TABLE IF NOT EXISTS reports (
     title         TEXT,
     appointment   TEXT,
     created_at    REAL,
-    updated_at    REAL
+    updated_at    REAL,
+    profile_id    INTEGER
 );
 CREATE TABLE IF NOT EXISTS report_items (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -189,6 +373,15 @@ CREATE INDEX IF NOT EXISTS ix_chat_conv ON chat_messages(conv_id);
 CREATE INDEX IF NOT EXISTS ix_series_study ON series(study_uid);
 CREATE INDEX IF NOT EXISTS ix_findings_series ON findings(series_uid);
 CREATE INDEX IF NOT EXISTS ix_findings_study ON findings(study_uid);
+CREATE INDEX IF NOT EXISTS ix_studies_profile ON studies(profile_id);
+CREATE INDEX IF NOT EXISTS ix_reports_profile ON reports(profile_id);
+CREATE INDEX IF NOT EXISTS ix_compare_sets_profile ON compare_sets(profile_id);
+CREATE INDEX IF NOT EXISTS ix_jobs_profile ON jobs(profile_id);
+CREATE INDEX IF NOT EXISTS ix_shares_profile ON profile_shares(profile_id);
+CREATE INDEX IF NOT EXISTS ix_chats_profile ON chats(profile_id);
+CREATE INDEX IF NOT EXISTS ix_visits_profile ON visits(profile_id);
+CREATE INDEX IF NOT EXISTS ix_pains_profile ON pains(profile_id);
+CREATE INDEX IF NOT EXISTS ix_batches_profile ON upload_batches(profile_id);
 """
 
 
@@ -206,9 +399,22 @@ CHAT_EXTRA_COLS = (("meta", "TEXT"),)
 CAPTURE_EXTRA_COLS = (("approximate", "INTEGER DEFAULT 0"),)
 
 
+WAIT_S = 30      # for somebody else who is writing
+REWRITE_WAIT_S = 10      # less: everybody who comes after it waits as well
+
+
+def connect(path, **options):
+    """Every connection MedVault opens. By itself SQLite only marks the room of a deleted row as free, and
+    the text stays in the file until something else is written there. So it is told to erase it. (Now and
+    then a piece stays all the same, where SQLite had moved rows to another place: see rewrite.)"""
+    c = sqlite3.connect(path, **options)
+    c.execute("PRAGMA secure_delete=ON")
+    return c
+
+
 @contextmanager
 def conn():
-    c = sqlite3.connect(config.DB_PATH, timeout=30)
+    c = connect(config.DB_PATH, timeout=WAIT_S)
     c.row_factory = sqlite3.Row
     try:
         yield c
@@ -217,30 +423,69 @@ def conn():
         c.close()
 
 
-def init():
+def rewrite():
+    """Write the database file anew, with only what is in it now, so nothing deleted is left anywhere in it.
+    Not while a connection is open here: it has to be alone with the file, and everybody else waits until it
+    is done. If it can't be done now, the next start does it, so that is no reason for anything to fail.
+
+    Ids stay as they are. The numbers SQLite gives rows of its own accord (rowid) may change, but not their
+    order, which is all that is used of them (compare/store.py)."""
+    try:
+        with closing(connect(config.DB_PATH, timeout=REWRITE_WAIT_S, isolation_level=None)) as c:
+            c.execute("PRAGMA temp_store=MEMORY")   # else a copy goes into the computer's own temporary folder
+            c.execute("VACUUM")
+    except Exception as e:
+        log.warning("couldn't write the database file anew, so a piece of deleted text may stay in it until the "
+                    "next start: %s", e)
+
+
+def using(c=None):
+    """The caller's connection (which stays open and is committed by them), or a new one."""
+    return conn() if c is None else nullcontext(c)
+
+
+def add_columns(c):
+    """Columns added after the first release (CREATE TABLE IF NOT EXISTS won't add them)."""
+    have = {r[1] for r in c.execute("PRAGMA table_info(studies)")}
+    for col in STUDY_EXTRA_COLS:
+        if col not in have:
+            c.execute(f"ALTER TABLE studies ADD COLUMN {col} TEXT")
+    have = {r[1] for r in c.execute("PRAGMA table_info(report_items)")}
+    for col, decl in REPORT_ITEM_EXTRA_COLS:
+        if col not in have:
+            c.execute(f"ALTER TABLE report_items ADD COLUMN {col} {decl}")
+    for table, extra in (("measurements", MEASUREMENT_EXTRA_COLS),
+                         ("captures", CAPTURE_EXTRA_COLS),
+                         ("chat_messages", CHAT_EXTRA_COLS),
+                         ("upload_batches", (("job_id", "INTEGER"),)),
+                         ("visits", (("record_id", "INTEGER"), ("answers", "TEXT"), ("with_pains", "INTEGER DEFAULT 1"))),
+                         ("records", (("link_id", "INTEGER"), ("looked", "INTEGER DEFAULT 0"), ("gist", "TEXT"))),
+                         ("record_files", (("record_id", "INTEGER"), ("src", "TEXT"))),
+                         ("mychart_links", (("reads", "INTEGER DEFAULT 0"),))):
+        have = {r[1] for r in c.execute(f"PRAGMA table_info({table})")}
+        for col, decl in extra:
+            if col not in have:
+                c.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
+                if table == "measurements" and col == "approximate":
+                    # rows mapped before the column existed
+                    c.execute("UPDATE measurements SET approximate=1 "
+                              "WHERE source_measurement_id IS NOT NULL")
+
+
+def init(starting=True):
+    """starting: this is MedVault itself, so what it was doing when it was closed is over. A helper program
+    that opens the same database says False, or it would end what a running MedVault is doing."""
+    from .profiles import migrate   # here, not at the top: it imports this module
     config.ensure_dirs()
+    migrate.run()   # first: it copies the file before anything changes it
     with conn() as c:
         c.executescript(SCHEMA)
-        # Columns added after the first release (CREATE TABLE IF NOT EXISTS won't add them).
-        have = {r[1] for r in c.execute("PRAGMA table_info(studies)")}
-        for col in STUDY_EXTRA_COLS:
-            if col not in have:
-                c.execute(f"ALTER TABLE studies ADD COLUMN {col} TEXT")
-        have = {r[1] for r in c.execute("PRAGMA table_info(report_items)")}
-        for col, decl in REPORT_ITEM_EXTRA_COLS:
-            if col not in have:
-                c.execute(f"ALTER TABLE report_items ADD COLUMN {col} {decl}")
-        for table, extra in (("measurements", MEASUREMENT_EXTRA_COLS),
-                             ("captures", CAPTURE_EXTRA_COLS),
-                             ("chat_messages", CHAT_EXTRA_COLS)):
-            have = {r[1] for r in c.execute(f"PRAGMA table_info({table})")}
-            for col, decl in extra:
-                if col not in have:
-                    c.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
-                    if table == "measurements" and col == "approximate":
-                        # rows mapped before the column existed
-                        c.execute("UPDATE measurements SET approximate=1 "
-                                  "WHERE source_measurement_id IS NOT NULL")
+        add_columns(c)
+        if not starting:
+            return
+        # What an import had read, and is asking about, was only in memory.
+        c.execute("UPDATE jobs SET status='error', question=NULL, target=?, "
+                  "message='MedVault restarted. Import this folder again.' WHERE status='asking'", (OTHER_FOLDER,))
         # A job left "running" when the app was closed will never finish.
         c.execute("UPDATE jobs SET status='error', message='Interrupted (app was closed)' "
                   "WHERE status IN ('running','queued')")
@@ -269,25 +514,107 @@ def execute(sql, args=()):
 
 # ---- studies / series -------------------------------------------------------
 
-def upsert_study(study_uid, **f):
-    existing = one("SELECT study_uid, modalities FROM studies WHERE study_uid=?", (study_uid,))
-    if existing:
-        mods = set(filter(None, (existing["modalities"] or "").split(",")))
-        if f.get("modalities"):
-            mods |= set(f["modalities"].split(","))
-        execute("UPDATE studies SET modalities=?, patient_age=COALESCE(patient_age, ?), "
-                "patient_sex=COALESCE(patient_sex, ?), patient_birth=COALESCE(patient_birth, ?) "
-                "WHERE study_uid=?", (",".join(sorted(mods)), f.get("patient_age"),
-                                      f.get("patient_sex"), f.get("patient_birth"), study_uid))
-        return
-    execute(
-        "INSERT INTO studies (study_uid, patient_name, patient_id, study_date, description, "
-        "modalities, source, imported_at, patient_age, patient_sex, patient_birth) "
-        "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-        (study_uid, f.get("patient_name"), f.get("patient_id"), f.get("study_date"),
-         f.get("description"), f.get("modalities"), f.get("source"), time.time(),
-         f.get("patient_age"), f.get("patient_sex"), f.get("patient_birth")),
-    )
+def upsert_study(study_uid, *, profile_id, dicom_uid=None, c=None, **f):
+    """A study that is already there keeps its owner. False (nothing stored) if the person has been
+    deleted. dicom_uid: what the disc calls it. c: a connection in the middle of a transaction."""
+    begin = c is None
+    with using(c) as c:
+        if begin:
+            c.execute("BEGIN IMMEDIATE")     # so a delete can't slip in between the check and the row
+        if not profile_exists(profile_id, c):
+            return False
+        existing = c.execute("SELECT modalities FROM studies WHERE study_uid=?", (study_uid,)).fetchone()
+        if existing:
+            mods = set(filter(None, (existing["modalities"] or "").split(",")))
+            if f.get("modalities"):
+                mods |= set(f["modalities"].split(","))
+            c.execute("UPDATE studies SET modalities=?, patient_age=COALESCE(patient_age, ?), "
+                      "patient_sex=COALESCE(patient_sex, ?), patient_birth=COALESCE(patient_birth, ?) "
+                      "WHERE study_uid=?", (",".join(sorted(mods)), f.get("patient_age"),
+                                            f.get("patient_sex"), f.get("patient_birth"), study_uid))
+            return True
+        c.execute(
+            "INSERT INTO studies (study_uid, patient_name, patient_id, study_date, description, "
+            "modalities, source, imported_at, patient_age, patient_sex, patient_birth, profile_id, "
+            "dicom_uid) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (study_uid, f.get("patient_name"), f.get("patient_id"), f.get("study_date"),
+             f.get("description"), f.get("modalities"), f.get("source"), time.time(),
+             f.get("patient_age"), f.get("patient_sex"), f.get("patient_birth"), profile_id,
+             study_uid if dicom_uid is None else dicom_uid),
+        )
+        return True
+
+
+def insert_while(owners, key, value, table, fields, c=None):
+    """Insert a row about something in the table `owners`; returns its id, or None (nothing stored)
+    if that has been deleted. One statement, so a delete can't slip in between the check and the
+    insert."""
+    cols = list(fields)
+    with using(c) as c:
+        cur = c.execute(
+            f"INSERT INTO {table} ({', '.join(cols)}) SELECT {', '.join('?' * len(cols))} "
+            f"WHERE EXISTS (SELECT 1 FROM {owners} WHERE {key}=?)", [*fields.values(), value])
+        return cur.lastrowid if cur.rowcount else None
+
+
+def insert_for_study(table, fields):
+    return insert_while("studies", "study_uid", fields.get("study_uid"), table, fields)
+
+
+def insert_for_profile(table, fields, c=None):
+    return insert_while("profiles", "id", fields.get("profile_id"), table, fields, c)
+
+
+def setting(key):
+    row = one("SELECT value FROM settings WHERE key=?", (key,))
+    return row["value"] if row else ""
+
+
+def set_setting(key, value):
+    execute("INSERT INTO settings (key, value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, value))
+
+
+def study_exists(study_uid):
+    return bool(one("SELECT 1 x FROM studies WHERE study_uid=?", (study_uid,)))
+
+
+def profile_exists(pid, c=None):
+    with using(c) as c:
+        return bool(c.execute("SELECT 1 FROM profiles WHERE id=?", (pid,)).fetchone())
+
+
+def profile_of_study(study_uid):
+    return (one("SELECT profile_id FROM studies WHERE study_uid=?", (study_uid,)) or {}).get("profile_id")
+
+
+def profile_of_series(series_uid, c=None):
+    with using(c) as c:
+        row = c.execute("SELECT st.profile_id FROM series s JOIN studies st ON st.study_uid = s.study_uid "
+                        "WHERE s.series_uid=?", (series_uid,)).fetchone()
+    return row and row[0]
+
+
+class ScanGone(Exception):
+    """The scan was deleted, or belongs to somebody else by now."""
+
+    def __init__(self):
+        super().__init__("The scan was deleted")
+
+
+def study_of(pid, study_uid):
+    """That study of person pid, or ScanGone if they don't have it (any more)."""
+    study = one("SELECT * FROM studies WHERE study_uid=? AND profile_id=?", (study_uid, pid))
+    if study is None:
+        raise ScanGone()
+    return study
+
+
+def scan_of(pid, series_uid):
+    """(the series, its study) of person pid, or ScanGone if they don't have it (any more)."""
+    series = one("SELECT * FROM series WHERE series_uid=?", (series_uid,))
+    if series is None:
+        raise ScanGone()
+    return series, study_of(pid, series["study_uid"])
 
 
 # ---- patient profile ----------------------------------------------------------
@@ -295,60 +622,74 @@ def upsert_study(study_uid, **f):
 PROFILE_KEYS = ("dob", "sex", "conditions", "medications", "allergies", "surgeries", "family", "other")
 
 
-def get_profile():
-    p = {k: "" for k in PROFILE_KEYS}
-    p.update({r["key"]: r["value"] or "" for r in rows("SELECT key, value FROM profile")})
-    return p
+def upsert_series(series_uid, study_uid, path, *, dicom_uid=None, c=None, **f):
+    """False (nothing stored) if the study, or the person it is of, has been deleted."""
+    with using(c) as c:
+        if c.execute("SELECT 1 FROM series WHERE series_uid=?", (series_uid,)).fetchone():
+            return True
+        of_somebody = "studies st JOIN profiles p ON p.id = st.profile_id"
+        return insert_while(of_somebody, "st.study_uid", study_uid, "series", {
+            "series_uid": series_uid, "study_uid": study_uid, "modality": f.get("modality"),
+            "description": f.get("description"), "body_part": f.get("body_part"),
+            "series_number": f.get("series_number"), "path": str(path),
+            "dicom_uid": series_uid if dicom_uid is None else dicom_uid}, c) is not None
 
 
-def set_profile(values):
-    with conn() as c:
-        for k in PROFILE_KEYS:
-            if k in values:
-                c.execute("INSERT INTO profile(key, value) VALUES (?, ?) "
-                          "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                          (k, str(values[k] or "").strip()))
-
-
-def upsert_series(series_uid, study_uid, path, **f):
-    if one("SELECT series_uid FROM series WHERE series_uid=?", (series_uid,)):
-        return
-    execute(
-        "INSERT INTO series (series_uid, study_uid, modality, description, body_part, "
-        "series_number, path) VALUES (?,?,?,?,?,?,?)",
-        (series_uid, study_uid, f.get("modality"), f.get("description"), f.get("body_part"),
-         f.get("series_number"), str(path)),
-    )
-
-
-def set_series_count(series_uid, n):
-    execute("UPDATE series SET num_files=? WHERE series_uid=?", (n, series_uid))
+def set_series_count(series_uid, n, c=None):
+    with using(c) as c:
+        c.execute("UPDATE series SET num_files=? WHERE series_uid=?", (n, series_uid))
 
 
 # ---- findings ---------------------------------------------------------------
 
-def add_finding(study_uid, series_uid, kind, content, title=None, image_index=None):
-    if not isinstance(content, str):
-        content = json.dumps(content)
-    return execute(
-        "INSERT INTO findings (study_uid, series_uid, kind, image_index, title, content, created_at) "
-        "VALUES (?,?,?,?,?,?,?)",
-        (study_uid, series_uid, kind, image_index, title, content, time.time()),
-    )
+# The AI takes minutes, and meanwhile a scan can be deleted, moved to somebody else, or imported again
+# for them under the same number. So each of these is told whose scan it was when the work began, and
+# does nothing once it isn't theirs any more.
+
+def add_finding(study_uid, series_uid, kind, content, title=None, image_index=None, *, profile_id, now=None, c=None):
+    """Store it and return its id, or None (nothing stored) if the study isn't that person's any more.
+    now(content, image_index) gives both again, with images at the place they have at that moment. No import
+    can bring in others between that and the row, and the next one moves it along with the rest (places.py)."""
+    with using(c) as c:   # one statement, so nothing can slip in between check and insert
+        if now:
+            c.execute("BEGIN IMMEDIATE")
+            content, image_index = now(content, image_index)
+        if not isinstance(content, str):
+            content = json.dumps(content)
+        cur = c.execute(
+            "INSERT INTO findings (study_uid, series_uid, kind, image_index, title, content, "
+            "created_at) SELECT ?,?,?,?,?,?,? WHERE EXISTS "
+            "(SELECT 1 FROM studies WHERE study_uid=? AND profile_id=?)",
+            (study_uid, series_uid, kind, image_index, title, content, time.time(), study_uid, profile_id))
+        return cur.lastrowid if cur.rowcount else None
 
 
-def clear_findings(series_uid, kinds):
+def clear_findings(series_uid, kinds, *, profile_id):
     q = ",".join("?" * len(kinds))
-    execute(f"DELETE FROM findings WHERE series_uid=? AND kind IN ({q})", (series_uid, *kinds))
+    execute(f"DELETE FROM findings WHERE series_uid=? AND kind IN ({q}) AND study_uid IN "
+            "(SELECT study_uid FROM studies WHERE profile_id=?)", (series_uid, *kinds, profile_id))
+
+
+def store_summary(study_uid, text, *, profile_id):
+    """Put it in the place of the summary there was. False (nothing changed) if the study isn't that
+    person's any more."""
+    with conn() as c:
+        if not c.execute("UPDATE studies SET summary=? WHERE study_uid=? AND profile_id=?",
+                         (text, study_uid, profile_id)).rowcount:
+            return False
+        c.execute("DELETE FROM findings WHERE study_uid=? AND kind='summary'", (study_uid,))
+        add_finding(study_uid, None, "summary", text, profile_id=profile_id, c=c)
+        return True
 
 
 # ---- jobs -------------------------------------------------------------------
 
-def new_job(kind, target, message="Queued"):
+def new_job(kind, target, message="Queued", *, profile_id, study_uid=None):
+    """None (nothing stored) if the person has been deleted."""
     now = time.time()
-    return execute(
-        "INSERT INTO jobs (kind, target, status, message, created_at, updated_at) "
-        "VALUES (?,?,?,?,?,?)", (kind, target, "queued", message, now, now))
+    return insert_for_profile("jobs", {
+        "kind": kind, "target": target, "status": "queued", "message": message, "created_at": now,
+        "updated_at": now, "profile_id": profile_id, "study_uid": study_uid})
 
 
 def update_job(job_id, status=None, message=None, progress=None):
@@ -361,3 +702,55 @@ def update_job(job_id, status=None, message=None, progress=None):
         sets.append("progress=?"); args.append(progress)
     args.append(job_id)
     execute(f"UPDATE jobs SET {', '.join(sets)} WHERE id=?", args)
+
+
+# What an import's folder is called once not all of it went to the person that was open. Folders are often named
+# after the patient, and everybody who may open that person reads this.
+OTHER_FOLDER = "A folder of scans"
+
+
+def ask(job_id, question, message):
+    """From here the job waits for somebody to answer. False if it is gone."""
+    with conn() as c:
+        return c.execute("UPDATE jobs SET status='asking', question=?, message=?, updated_at=? WHERE id=?",
+                         (json.dumps(question), message, time.time(), job_id)).rowcount > 0
+
+
+def answered(job_id, message, target):
+    """It is in the queue again, and what it asked is forgotten. False if it wasn't asking: of two answers
+    at the same moment only one counts. target: what the folder is called from now on."""
+    with conn() as c:
+        return c.execute("UPDATE jobs SET status='queued', question=NULL, message=?, target=?, updated_at=? "
+                         "WHERE id=? AND status='asking'", (message, target, time.time(), job_id)).rowcount > 0
+
+
+# ---- chats ------------------------------------------------------------------
+
+def new_chat(pid, c=None):
+    """None (nothing stored) if the person has been deleted."""
+    return insert_for_profile("chats", {"profile_id": pid, "created_at": time.time()}, c)
+
+
+def chat(conv_id):
+    return one("SELECT * FROM chats WHERE id=?", (conv_id,))
+
+
+def save_turn(pid, conv_id, messages):
+    """Store one question and answer, as (role, content, created_at, meta) rows, and return the
+    conversation's number (a new one when conv_id is None). Nothing is stored if the chat, or the
+    person, was deleted while the AI was answering."""
+    with conn() as c:
+        c.execute("BEGIN IMMEDIATE")  # so a delete can't slip in between the check and the rows
+        if conv_id is None:
+            conv_id = new_chat(pid, c)
+        if c.execute("SELECT 1 FROM chats JOIN profiles p ON p.id = profile_id WHERE chats.id=? AND p.id=?",
+                     (conv_id, pid)).fetchone():
+            c.executemany("INSERT INTO chat_messages(conv_id, role, content, created_at, meta) "
+                          "VALUES (?,?,?,?,?)", [(conv_id, *m) for m in messages])
+    return conv_id
+
+
+def delete_chat(conv_id):
+    with conn() as c:
+        c.execute("DELETE FROM chat_messages WHERE conv_id=?", (conv_id,))
+        c.execute("DELETE FROM chats WHERE id=?", (conv_id,))

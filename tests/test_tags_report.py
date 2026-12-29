@@ -6,7 +6,6 @@ import os
 import numpy as np
 import pytest
 import SimpleITK as sitk
-from fastapi.testclient import TestClient
 from PIL import Image
 from pypdf import PdfReader
 
@@ -14,6 +13,7 @@ from conftest import phantom, write_series
 from medvault import app as medapp, jobs, volume3d
 from medvault.compare import prepare, report_pdf
 from medvault.tags import render as tag_render, store as tag_store
+from people import api_client
 
 FOOTER = "Prepared by the patient with MedVault (AI-assisted, not a medical report)"
 
@@ -29,7 +29,7 @@ def _images(pdf):
 @pytest.fixture
 def client(mv, monkeypatch):
     monkeypatch.setattr(jobs, "enqueue_compare", lambda sid: (prepare.prepare_set(sid), 1)[1])
-    return TestClient(medapp.app)
+    return api_client()
 
 
 def _pair(mv, client, earlier_scanner=None):

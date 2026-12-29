@@ -17,13 +17,14 @@ import numpy as np
 import pydicom
 import pytest
 import SimpleITK as sitk
-from fastapi.testclient import TestClient
 
 from conftest import phantom, write_series
 from medvault import analysis, config, db, imaging, volume3d
 from medvault import app as medapp
 from medvault.compare.volume import load_volume
 from medvault.importer import _safe
+from helpers import in_use
+from people import api_client
 
 FAKE = Path(__file__).with_name("fake_totalseg.py")
 
@@ -106,13 +107,13 @@ def fake_totalseg(mv, monkeypatch):
 
 @pytest.fixture
 def client(mv):
-    return TestClient(medapp.app)
+    return api_client()
 
 
 @pytest.fixture
 def analysed_ct(mv, fake_totalseg):
     uid = _write_ct(mv)
-    analysis.totalseg_series(uid)
+    analysis.totalseg_series(uid, profile_id=1)
     return uid
 
 
@@ -144,7 +145,7 @@ def _read_nifti_bytes(data, tmp):
 @pytest.mark.parametrize("d", [DIRECTION, FLIPPED], ids=["sup-to-inf", "flipped-rows-cols"])
 def test_ct_labels_geometry(mv, fake_totalseg, d):
     uid = _write_ct(mv, d=d)
-    analysis.totalseg_series(uid)
+    analysis.totalseg_series(uid, profile_id=1)
     rd = _rd(uid)
     assert volume3d.volume_path(uid) == rd / "ct.nii.gz"
     assert volume3d.ensure_volume(uid) == rd / "ct.nii.gz"
@@ -200,6 +201,97 @@ def test_ct_2d_overlay_and_stats_unchanged(analysed_ct):
     names = {s.split(":", 1)[1]: s.split(":", 1)[0]
              for s in np.load(_rd(uid) / "overlay.npz")["names"]}
     assert names == {v: k for k, v in json.loads((_rd(uid) / "labels.json").read_text()).items()}
+
+
+def _one_more(uid):
+    """A new image above all others, so every other one moves up a place."""
+    [folder] = [Path(r["path"]) for r in db.rows("SELECT path FROM series WHERE series_uid=?", (uid,))]
+    ds = pydicom.dcmread(str(imaging.get_index(uid).entries[0][0]))
+    first, second = (np.array([float(v) for v in pydicom.dcmread(str(p)).ImagePositionPatient])
+                     for p, _ in imaging.get_index(uid).entries[:2])
+    ds.ImagePositionPatient = [float(v) for v in first - (second - first)]
+    ds.SOPInstanceUID = ds.file_meta.MediaStorageSOPInstanceUID = "1.9.9.9"
+    ds.InstanceNumber = 0
+    ds.save_as(str(folder / "more.dcm"))
+    imaging.forget(uid)
+    assert imaging.get_index(uid).entries[0][0].name == "more.dcm" and len(imaging.get_index(uid)) == NZ + 1
+
+
+def _organs_on(uid):
+    """{organ: the image its most of is said to be on}"""
+    result = json.loads(db.one("SELECT content FROM findings WHERE series_uid=? AND kind='totalseg'", (uid,))["content"])
+    return {s["name"]: imaging.get_index(uid).entries[s["slice"]][0].name for s in result["structures"]}
+
+
+def _overlay_seen(uid, client):
+    """Everything that shows it, on the image the liver is on."""
+    i = NZ - 1 - 7
+    flags = [{"structure": "liver", "note": "big", "slice": i}]
+    f = db.one("SELECT id, content FROM findings WHERE series_uid=? AND kind='totalseg'", (uid,))
+    db.execute("UPDATE findings SET content=? WHERE id=?", (json.dumps(json.loads(f["content"]) | {"flags": flags}), f["id"]))
+    [found] = [x for x in client.get(f"/api/series/{uid}").json()["findings"] if x["kind"] == "totalseg"]
+    return (analysis.overlay_png(uid, i) is not None, analysis.overlay_label_at(uid, i, 14, 20),
+            [b["label"] for b in analysis.flagged_structure_boxes(uid, i)],
+            client.get(f"/api/series/{uid}/overlay/{i}").status_code, found["content"]["overlay"])
+
+
+SHOWN, HIDDEN = (True, "liver", ["liver"], 200, True), (False, None, [], 404, False)
+
+
+def test_an_overlay_is_only_shown_while_it_has_a_layer_for_every_image(analysed_ct, client):
+    """Its layers are the images there were. With more of them, the liver would be drawn on another one."""
+    uid = analysed_ct
+    assert _overlay_seen(uid, client) == SHOWN
+    _one_more(uid)
+    assert _overlay_seen(uid, client) == HIDDEN
+    analysis._overlay_cache.clear()                    # after a restart, too
+    assert _overlay_seen(uid, client) == HIDDEN
+    analysis.totalseg_series(uid, profile_id=1)
+    assert (analysis.overlay_label_at(uid, NZ - 7, 14, 20), _overlay_seen(uid, client)[-1]) == ("liver", True)
+
+
+def test_an_organ_map_of_a_scan_that_has_grown_meanwhile(mv, fake_totalseg, monkeypatch, client):
+    uid = _write_ct(mv)
+    analysis.totalseg_series(uid, profile_id=1)
+    on, real = _organs_on(uid), analysis.gpu.run_reserved
+    assert len(on) == 4
+
+    def run(args):
+        proc = real(args)
+        _one_more(uid)
+        return proc
+    monkeypatch.setattr(analysis.gpu, "run_reserved", run)
+    analysis.totalseg_series(uid, profile_id=1)
+    assert _organs_on(uid) == on and _overlay_seen(uid, client) == HIDDEN
+
+
+@pytest.mark.parametrize("reads", [{1}, range(1, 99)], ids=["for a moment", "for long"])
+def test_an_image_that_is_in_use_when_the_organ_map_is_done(mv, fake_totalseg, monkeypatch, reads):
+    """The scan has grown meanwhile. If it can't be found out where the organs are now, it keeps those it had."""
+    uid = _write_ct(mv)
+    analysis.totalseg_series(uid, profile_id=1)
+    on, real = _organs_on(uid), analysis.gpu.run_reserved
+    second = imaging.get_index(uid).entries[1][0].name
+    with monkeypatch.context() as m:
+        def run(args):
+            proc = real(args)
+            _one_more(uid)
+            db.execute("UPDATE findings SET title='before'")
+            imaging.forget(uid)
+            in_use(m, second, reads)
+            return proc
+        m.setattr(analysis.gpu, "run_reserved", run)
+        if reads == {1}:
+            analysis.totalseg_series(uid, profile_id=1)
+        else:
+            with pytest.raises(OSError, match="can't be read"):
+                analysis.totalseg_series(uid, profile_id=1)
+    imaging.forget(uid)
+    [found] = db.rows("SELECT title FROM findings")
+    if reads == {1}:
+        assert found["title"] is None and _organs_on(uid) == on
+    else:
+        assert found["title"] == "before"
 
 
 def test_ct_without_ct_nifti_regenerates_same_grid(analysed_ct):
@@ -262,7 +354,7 @@ def test_reanalysis_drops_old_labels_first(analysed_ct, mv, monkeypatch):
         bad.chmod(0o755)
     monkeypatch.setattr(config, "TOTALSEG_CMD", str(bad))
     with pytest.raises(RuntimeError, match="TotalSegmentator failed"):
-        analysis.totalseg_series(uid)
+        analysis.totalseg_series(uid, profile_id=1)
     rd = _rd(uid)
     assert not (rd / "labels.nii.gz").exists() and not (rd / "labels.json").exists()
     assert not (rd / "seg").exists()  # as before: a failed run leaves no masks
@@ -316,7 +408,7 @@ def test_nibabel_ras_readback(analysed_ct):
 def test_label_failure_does_not_break_totalseg(mv, fake_totalseg, monkeypatch):
     uid = _write_ct(mv)
     monkeypatch.setattr(volume3d, "build_labels", lambda u: 1 / 0)
-    analysis.totalseg_series(uid)
+    analysis.totalseg_series(uid, profile_id=1)
     f = db.one("SELECT content FROM findings WHERE series_uid=? AND kind='totalseg'", (uid,))
     assert json.loads(f["content"])["overlay"] is True
     assert not (_rd(uid) / "labels.nii.gz").exists()

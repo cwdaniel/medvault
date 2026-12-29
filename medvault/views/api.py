@@ -18,12 +18,13 @@ import struct
 import uuid
 
 import numpy as np
-from fastapi import APIRouter, Body, Request
+from fastapi import APIRouter, Body, Depends, Request
 from fastapi.responses import FileResponse
 from starlette.concurrency import run_in_threadpool
 
 from .. import db
 from ..measure import store as measure_store
+from ..profiles.guard import current_profile
 from ..tags import mapping, validate
 from ..tags.images import Bad as _Bad
 from . import store
@@ -97,6 +98,8 @@ def _create_view(body):
                             camera_json=_camera(body.get("camera")),
                             layout_json=_blob(body.get("layout"), "layout"),
                             state_json=_blob(body.get("state"), "state"))
+    if vid is None:   # deleted while this was being worked out
+        raise _Bad("series not found", 404)
     return store.get_view(vid)
 
 
@@ -154,7 +157,7 @@ def _targets(vid):
     description}]. The mapped camera itself comes from /views/{id}/mapped."""
     from ..measure.api import fmt_date
     v = _view(vid)
-    sets = mapping.compare_store.list_sets()
+    sets = mapping.compare_store.list_sets(db.profile_of_study(v["study_uid"]))
     out = []
     for uid in mapping.linked_series(v["series_uid"], sets):
         if not mapping._chain(v["series_uid"], uid, sets):
@@ -171,8 +174,9 @@ def _targets(vid):
 
 
 @router.get("/views")
-def list_views(study_uid: str | None = None, series_uid: str | None = None):
-    return _guard(lambda: store.list_views(study_uid, series_uid))
+def list_views(study_uid: str | None = None, series_uid: str | None = None,
+               pid: int = Depends(current_profile)):
+    return _guard(lambda: store.list_views(pid, study_uid, series_uid))
 
 
 @router.post("/views")
@@ -272,13 +276,19 @@ def _capture_fields(q):
 def _finish_capture(fields, tmp, w, h):
     """Insert the row, then move the uploaded file into place (the row goes if that fails)."""
     cid = store.create_capture(**fields, width=w, height=h, path=None)
+    if cid is None:   # deleted while the picture was uploading
+        raise _Bad("series not found", 404)
     try:
         tmp.replace(store.capture_file(cid))
     except OSError:
         store.delete_capture(cid)
         raise _Bad("The picture could not be saved (is the disk full?)", 500)
     store.update_capture(cid, path=f"captures/{cid}.png")
-    return _capture_out(store.get_capture(cid))
+    saved = store.get_capture(cid)
+    if not saved:   # the scan was deleted before the file got there, so nothing else removes it
+        store.capture_file(cid).unlink(missing_ok=True)
+        raise _Bad("series not found", 404)
+    return _capture_out(saved)
 
 
 async def _create_capture(request):
@@ -335,8 +345,8 @@ async def create_capture(request: Request):
 
 
 @router.get("/captures")
-def list_captures(study_uid: str | None = None):
-    return _guard(lambda: [_capture_out(c) for c in store.list_captures(study_uid)])
+def list_captures(study_uid: str | None = None, pid: int = Depends(current_profile)):
+    return _guard(lambda: [_capture_out(c) for c in store.list_captures(pid, study_uid)])
 
 
 @router.get("/captures/{cid}.png")

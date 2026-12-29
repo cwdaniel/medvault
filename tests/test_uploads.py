@@ -3,18 +3,19 @@ import shutil
 import time
 
 import pytest
-from fastapi.testclient import TestClient
 
 from conftest import phantom, write_series
 from medvault import app as medapp, db, importer, jobs, uploads
+from medvault.profiles import store as profile_store
+from people import api_client
 
 
 @pytest.fixture
 def recorded(monkeypatch):
     calls = []
 
-    def fake_enqueue(path, label=None, auto_analyze=None, cleanup=False):
-        calls.append((str(path), label, auto_analyze, cleanup))
+    def fake_enqueue(pid, path, label=None, auto_analyze=None, cleanup=False, viewer=None):
+        calls.append((pid, str(path), label, auto_analyze, cleanup))
         return 7
 
     monkeypatch.setattr(jobs, "enqueue_import", fake_enqueue)
@@ -23,7 +24,7 @@ def recorded(monkeypatch):
 
 @pytest.fixture
 def client(mv, recorded):
-    return TestClient(medapp.app)
+    return api_client()
 
 
 def _batch(client):
@@ -47,6 +48,41 @@ def test_rules_mirror_importer(client):
 def test_post_creates_batch_folder(client, mv):
     bid = _batch(client)
     assert (mv / "incoming" / bid).is_dir()
+
+
+def _whose():
+    return {r["id"]: r["profile_id"] for r in db.rows("SELECT * FROM upload_batches")}
+
+
+def test_a_batch_belongs_to_the_person_it_was_started_for(client):
+    second = profile_store.create_profile("Second", None)
+    mine, theirs = _batch(client), _batch(api_client(second))
+    assert _whose() == {mine: 1, theirs: second}
+    nobody = api_client()
+    del nobody.headers["X-Profile"]
+    assert nobody.post("/api/uploads").status_code == 400
+    assert _whose() == {mine: 1, theirs: second}
+    _put(client, mine, "IM1")
+    for r in (api_client(second).post(f"/api/uploads/{mine}/import", json={}),
+              api_client(second).delete(f"/api/uploads/{mine}"), _put(api_client(second), mine, "IM2")):
+        assert r.status_code == 404
+
+
+def test_a_batch_is_forgotten_when_it_is_over(client, mv):
+    cancelled, old, lost, open_ = (_batch(client) for _ in range(4))
+    client.delete(f"/api/uploads/{cancelled}")
+    assert set(_whose()) == {old, lost, open_}
+    two_days = time.time() - 2 * 86400
+    os.utime(mv / "incoming" / old, (two_days, two_days))
+    shutil.rmtree(mv / "incoming" / lost)
+    uploads.clean_stale()
+    assert set(_whose()) == {open_}
+    (mv / "incoming" / open_ / "readme.bin").write_bytes(b"not dicom" * 100)
+    jobs._run_import(db.new_job("import", "x", profile_id=1), str(mv / "incoming" / open_), "Up", False, True)
+    assert _whose() == {}
+    lost = _batch(client)
+    shutil.rmtree(mv / "incoming")
+    assert uploads.clean_stale() == 0 and _whose() == {}
 
 
 def test_put_keeps_relative_paths(client, mv):
@@ -92,14 +128,14 @@ def test_import_hands_batch_to_import_job_with_cleanup(client, mv, recorded):
     r = client.post(f"/api/uploads/{bid}/import", json={"label": "CD 2026", "auto_analyze": False})
     assert r.status_code == 200, r.text
     assert r.json() == {"job": 7}
-    assert recorded == [(str(mv / "incoming" / bid), "CD 2026", False, True)]
+    assert recorded == [(1, str(mv / "incoming" / bid), "CD 2026", False, True)]
 
 
 def test_import_label_defaults(client, recorded):
     bid = _batch(client)
     _put(client, bid, "IM1")
     client.post(f"/api/uploads/{bid}/import", json={})
-    assert recorded[0][1] == "Uploaded folder"
+    assert recorded[0][2] == "Uploaded folder"
 
 
 def test_import_empty_batch_is_400(client, recorded):
@@ -155,24 +191,25 @@ def test_clean_stale_without_incoming_folder(mv):
 def test_import_worker_deletes_staging_folder(mv):
     # a phantom series written to the library, copied out as an "uploaded disc", then forgotten
     write_series(mv, study_uid="SUP", series_uid="UUP", study_date="20260101",
-                 study_desc="CT", series_desc="AX", volume=phantom(shape=(4, 16, 16)), spacing=(1, 1, 1))
+                 study_desc="CT", series_desc="AX", volume=phantom(shape=(4, 16, 16)), spacing=(1, 1, 1),
+                 extra={"PatientName": None})      # so nobody is asked whose it is
     staging = mv / "incoming" / ("a" * 32)
     shutil.copytree(mv / "library", staging)
     shutil.rmtree(mv / "library")
     db.execute("DELETE FROM series")
     db.execute("DELETE FROM studies")
-    jid = db.new_job("import", "x")
+    jid = db.new_job("import", "x", profile_id=1)
     jobs._run_import(jid, str(staging), "Uploaded", False, True)
     assert not staging.exists()
     assert db.one("SELECT status FROM jobs WHERE id=?", (jid,))["status"] == "done"
-    assert db.one("SELECT 1 x FROM series WHERE series_uid='UUP'")
+    assert db.one("SELECT num_files FROM series WHERE dicom_uid='UUP'") == {"num_files": 4}
 
 
 def test_import_worker_deletes_staging_folder_when_nothing_found(mv):
     staging = mv / "incoming" / ("b" * 32)
     staging.mkdir(parents=True)
     (staging / "readme.bin").write_bytes(b"not dicom" * 100)
-    jid = db.new_job("import", "x")
+    jid = db.new_job("import", "x", profile_id=1)
     jobs._run_import(jid, str(staging), "Uploaded", False, True)
     assert not staging.exists()
     assert db.one("SELECT status FROM jobs WHERE id=?", (jid,))["status"] == "error"
@@ -181,7 +218,7 @@ def test_import_worker_deletes_staging_folder_when_nothing_found(mv):
 def test_import_worker_keeps_folder_without_cleanup(mv):
     src = mv / "cd"
     src.mkdir()
-    jid = db.new_job("import", "x")
+    jid = db.new_job("import", "x", profile_id=1)
     jobs._run_import(jid, str(src), "CD", False, False)
     assert src.exists()
 

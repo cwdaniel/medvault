@@ -9,7 +9,7 @@
 // there) and computes the values and the ± figures.
 
 import * as THREE from "three"
-import { api } from "@/lib/api"
+import { api, request } from "@/lib/api"
 import { measureColor, type Measurement } from "@/lib/measure-api"
 import { disposeGroup } from "./overlays"
 import { lpsToRas } from "./state"
@@ -328,7 +328,7 @@ function meshInWorker(mask: Uint8Array, box: MaskBox): Promise<GrowMesh> {
 export async function fetchGrowMesh(m: Measurement, signal?: AbortSignal): Promise<GrowMesh> {
   const box = (m.values as unknown as { mask_bbox?: MaskBox }).mask_bbox
   if (!box) throw new Error("this volume has no region")
-  const r = await fetch(`/api/measurements/${m.id}/mask.bin`, { signal, cache: "no-store" })
+  const r = await request(`/api/measurements/${m.id}/mask.bin`, { signal, cache: "no-store" })
   if (!r.ok) {
     const j = await r.json().catch(() => ({}))
     throw new Error((j as { error?: string }).error || r.statusText)

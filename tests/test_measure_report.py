@@ -9,6 +9,7 @@ from pypdf import PdfReader
 from medvault import config, db
 from medvault.compare import report_pdf
 from medvault.measure import store as measure_store
+from medvault.tags import store as tag_store
 from medvault.views import store as views_store
 from test_tags_api import client, pair  # noqa: F401  (the compare fixture)
 from test_views import CAM, png_bytes, upload
@@ -75,10 +76,11 @@ def test_report_items_new_kinds(pair):
     assert c.put(f"/api/reports/{rid}/items/{ids[0]}", json={"capture_id": cap2["id"]}
                  ).status_code == 200
     # validation
+    tag = tag_store.create_tag(study_uid="SR", series_uid="UR", title="x")
     bad = [({"kind": "measurement"}, 400), ({"kind": "measurement", "measurement_id": 999}, 404),
            ({"kind": "view", "view_id": 999}, 404), ({"kind": "capture", "capture_id": 999}, 404),
            ({"kind": "capture"}, 400), ({"kind": "view", "view_id": "x"}, 400),
-           ({"kind": "tag", "tag_id": 1, "capture_id": cap["id"]}, 400),
+           ({"kind": "tag", "tag_id": tag, "capture_id": cap["id"]}, 400),
            ({"kind": "capture", "capture_id": cap["id"], "view_id": v["id"]}, 400),
            ({"kind": "measurement", "measurement_id": m["id"], "capture_id": 999}, 404)]
     for body, status in bad:
@@ -166,12 +168,13 @@ def test_study_delete_cascades_measure_views_captures(pair):
     assert all(f.exists() for f in files)
     assert c.delete("/api/studies/SR").json() == {"ok": True}
     assert measure_store.list_for_study("SR") == []
-    assert views_store.list_views(study_uid="SR") == []
-    assert views_store.list_captures("SR") == []
+    # the tables themselves: lists join studies, so they are empty once the study is gone anyway
+    assert db.rows("SELECT id FROM saved_views WHERE study_uid='SR'") == []
+    assert db.rows("SELECT id FROM captures WHERE study_uid='SR'") == []
     assert not any(f.exists() for f in files)
-    assert [x["id"] for x in measure_store.list_for_study()] == [keep_m["id"]]
-    assert [x["id"] for x in views_store.list_views()] == [keep_v["id"]]
-    assert [x["id"] for x in views_store.list_captures()] == [keep_c["id"]]
+    assert [x["id"] for x in measure_store.list_for_profile(1)] == [keep_m["id"]]
+    assert [x["id"] for x in views_store.list_views(1)] == [keep_v["id"]]
+    assert [x["id"] for x in views_store.list_captures(1)] == [keep_c["id"]]
     assert (config.DATA_DIR / "captures" / f"{keep_c['id']}.png").exists()
     items = c.get(f"/api/reports/{rid}").json()["items"]
     assert [i["deleted_text"] for i in items] == list(DELETED)

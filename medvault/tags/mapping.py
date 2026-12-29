@@ -15,6 +15,7 @@ import threading
 import numpy as np
 import SimpleITK as sitk
 
+from .. import db
 from ..compare import prepare, store as compare_store
 
 log = logging.getLogger("medvault.tags.mapping")
@@ -72,7 +73,9 @@ def _worse(a, b):
 def _chain(source, target, sets=None):
     """[(set, [transforms...], quality_state)] for each ready set linking source -> target."""
     out = []
-    for s in (compare_store.list_sets() if sets is None else sets):
+    if sets is None:
+        sets = compare_store.list_sets(db.profile_of_series(source))
+    for s in sets:
         members = _usable_members(s)
         ref = s["reference_series_uid"]
         sid = s["id"]
@@ -96,9 +99,11 @@ def _chain(source, target, sets=None):
 
 def linked_series(series_uid, sets=None):
     """Series a tag on series_uid could be mapped to / from (any ready set, usable members).
-    Pass sets (compare_store.list_sets()) to avoid re-reading them for every call."""
+    Pass sets (compare_store.list_sets of its person) to avoid re-reading them for every call."""
     out = []
-    for s in (compare_store.list_sets() if sets is None else sets):
+    if sets is None:
+        sets = compare_store.list_sets(db.profile_of_series(series_uid))
+    for s in sets:
         members = _usable_members(s)
         uids = [s["reference_series_uid"], *members]
         if series_uid in uids:

@@ -89,7 +89,7 @@ def rows(mv):
         view = row[7] if len(row) > 7 else None
         if suid not in seen:
             seen.add(suid)
-            db.upsert_study(suid, patient_name="X", patient_id="1", study_date=date,
+            db.upsert_study(suid, profile_id=1, patient_name="X", patient_id="1", study_date=date,
                             description=sdesc, modalities=mod)
         uid = f"{suid}.{i}"
         db.upsert_series(uid, suid, "p", modality=mod, description=desc, series_number=num)
@@ -105,7 +105,7 @@ def _desc(rows, uid):
 
 
 def test_brain_pairs(rows):
-    props = [p for p in pairing.propose(header_for=rows.header_for) if p["region"] == "brain"]
+    props = [p for p in pairing.propose(1, header_for=rows.header_for) if p["region"] == "brain"]
     got = {(_desc(rows, p["reference_series_uid"]),
             tuple(_desc(rows, u) for u in p["earlier_series_uids"]), p["kind"]) for p in props}
     assert ("SAG T1 3D", ("AX T1 MPRAGE PRE",), "t1_3d") in got
@@ -131,7 +131,7 @@ def test_brain_pairs(rows):
 
 
 def test_duplicates_pick_most_files_then_lowest_number(rows):
-    props = pairing.propose(header_for=rows.header_for)
+    props = pairing.propose(1, header_for=rows.header_for)
     adc = [p for p in props if p["kind"] == "adc"][0]
     assert adc["reference_series_uid"] == rows.uids[("s26", "dADC")][0]
     dwi = [p for p in props if p["kind"] == "dwi"][0]
@@ -139,14 +139,14 @@ def test_duplicates_pick_most_files_then_lowest_number(rows):
 
 
 def test_contrast_never_pairs_with_plain(rows):
-    props = pairing.propose(header_for=rows.header_for)
+    props = pairing.propose(1, header_for=rows.header_for)
     for p in props:
         for u in [p["reference_series_uid"], *p["earlier_series_uids"]]:
             assert "+C" not in _desc(rows, u)
 
 
 def test_chest_three_dates(rows):
-    props = [p for p in pairing.propose(header_for=rows.header_for) if p["region"] == "chest"]
+    props = [p for p in pairing.propose(1, header_for=rows.header_for) if p["region"] == "chest"]
     pa = [p for p in props if p["kind"] == "xr_pa"]
     assert len(pa) == 1
     p = pa[0]
@@ -181,13 +181,13 @@ def test_classify_basics():
 
 def test_unknown_plane_2d_never_pairs(mv):
     for suid, date, uid in (("u1", "20240101", "u1.a"), ("u2", "20250101", "u2.a")):
-        db.upsert_study(suid, patient_name="X", patient_id="1", study_date=date,
+        db.upsert_study(suid, profile_id=1, patient_name="X", patient_id="1", study_date=date,
                         description="MRI BRAIN", modalities="MR")
         db.upsert_series(uid, suid, "p", modality="MR", description="AX FLAIR", series_number=1)
         db.set_series_count(uid, 25)
     noplane = NS(Manufacturer="Siemens", ManufacturerModelName="Aera", SliceThickness=5)
-    assert pairing.propose(header_for=lambda uid: noplane) == []
-    assert pairing.propose(header_for=lambda uid: None) == []
+    assert pairing.propose(1, header_for=lambda uid: noplane) == []
+    assert pairing.propose(1, header_for=lambda uid: None) == []
 
 
 def test_mprage_with_underscores_is_t1_3d():

@@ -6,6 +6,7 @@ import pytest
 from PIL import Image
 
 from conftest import phantom, write_series
+from helpers import add_scans
 from medvault.compare import prepare, render, store
 
 
@@ -155,6 +156,7 @@ def _fake_adc(mv, scale, delta_mm2s, tag="A"):
     """A hand-built ready ADC set as prepare caches it (x10^-6 mm2/s, i.e. scale=1e6): reference
     0.8e-3 mm2/s, earlier lower by delta (mm2/s)."""
     uid_r, uid_e = f"R{tag}", f"E{tag}"
+    add_scans(uid_r, uid_e)
     sid = store.create_set("brain", uid_r, [uid_e], "adc", "ADC")
     shape = (6, 8, 8)
     d = prepare.cache_dir(sid, uid_e)
@@ -232,6 +234,7 @@ def test_diff_sigma_is_volume_wide(pair3d):
 
 
 def test_unready_member_raises(mv):
+    add_scans("UR", "UE")
     sid = store.create_set("brain", "UR", ["UE"], "same", "x")
     with pytest.raises(ValueError, match="not prepared"):
         render.slice_info(sid, "UE", "axial", 0)

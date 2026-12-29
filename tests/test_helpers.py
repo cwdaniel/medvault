@@ -7,7 +7,7 @@ import pytest
 
 from medvault import config, imaging
 from medvault.compare import store
-from helpers import phantom, write_series
+from helpers import add_scans, in_use, phantom, write_series
 
 
 @pytest.fixture(autouse=True)
@@ -60,6 +60,51 @@ def test_positions_step_by_spacing_along_normal(mv):
     assert len(imaging.get_index(uid)) == 8
 
 
+def test_an_index_read_while_images_came_in_is_not_kept(mv, monkeypatch):
+    """It would stay short until a restart."""
+    uid = _mr(mv, phantom(shape=(4, 16, 16)))
+    folder = next(config.LIBRARY_DIR.rglob("*.dcm")).parent
+    late = {p: p.read_bytes() for p in sorted(folder.iterdir())[:2]}
+    for p in late:
+        p.unlink()
+    real = pydicom.dcmread
+
+    def dcmread(path, **k):
+        while late:
+            path_of_late, raw = late.popitem()
+            path_of_late.write_bytes(raw)
+            if not late:
+                imaging.forget(uid)
+        return real(path, **k)
+    monkeypatch.setattr(imaging.pydicom, "dcmread", dcmread)
+    assert len(imaging.get_index(uid)) == 4 == len(imaging.get_index(uid))
+    assert imaging.get_index(uid) is imaging.get_index(uid)
+
+
+def test_an_image_that_is_in_use_is_left_out_of_what_is_shown(mv, monkeypatch):
+    """But not of where something is stored by its place: every one after it would be another image."""
+    uid = _mr(mv, phantom(shape=(4, 16, 16)))
+    names = [p.name for p in sorted(config.LIBRARY_DIR.rglob("*.dcm"))]
+    readings = in_use(monkeypatch, names[1], {1, 2, 3})
+    assert [p.name for p, _ in imaging.get_index(uid).entries] == [names[0], *names[2:]]
+    with pytest.raises(OSError, match="can't be read just now"):
+        imaging.complete_index(uid)
+    assert len(imaging.get_index(uid)) == 3 and len(readings) == 2       # not read again for every picture
+    with pytest.raises(OSError):
+        imaging.complete_index(uid)
+    assert [p.name for p, _ in imaging.complete_index(uid).entries] == names and len(readings) == 4
+    assert imaging.get_index(uid) is imaging.complete_index(uid)
+
+
+@pytest.mark.parametrize("said, images", [
+    ("1", 1), ("0", 1), ("-3", 1), ("240", 240), ("100000", 100_000), ("100001", 1), ("1000000000", 1), ("", 1), ("abc", 1),
+    ("1.5", 1), ("1\\2", 1)])
+def test_how_many_images_are_in_a_file(said, images):
+    ds = pydicom.Dataset()
+    ds[0x00280008] = pydicom.dataelem.RawDataElement(pydicom.tag.Tag(0x00280008), "IS", len(said), said.encode(), 0, False, True)
+    assert imaging._frames(ds) == images and imaging._frames(pydicom.Dataset()) == 1
+
+
 def test_ds_values_fit_16_chars(mv):
     _mr(mv, phantom(shape=(3, 16, 16)), origin=(1 / 3, 2 / 3, 1 / 7), spacing=(1 / 3, 0.7, 0.7),
         direction=np.eye(3) * 0.7071067811865476)
@@ -95,11 +140,12 @@ def test_extra_sets_and_deletes_tags(mv):
 
 
 def test_store_json_update_and_delete(mv):
+    add_scans("R", "E1", "E2")
     sid = store.create_set("brain", "R", ["E1", "E2"], "same", "t1")
     store.update_member(sid, "E1", info={"a": [1, 2]}, status="done", auto_quality=0.8)
     m = store.get_set(sid)["members"]
     assert m[0]["info"] == {"a": [1, 2]} and m[0]["status"] == "done" and m[1]["info"] is None
-    r = store.create_report("x")
+    r = store.create_report(1, "x")
     iid = store.add_item(r, set_id=sid, earlier_series_uids=["E1", "E2"])
     assert store.get_report(r)["items"][0]["earlier_series_uids"] == ["E1", "E2"]
     d = config.RESULTS_DIR / "compare" / str(sid)

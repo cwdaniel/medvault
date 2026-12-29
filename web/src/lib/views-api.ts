@@ -6,7 +6,7 @@
 // crosshair, overlays, the scan's look) as opaque JSON that only the Fly view reads.
 // A capture is a PNG of one viewport, POSTed as the raw request body (ids in the query string).
 
-import { ApiError, api, enc, post } from "@/lib/api"
+import { ApiError, api, enc, post, request } from "@/lib/api"
 
 export type Vec3 = [number, number, number]
 export type ViewCamera = { position_lps: Vec3; target_lps: Vec3; up_lps: Vec3; fov_deg: number }
@@ -78,7 +78,7 @@ export async function uploadCapture(png: Blob, o: { series_uid: string; view_id?
   if (o.view_id != null) q.set("view_id", String(o.view_id))
   if (o.measurement_id != null) q.set("measurement_id", String(o.measurement_id))
   if (o.approximate) q.set("approximate", "1")
-  const r = await fetch(`/api/captures?${q}`, { method: "POST", body: png, headers: { "Content-Type": "image/png" } })
+  const r = await request(`/api/captures?${q}`, { method: "POST", body: png, headers: { "Content-Type": "image/png" } })
   const j = await r.json().catch(() => ({}))
   if (!r.ok) throw new ApiError(j.error || r.statusText || `HTTP ${r.status}`, r.status)
   return j as Capture

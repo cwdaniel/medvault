@@ -1,12 +1,12 @@
 import io
 
 import pytest
-from fastapi.testclient import TestClient
 from pypdf import PdfReader
 
 from conftest import phantom, write_series
 from medvault import app as medapp
 from medvault.compare import prepare, report_pdf, store
+from people import api_client
 
 
 def _text(pdf):
@@ -37,7 +37,7 @@ def _item(rid, sid, **kw):
 
 
 def test_pdf_contains_cover_and_items(ready):
-    rid = store.create_report("Follow-up <MRI> & review")
+    rid = store.create_report(1, "Follow-up <MRI> & review")
     store.update_report(rid, appointment="Ask about the left side")
     _item(rid, ready, ai_text="The AI sees nothing new.", note="Bring to Dr Lee")
     pdf = report_pdf.build_pdf(rid)
@@ -54,7 +54,7 @@ def test_pdf_contains_cover_and_items(ready):
 
 
 def test_pdf_overlay_and_diff_modes(ready):
-    rid = store.create_report("Modes")
+    rid = store.create_report(1, "Modes")
     _item(rid, ready, mode="overlay", alpha=0.4)
     _item(rid, ready, mode="diff")
     t = _flat(report_pdf.build_pdf(rid))
@@ -62,19 +62,19 @@ def test_pdf_overlay_and_diff_modes(ready):
 
 
 def test_empty_report(mv):
-    rid = store.create_report("Empty")
+    rid = store.create_report(1, "Empty")
     assert "No comparisons have been added" in _flat(report_pdf.build_pdf(rid))
 
 
 def test_pdf_survives_missing_set(ready):
-    rid = store.create_report("Gone")
+    rid = store.create_report(1, "Gone")
     _item(rid, ready)
     store.delete_set(ready)
     assert "no longer available" in _flat(report_pdf.build_pdf(rid))
 
 
 def test_item_order_respected(ready):
-    rid = store.create_report("Order")
+    rid = store.create_report(1, "Order")
     a = _item(rid, ready, note="first")
     b = _item(rid, ready, note="second")
     assert _text(report_pdf.build_pdf(rid)).index("first") < _text(report_pdf.build_pdf(rid)).index("second")
@@ -84,7 +84,7 @@ def test_item_order_respected(ready):
 
 
 def test_report_endpoints(ready):
-    c = TestClient(medapp.app)
+    c = api_client()
     rid = c.post("/api/reports", json={"title": "My/Report: x"}).json()["id"]
     assert c.get("/api/reports").json()[0]["id"] == rid
     assert c.put(f"/api/reports/{rid}", json={"appointment": "hi"}).status_code == 200
@@ -108,7 +108,7 @@ def test_report_endpoints(ready):
 
 def test_alignment_warning_and_unavailable_hides_ai(ready):
     store.update_member(ready, "UE", user_quality="off")
-    rid = store.create_report("Warn")
+    rid = store.create_report(1, "Warn")
     _item(rid, ready, ai_text="SECRET AI WORDS", note="keep me")
     assert "Alignment may be off for this pair." in _flat(report_pdf.build_pdf(rid))
     store.delete_set(ready)
@@ -130,7 +130,7 @@ def _stack_set(mv, ref_desc, old_desc, kind):
 
 def test_related_set_captions_each_series(mv):
     sid = _stack_set(mv, "SWI_TRA", "AX GRE", "related")
-    rid = store.create_report("Related")
+    rid = store.create_report(1, "Related")
     _item(rid, sid, image_index=10)
     t = _flat(report_pdf.build_pdf(rid))
     assert "2024-02-06 · AX GRE · Siemens Aera 1.5T (older)" in t
@@ -142,7 +142,7 @@ def test_related_set_captions_each_series(mv):
 
 def test_manual_set_kind_line_and_raw_processing(mv):
     sid = _stack_set(mv, "mystery one", "mystery two", "manual")
-    rid = store.create_report("Manual")
+    rid = store.create_report(1, "Manual")
     _item(rid, sid, image_index=10, aligned=0, normalized=0, mode="overlay")
     t = _flat(report_pdf.build_pdf(rid))
     assert "mystery two" in t and "mystery one" in t
@@ -159,7 +159,7 @@ def test_pdf_overlay_uses_saved_flags(ready, monkeypatch):
         calls.append(a)
         return real(*a, **k)
     monkeypatch.setattr(report_pdf.render, "overlay_png", spy)
-    rid = store.create_report("Overlay raw")
+    rid = store.create_report(1, "Overlay raw")
     _item(rid, ready, mode="overlay", alpha=0.3, aligned=0, normalized=0)
     report_pdf.build_pdf(rid)
     assert calls and calls[0][7:9] == (False, False)  # aligned, normalized
@@ -172,7 +172,7 @@ def test_pdf_ai_bold_rendered_and_escaped():
 
 
 def test_pdf_ai_bold_in_document(ready):
-    rid = store.create_report("Bold")
+    rid = store.create_report(1, "Bold")
     _item(rid, ready, ai_text="**Overall:** no clear change", note="**not bold** in notes")
     t = _flat(report_pdf.build_pdf(rid))
     assert "Overall: no clear change" in t and "**Overall" not in t
@@ -180,7 +180,7 @@ def test_pdf_ai_bold_in_document(ready):
 
 
 def test_pdf_not_ready_and_failed_wording(ready):
-    rid = store.create_report("States")
+    rid = store.create_report(1, "States")
     _item(rid, ready, ai_text="HIDDEN")
     store.update_member(ready, "UE", status="preparing")
     assert "This comparison is still being prepared." in _flat(report_pdf.build_pdf(rid))

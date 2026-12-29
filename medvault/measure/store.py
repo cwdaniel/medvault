@@ -2,7 +2,7 @@
 import json
 import time
 
-from .. import config, db
+from .. import config, db, removal
 
 JSON_FIELDS = ("points_lps", "plane_normal", "pixel_points", "values_json", "precision_json")
 FIELDS = {"study_uid", "series_uid", "kind", "label", "color", "points_lps", "plane_normal",
@@ -38,7 +38,8 @@ def _dec(row):
 
 
 def create(**fields):
-    """Insert a measurement; returns its id. position defaults to the end of the order."""
+    """Insert a measurement; returns its id, or None (nothing stored) if the study has been
+    deleted. position defaults to the end of that person's order."""
     _check(fields)
     f = _enc(fields)
     now = time.time()
@@ -46,23 +47,26 @@ def create(**fields):
     f.setdefault("updated_at", f["created_at"])
     if f.get("position") is None:
         f["position"] = db.one(
-            "SELECT COALESCE(MAX(position), -1) + 1 AS p FROM measurements")["p"]
-    cols = list(f)
-    return db.execute(
-        f"INSERT INTO measurements ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})",
-        [f[c] for c in cols])
+            "SELECT COALESCE(MAX(m.position), -1) + 1 AS p FROM measurements m "
+            "LEFT JOIN studies s ON s.study_uid = m.study_uid "
+            "WHERE s.profile_id IS (SELECT profile_id FROM studies WHERE study_uid=?)",
+            (f.get("study_uid"),))["p"]
+    return db.insert_for_study("measurements", f)
 
 
 def get(mid):
     return _dec(db.one("SELECT * FROM measurements WHERE id=?", (mid,)))
 
 
-def list_for_study(study_uid=None):
-    sql, args = "SELECT * FROM measurements", []
-    if study_uid is not None:
-        sql += " WHERE study_uid=?"
-        args.append(study_uid)
-    return [_dec(r) for r in db.rows(sql + " ORDER BY position, id", args)]
+def list_for_profile(pid):
+    return [_dec(r) for r in db.rows(
+        "SELECT m.* FROM measurements m JOIN studies s ON s.study_uid = m.study_uid "
+        "WHERE s.profile_id=? ORDER BY m.position, m.id", (pid,))]
+
+
+def list_for_study(study_uid):
+    return [_dec(r) for r in db.rows(
+        "SELECT * FROM measurements WHERE study_uid=? ORDER BY position, id", (study_uid,))]
 
 
 def list_for_series(series_uid):
@@ -81,8 +85,9 @@ def update(mid, **fields):
                (*[f[c] for c in cols], mid))
 
 
-def count():
-    return db.one("SELECT COUNT(*) AS n FROM measurements")["n"]
+def count(pid):
+    return db.one("SELECT COUNT(*) AS n FROM measurements m JOIN studies s "
+                  "ON s.study_uid = m.study_uid WHERE s.profile_id=?", (pid,))["n"]
 
 
 def mask_path(mid):
@@ -90,7 +95,7 @@ def mask_path(mid):
     return config.DATA_DIR / "measure_masks" / f"{int(mid)}.npz"
 
 
-def _drop_mask(mid):
+def drop_mask(mid):
     try:
         mask_path(mid).unlink()
     except OSError:
@@ -108,10 +113,10 @@ def _repoint_children(c, mid):
 
 
 def delete(mid):
-    with db.conn() as c:
+    with removal.delete() as (c, files):
         _repoint_children(c, mid)
         c.execute("DELETE FROM measurements WHERE id=?", (mid,))
-    _drop_mask(mid)
+        files.append(mask_path(mid))
 
 
 def children(mid):
@@ -120,15 +125,12 @@ def children(mid):
         "SELECT id FROM measurements WHERE source_measurement_id=? ORDER BY id", (mid,))]
 
 
-def delete_for_study(study_uid):
-    """Delete every measurement of the study (and grown masks); returns how many went."""
-    ids = [r["id"] for r in db.rows("SELECT id FROM measurements WHERE study_uid=?",
-                                    (study_uid,))]
-    with db.conn() as c:
-        for mid in ids:  # one at a time: each reads its (possibly re-pointed) source fresh
-            _repoint_children(c, mid)
-            c.execute("DELETE FROM measurements WHERE id=?", (mid,))
-        n = len(ids)
-    for mid in ids:
-        _drop_mask(mid)
-    return n
+def delete_for_study(c, study_uid):
+    """Delete every measurement of the study on the caller's connection; returns the mask files
+    that go with them."""
+    ids = [r[0] for r in c.execute("SELECT id FROM measurements WHERE study_uid=?",
+                                   (study_uid,)).fetchall()]
+    for mid in ids:  # one at a time: each reads its (possibly re-pointed) source fresh
+        _repoint_children(c, mid)
+        c.execute("DELETE FROM measurements WHERE id=?", (mid,))
+    return [mask_path(mid) for mid in ids]

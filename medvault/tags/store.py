@@ -1,6 +1,7 @@
 """SQL for the tags table (one row per scan tag; positions in DICOM LPS mm)."""
 import json
 import time
+from contextlib import nullcontext
 
 from .. import db
 
@@ -43,8 +44,9 @@ def _dec(row):
 
 
 def create_tag(**fields):
-    """Insert a tag; returns its id. Needs a title; status defaults to 'open', position to the
-    end of the global order, created_at/updated_at to now."""
+    """Insert a tag; returns its id, or None (nothing stored) if the study has been deleted.
+    Needs a title; status defaults to 'open', position to the
+    end of that person's order, created_at/updated_at to now."""
     fields.setdefault("status", "open")
     _check(fields)
     if not str(fields.get("title") or "").strip():
@@ -54,24 +56,28 @@ def create_tag(**fields):
     f.setdefault("created_at", now)
     f.setdefault("updated_at", f["created_at"])
     if f.get("position") is None:
-        f["position"] = db.one("SELECT COALESCE(MAX(position), -1) + 1 AS p FROM tags")["p"]
+        f["position"] = db.one(
+            "SELECT COALESCE(MAX(t.position), -1) + 1 AS p FROM tags t "
+            "LEFT JOIN studies s ON s.study_uid = t.study_uid "
+            "WHERE s.profile_id IS (SELECT profile_id FROM studies WHERE study_uid=?)",
+            (f.get("study_uid"),))["p"]
     cols = list(f)
-    return db.execute(f"INSERT INTO tags ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})",
-                      [f[c] for c in cols])
+    return db.insert_for_study("tags", f)
 
 
 def get_tag(tag_id):
     return _dec(db.one("SELECT * FROM tags WHERE id=?", (tag_id,)))
 
 
-def list_tags(study_uid=None, status=None):
-    where, args = [], []
+def list_tags(pid, study_uid=None, status=None):
+    where, args = ["s.profile_id=?"], [pid]
     if study_uid is not None:
-        where.append("study_uid=?"); args.append(study_uid)
+        where.append("t.study_uid=?"); args.append(study_uid)
     if status is not None:
-        where.append("status=?"); args.append(status)
-    sql = "SELECT * FROM tags" + (" WHERE " + " AND ".join(where) if where else "")
-    return [_dec(r) for r in db.rows(sql + " ORDER BY position, id", args)]
+        where.append("t.status=?"); args.append(status)
+    sql = ("SELECT t.* FROM tags t JOIN studies s ON s.study_uid = t.study_uid WHERE "
+           + " AND ".join(where))
+    return [_dec(r) for r in db.rows(sql + " ORDER BY t.position, t.id", args)]
 
 
 def tags_for_series(series_uid):
@@ -94,12 +100,12 @@ def delete_tag(tag_id):
     db.execute("DELETE FROM tags WHERE id=?", (tag_id,))
 
 
-def reorder_tags(ids):
-    """Put the given tags in this order. They take over the slots they already hold in the
-    global order, so reordering one study's tags leaves every other tag where it was. All
-    positions are then renumbered 0..n-1 (unknown ids are ignored)."""
+def reorder_tags(pid, ids):
+    """Put the given tags in this order. They take over the slots they already hold in that
+    person's order, so reordering one study's tags leaves every other tag where it was. Their
+    positions are then renumbered 0..n-1 (unknown ids and other people's are ignored)."""
     want = [i for i in dict.fromkeys(int(i) for i in ids)]
-    all_ids = [r["id"] for r in db.rows("SELECT id FROM tags ORDER BY position, id")]
+    all_ids = [t["id"] for t in list_tags(pid)]
     present = set(all_ids)
     want = [i for i in want if i in present]
     chosen = set(want)
@@ -110,7 +116,8 @@ def reorder_tags(ids):
             c.execute("UPDATE tags SET position=? WHERE id=?", (pos, tid))
 
 
-def delete_tags_for_study(study_uid):
-    """Delete every tag of the study; returns how many went."""
-    with db.conn() as c:
+def delete_tags_for_study(study_uid, c=None):
+    """Delete every tag of the study (on the caller's connection if given); returns how many
+    went."""
+    with (nullcontext(c) if c else db.conn()) as c:
         return c.execute("DELETE FROM tags WHERE study_uid=?", (study_uid,)).rowcount

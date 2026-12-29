@@ -117,7 +117,7 @@ function BodyOrgans({ s }: { s: SeriesDetail }) {
   const { setIdx, idx, setFocusFid, status } = useMV()
   const r = segResult(s)
   if (s.modality !== "CT" && !r) return <p className="text-sm text-muted-foreground">Organ mapping (TotalSegmentator) runs on CT scans{s.modality === "MR" ? " and on one MRI series per study (other MRI series: map structures from the 3D view)" : ""}. This series is {s.modality}.</p>
-  if (!r) return <p className="text-sm text-muted-foreground">No organ map yet. {status?.totalseg ? "Run AI on this study." : "TotalSegmentator is not installed — see README step 4."}</p>
+  if (!r) return <p className="text-sm text-muted-foreground">No organ map yet. {status?.totalseg ? "Run AI on this study." : "TotalSegmentator is not installed. Run setup.bat again, then restart MedVault."}</p>
   if (r.error) return <Alert variant="destructive"><AlertDescription>{r.error}</AlertDescription></Alert>
   const atEdge = r.at_edge ?? []
   return (

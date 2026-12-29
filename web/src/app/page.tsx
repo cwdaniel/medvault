@@ -13,14 +13,22 @@ import { ChatView } from "@/components/medvault/chat-view"
 import { ReportView } from "@/components/medvault/report-view"
 import { CompareView } from "@/components/medvault/compare-view"
 import { QuestionsView } from "@/components/medvault/questions-view"
+import { VisitView } from "@/components/medvault/visit-view"
+import { RecordsView } from "@/components/medvault/records-view"
 import { AppointmentView } from "@/components/medvault/appointment-view"
-import { DetailsDialog, ImportDialog, ProfileDialog } from "@/components/medvault/dialogs"
+import { DetailsDialog, ImportDialog, ProfileDialog, WhoseScansDialog } from "@/components/medvault/dialogs"
+import { PeopleProvider } from "@/components/medvault/people"
 import { MVProvider, useMV } from "@/components/medvault/store"
 
 // three.js + NiiVue's NIfTI loader only load in the browser, and only once someone opens Fly
 const FlyView = dynamic(() => import("@/components/medvault/fly-view").then((m) => m.FlyView), {
   ssr: false,
   loading: () => <div className="flex h-full items-center justify-center text-sm text-muted-foreground">Loading the fly-through view…</div>,
+})
+
+const BodyView = dynamic(() => import("@/components/medvault/body-view").then((m) => m.BodyView), {
+  ssr: false,
+  loading: () => <div className="flex h-full items-center justify-center text-sm text-muted-foreground">Loading the body…</div>,
 })
 
 function Main() {
@@ -30,6 +38,9 @@ function Main() {
   if (view.kind === "compare") return <CompareView />
   if (view.kind === "report") return <ReportView />
   if (view.kind === "questions") return <QuestionsView />
+  if (view.kind === "visits") return <VisitView />
+  if (view.kind === "records") return <RecordsView key={view.tab || ""} start={view.tab} />
+  if (view.kind === "body") return <BodyView />
   if (view.kind === "fly") return <FlyView key={view.seriesUid} seriesUid={view.seriesUid} />
   if (view.kind === "appointment") return <AppointmentView key={view.reportId} reportId={view.reportId} />
   return (
@@ -44,6 +55,7 @@ function Main() {
 
 export default function Page() {
   return (
+    <PeopleProvider>
     <MVProvider>
       <SidebarProvider
         className="h-full"
@@ -60,6 +72,8 @@ export default function Page() {
       <ProfileDialog />
       <DetailsDialog />
       <ImportDialog />
+      <WhoseScansDialog />
     </MVProvider>
+    </PeopleProvider>
   )
 }

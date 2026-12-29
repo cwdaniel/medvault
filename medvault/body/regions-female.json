@@ -1,0 +1,426 @@
+[
+ {
+  "id": "ankle_l",
+  "name": "Left ankle"
+ },
+ {
+  "id": "ankle_r",
+  "name": "Right ankle"
+ },
+ {
+  "id": "back_lower_l",
+  "name": "Left lower back"
+ },
+ {
+  "id": "back_lower_r",
+  "name": "Right lower back"
+ },
+ {
+  "id": "back_mid_l",
+  "name": "Left middle back"
+ },
+ {
+  "id": "back_mid_r",
+  "name": "Right middle back"
+ },
+ {
+  "id": "buttock_l",
+  "name": "Left buttock"
+ },
+ {
+  "id": "buttock_r",
+  "name": "Right buttock"
+ },
+ {
+  "id": "calf_l",
+  "name": "Left calf"
+ },
+ {
+  "id": "calf_r",
+  "name": "Right calf"
+ },
+ {
+  "id": "cheek_l",
+  "name": "Left cheek"
+ },
+ {
+  "id": "cheek_r",
+  "name": "Right cheek"
+ },
+ {
+  "id": "chest_l",
+  "name": "Left breast and chest"
+ },
+ {
+  "id": "chest_r",
+  "name": "Right breast and chest"
+ },
+ {
+  "id": "collarbone_l",
+  "name": "Left collarbone"
+ },
+ {
+  "id": "collarbone_r",
+  "name": "Right collarbone"
+ },
+ {
+  "id": "crown",
+  "name": "Top of head"
+ },
+ {
+  "id": "ear_l",
+  "name": "Left ear"
+ },
+ {
+  "id": "ear_r",
+  "name": "Right ear"
+ },
+ {
+  "id": "elbow_back_l",
+  "name": "Left elbow"
+ },
+ {
+  "id": "elbow_back_r",
+  "name": "Right elbow"
+ },
+ {
+  "id": "elbow_front_l",
+  "name": "Left inner elbow"
+ },
+ {
+  "id": "elbow_front_r",
+  "name": "Right inner elbow"
+ },
+ {
+  "id": "epigastric",
+  "name": "Upper middle abdomen"
+ },
+ {
+  "id": "eye_l",
+  "name": "Left eye"
+ },
+ {
+  "id": "eye_r",
+  "name": "Right eye"
+ },
+ {
+  "id": "finger_index_l",
+  "name": "Left index finger"
+ },
+ {
+  "id": "finger_index_r",
+  "name": "Right index finger"
+ },
+ {
+  "id": "finger_little_l",
+  "name": "Left little finger"
+ },
+ {
+  "id": "finger_little_r",
+  "name": "Right little finger"
+ },
+ {
+  "id": "finger_middle_l",
+  "name": "Left middle finger"
+ },
+ {
+  "id": "finger_middle_r",
+  "name": "Right middle finger"
+ },
+ {
+  "id": "finger_ring_l",
+  "name": "Left ring finger"
+ },
+ {
+  "id": "finger_ring_r",
+  "name": "Right ring finger"
+ },
+ {
+  "id": "flank_l",
+  "name": "Left side of abdomen"
+ },
+ {
+  "id": "flank_r",
+  "name": "Right side of abdomen"
+ },
+ {
+  "id": "foot_top_l",
+  "name": "Left top of foot"
+ },
+ {
+  "id": "foot_top_r",
+  "name": "Right top of foot"
+ },
+ {
+  "id": "forearm_back_l",
+  "name": "Left forearm, back"
+ },
+ {
+  "id": "forearm_back_r",
+  "name": "Right forearm, back"
+ },
+ {
+  "id": "forearm_front_l",
+  "name": "Left forearm, front"
+ },
+ {
+  "id": "forearm_front_r",
+  "name": "Right forearm, front"
+ },
+ {
+  "id": "forehead",
+  "name": "Forehead"
+ },
+ {
+  "id": "genital",
+  "name": "Genital area"
+ },
+ {
+  "id": "hand_back_l",
+  "name": "Left back of hand"
+ },
+ {
+  "id": "hand_back_r",
+  "name": "Right back of hand"
+ },
+ {
+  "id": "head_back",
+  "name": "Back of head"
+ },
+ {
+  "id": "heel_l",
+  "name": "Left heel"
+ },
+ {
+  "id": "heel_r",
+  "name": "Right heel"
+ },
+ {
+  "id": "hip_l",
+  "name": "Left hip"
+ },
+ {
+  "id": "hip_r",
+  "name": "Right hip"
+ },
+ {
+  "id": "hypochondriac_l",
+  "name": "Left upper abdomen"
+ },
+ {
+  "id": "hypochondriac_r",
+  "name": "Right upper abdomen"
+ },
+ {
+  "id": "iliac_l",
+  "name": "Left lower abdomen and groin"
+ },
+ {
+  "id": "iliac_r",
+  "name": "Right lower abdomen and groin"
+ },
+ {
+  "id": "jaw_l",
+  "name": "Left jaw"
+ },
+ {
+  "id": "jaw_r",
+  "name": "Right jaw"
+ },
+ {
+  "id": "knee_back_l",
+  "name": "Left back of knee"
+ },
+ {
+  "id": "knee_back_r",
+  "name": "Right back of knee"
+ },
+ {
+  "id": "knee_front_l",
+  "name": "Left knee"
+ },
+ {
+  "id": "knee_front_r",
+  "name": "Right knee"
+ },
+ {
+  "id": "mouth",
+  "name": "Mouth and chin"
+ },
+ {
+  "id": "neck_back",
+  "name": "Back of neck"
+ },
+ {
+  "id": "neck_front",
+  "name": "Throat"
+ },
+ {
+  "id": "nose",
+  "name": "Nose"
+ },
+ {
+  "id": "palm_l",
+  "name": "Left palm"
+ },
+ {
+  "id": "palm_r",
+  "name": "Right palm"
+ },
+ {
+  "id": "sacrum",
+  "name": "Tailbone"
+ },
+ {
+  "id": "scapula_l",
+  "name": "Left shoulder blade"
+ },
+ {
+  "id": "scapula_r",
+  "name": "Right shoulder blade"
+ },
+ {
+  "id": "shin_l",
+  "name": "Left shin"
+ },
+ {
+  "id": "shin_r",
+  "name": "Right shin"
+ },
+ {
+  "id": "shoulder_back_l",
+  "name": "Left shoulder, back"
+ },
+ {
+  "id": "shoulder_back_r",
+  "name": "Right shoulder, back"
+ },
+ {
+  "id": "shoulder_front_l",
+  "name": "Left shoulder, front"
+ },
+ {
+  "id": "shoulder_front_r",
+  "name": "Right shoulder, front"
+ },
+ {
+  "id": "sole_l",
+  "name": "Left sole of foot"
+ },
+ {
+  "id": "sole_r",
+  "name": "Right sole of foot"
+ },
+ {
+  "id": "spine_lower",
+  "name": "Lower spine"
+ },
+ {
+  "id": "spine_mid",
+  "name": "Middle spine"
+ },
+ {
+  "id": "spine_upper",
+  "name": "Upper spine"
+ },
+ {
+  "id": "sternum",
+  "name": "Breastbone"
+ },
+ {
+  "id": "suprapubic",
+  "name": "Lower middle abdomen"
+ },
+ {
+  "id": "temple_l",
+  "name": "Left temple"
+ },
+ {
+  "id": "temple_r",
+  "name": "Right temple"
+ },
+ {
+  "id": "thigh_back_l",
+  "name": "Left thigh, back"
+ },
+ {
+  "id": "thigh_back_r",
+  "name": "Right thigh, back"
+ },
+ {
+  "id": "thigh_front_l",
+  "name": "Left thigh, front"
+ },
+ {
+  "id": "thigh_front_r",
+  "name": "Right thigh, front"
+ },
+ {
+  "id": "thigh_inner_l",
+  "name": "Left inner thigh"
+ },
+ {
+  "id": "thigh_inner_r",
+  "name": "Right inner thigh"
+ },
+ {
+  "id": "thumb_l",
+  "name": "Left thumb"
+ },
+ {
+  "id": "thumb_r",
+  "name": "Right thumb"
+ },
+ {
+  "id": "toe_big_l",
+  "name": "Left big toe"
+ },
+ {
+  "id": "toe_big_r",
+  "name": "Right big toe"
+ },
+ {
+  "id": "toes_l",
+  "name": "Left smaller toes"
+ },
+ {
+  "id": "toes_r",
+  "name": "Right smaller toes"
+ },
+ {
+  "id": "trapezius_l",
+  "name": "Left top of shoulder"
+ },
+ {
+  "id": "trapezius_r",
+  "name": "Right top of shoulder"
+ },
+ {
+  "id": "umbilical",
+  "name": "Around the navel"
+ },
+ {
+  "id": "upperarm_back_l",
+  "name": "Left upper arm, back"
+ },
+ {
+  "id": "upperarm_back_r",
+  "name": "Right upper arm, back"
+ },
+ {
+  "id": "upperarm_front_l",
+  "name": "Left upper arm, front"
+ },
+ {
+  "id": "upperarm_front_r",
+  "name": "Right upper arm, front"
+ },
+ {
+  "id": "wrist_l",
+  "name": "Left wrist"
+ },
+ {
+  "id": "wrist_r",
+  "name": "Right wrist"
+ }
+]

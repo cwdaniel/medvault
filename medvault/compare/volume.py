@@ -14,7 +14,7 @@ class GeometryError(Exception):
 def _desc(idx):
     first = idx.first
     d = str(getattr(first, "SeriesDescription", "") or "") if first is not None else ""
-    return d or idx.series_uid
+    return d or idx.dicom_uid
 
 
 def _pixel_spacing(ds):

@@ -13,261 +13,53 @@ opens them in one dashboard in your browser, and has AI look them over:
   click to name structures.
 - **One viewer for everything**: CT, MRI, X-ray and fluoroscopy (e.g. swallow study) cine
   loops. No more per-CD viewer programs.
+- **Health records**: visits, blood tests, reports and letters from every doctor in one place, straight
+  from MyChart, or from downloads, PDFs and photos. The local AI reads them and answers questions about them.
+- **Journey**: all your visits as one timeline: what led to what, how each doctor sees it, and what you or they still have to do
+- **Prepare for a visit**: describe what's going on in your own words, and the local AI turns it
+  into one page your doctor can read quickly.
+- **Where it hurts**: tap the spot on a body, say how strong it is and what it feels like. It is printed for the doctor as a numbered chart.
+- **For the whole family**: everybody has their own records, behind a login
+  ([Keycloak](https://www.keycloak.org/)).
 
-Nothing leaves your PC. The dashboard only listens on `127.0.0.1`.
+Your scans, your records and the AI stay on your PC. MedVault only contacts the hospitals you connect, and public sources and hospital websites
+about a doctor when you look one up.
 
 > AI output from research models. It misses things and invents things. The
 > radiologist's report is the reference — use this to understand your images and
 > prepare questions for your doctor.
 
----
+## Get started
 
-## Run with Docker (recommended)
+**With Docker** (Windows or Linux, recommended). You need [Docker](https://www.docker.com/products/docker-desktop/), an NVIDIA graphics card and
+[Ollama](https://ollama.com):
 
-You need:
-- **Windows** with [Docker Desktop](https://www.docker.com/products/docker-desktop/) (WSL2
-  backend), or **Linux** with Docker Engine and the
-  [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/).
-  An x86-64 PC; Macs are not supported (the FreeSurfer image is x86-64 only).
-- An **NVIDIA GPU** with a current driver, for TotalSegmentator. No NVIDIA GPU? See
-  [Without an NVIDIA GPU](#without-an-nvidia-gpu).
-- [**Ollama**](https://ollama.com) on this PC with the models pulled
-  (`ollama pull medgemma:27b` and `ollama pull qwen3.6:35b`), **or** let Docker run one for you
-  (below).
-
-Then, in this folder:
-
+    ollama pull medgemma:27b
+    ollama pull qwen3.6:35b
     docker compose up -d --build
 
-and open **http://127.0.0.1:8765**. The first build takes a while: the app image is about
-10 GB (PyTorch, TotalSegmentator) and the brain-mapping image about 14 GB. After that,
-MedVault restarts by itself with Docker; turn on Docker Desktop's *Start when you sign in*
-to have it running whenever the PC is on.
+Then [make your login](docs/logins.md) and open http://127.0.0.1:8765.
 
-**No Ollama on this PC?** Start one inside Docker too:
+**Without Docker** (Windows). Install Python 3.12, Node.js and Ollama with the same two models, double-click `setup.bat` once, then `start.bat`.
+Phones and computers in your home can then open MedVault too, [with a password](docs/logins.md#other-devices-at-home).
 
-    docker compose --profile ollama up -d --build
+[Install and run](docs/install.md) has the details: what you need, no NVIDIA card, updating, backups and settings.
 
-It downloads the models MedVault uses the first time (about 40 GB).
+## Documentation
 
-**Settings:** copy `.env.example` to `.env` and edit it (models, port, auto-AI, ...), then run
-`docker compose up -d` again.
-
-**Updating:** `git pull`, then `docker compose up -d --build`.
-
-**Your data** (copied scans, AI results, the database) lives in a Docker volume called
-`medvault_data`, not in this folder, so rebuilding or updating never touches it. Back it up
-with (Windows Command Prompt, from any folder; the backup file lands there):
-
-    docker run --rm -v medvault_data:/data -v "%cd%":/backup alpine tar czf /backup/medvault-backup.tgz -C /data .
-
-and restore it into an empty volume with:
-
-    docker run --rm -v medvault_data:/data -v "%cd%":/backup alpine tar xzf /backup/medvault-backup.tgz -C /data
-
-In PowerShell write `-v "${PWD}:/backup"` instead of `-v "%cd%":/backup`; on Linux, `-v "$(pwd)":/backup`.
-
-**MedVault has no login.** It listens on this PC only (`127.0.0.1`). Don't make it reachable
-from other machines unless you put your own access control in front of it.
-
-### Sharing the PC
-
-MedVault shares the CPU and the graphics card with everything else you run:
-- Organ and brain mapping use **half your CPU threads** by default (`MEDVAULT_THREADS` in
-  `.env`; `MEDVAULT_CPUS` adds a hard ceiling per container).
-- Before organ mapping, MedVault unloads the AI models **it** loaded in Ollama (never other
-  programs' models) and waits until enough GPU memory is free. While another program holds
-  the GPU, Activity says "Waiting for the GPU"; after 30 minutes it skips that step.
-- AI models are released 30 seconds after use (`MEDVAULT_OLLAMA_KEEP_ALIVE`).
-- A study is mapped first, then MedGemma reads it, so the two never share the GPU.
-
-### Ollama on this PC isn't found
-
-MedVault in Docker reaches the Ollama on this PC at `host.docker.internal:11434`. If the
-status chip says Ollama is offline while Ollama is running, Ollama is only listening to
-programs on the PC itself: set the environment variable `OLLAMA_HOST=0.0.0.0` for Ollama
-(Windows: *Edit the system environment variables*, then restart Ollama; Linux:
-`systemctl edit ollama`). On Linux this is always needed.
-
-### Without an NVIDIA GPU
-
-    docker compose -f docker-compose.yml -f docker-compose.cpu.yml up -d --build
-
-TotalSegmentator then runs on the CPU in its faster, lower-resolution mode: minutes per scan
-instead of seconds. The AI models need a capable GPU or a lot of patience either way.
-
----
-
-## Run without Docker (Windows)
-
-1. **Python 3.12** — install from python.org and tick **"Add python.exe to PATH"**.
-2. **Ollama** — install it, pull `medgemma:27b` (and `qwen3.6:35b` for the Assistant), and
-   make sure it is running.
-3. **Node.js 20+** — from nodejs.org (to build the dashboard).
-4. **Double-click `setup.bat`.** It creates a private Python environment, installs PyTorch
-   for NVIDIA RTX 50-series cards (CUDA 12.8), TotalSegmentator, DICOM decoders and the app,
-   and builds the dashboard. At the end it should print `CUDA available: True` and your GPU.
-5. **Double-click `start.bat`.** Your browser opens at http://127.0.0.1:8765.
-
-Optional: `install_autostart.bat` starts MedVault every time you log in (start.bat only;
-with Docker, Docker restarts it). For brain detail without running MedVault itself in Docker,
-start just the SynthSeg service: `docker compose up -d synthseg` (see [Brain detail](#brain-detail-synthseg)).
-
-### Check the status chips (top of the dashboard)
-
-| Chip | Meaning |
+| | |
 |---|---|
-| **Vision: medgemma:27b** (green) | MedGemma can read images. |
-| **Vision model: check** (amber) | Hover it. Most likely your `medgemma:27b` tag is the text-only build. Fix: `ollama pull medgemma:4b`, then set `MEDVAULT_VISION_MODEL=medgemma:4b` (`.env` with Docker, `config.env` without; keep 27b as `MEDVAULT_TEXT_MODEL` for summaries) and restart. |
-| **Assistant: qwen3.6:35b** (green) | The tool-calling model behind the **Assistant** tab is installed. |
-| **Assistant: no model** (amber) | Run `ollama pull qwen3.6:35b` (or set `MEDVAULT_TOOL_MODEL` to any installed model that has Ollama's "tools" capability) and restart. |
-| **Ollama offline** (red) | Start Ollama. With Docker, see [Ollama on this PC isn't found](#ollama-on-this-pc-isnt-found). |
-| **TotalSegmentator** | Installed and ready. The first CT run downloads its models (~1–2 GB). |
-
----
-
-## Using it
-
-**Import:** click **Import a folder of scans** (sidebar), then **Choose folder…** and pick
-the folder that holds the images: a CD in the drive, a copied CD, a USB stick or a download.
-Your browser sends the scan files to MedVault (the CD's own viewer program and other
-non-image files are left out) and MedVault copies them in, sub-folders included. The
-Activity panel (bottom left) then shows the import, then the AI job.
-
-Below that, **browse folders MedVault can see** imports straight from a folder without
-uploading: without Docker that is any folder on this PC; with Docker it is the `import`
-folder next to this README (copy very large collections there first).
-
-**Viewer:**
-- Mouse wheel or arrow keys: move through slices/frames
-- Right-click + drag: brightness (up/down) and contrast (left/right)
-- Window buttons for CT: Soft, Liver, Bone, Lung, Brain
-- ▶ / Space: play (useful for swallow-study loops)
-- Amber ticks on the slider = images MedGemma flagged; `f` jumps to the next one
-- **Organ overlay** (CT, after TotalSegmentator): `o` toggles it; click anywhere to name the structure
-
-**Right-hand panel:**
-- **Assistant** — type what you want in plain words and it works the viewer for you: "open my
-  newest brain MRI", "how big is my left hippocampus?", "show only the ventricles in 3D", "find
-  abnormalities", "how has my liver volume changed?", or click a spot and ask "how big is this?".
-  Every number comes from a measuring tool (never from the model's memory) and the steps it took
-  show under each answer. Things it finds are saved as coloured, measured regions, so they show
-  up in 3D and Fly and are tracked over time like any measurement. Each answer keeps cards of
-  what it did: the scan it opened (click to go back to exactly that view) and a picture of every
-  region it found or measured (click to open it). They stay in the conversation, so a result from
-  last week is one click away. **Ask the AI** (left menu) is
-  the same assistant at full size. Abnormality finding uses TotalSegmentator's free lesion models:
-  lung nodules, kidney cysts, liver lesions, brain bleeds and fluid around the lungs / heart on CT,
-  liver lesions on abdominal MRI. There is no tumor finder for brain MRI, spine MRI or X-rays, and
-  the assistant says so instead of guessing.
-- **AI notes** — MedGemma's per-image notes, flagged ones first. Click to jump.
-- **Organs** — volume table, asymmetry warnings, organs not found. Click a row to jump to where it's largest.
-- **Ask** — ask MedGemma about the exact image on screen ("anything unusual about the left kidney here?").
-- **Info** — scan details.
-
-**Hide series** hides scouts/localizers and duplicate reformats so the AI skips them.
-**Print summary** prints the study's AI summary.
-
-### What to expect
-
-| Study | What runs | How useful |
-|---|---|---|
-| CT (abdomen, pelvis, chest) | TotalSegmentator + MedGemma | Best coverage. Organ map, volumes and asymmetry are solid; lesion detection from MedGemma is hit-and-miss. |
-| MR brain | MedGemma on sampled slices of each sequence, SynthSeg brain map | Decent for obvious things; subtle findings will be missed. |
-| X-rays | MedGemma on every view | Rough first pass. |
-| Fluoroscopy (e.g. swallow studies) | MedGemma on sampled frames | Weakest — the study is about motion over time. Use the viewer's play button; trust the report. |
-
-The most useful workflow: open your radiologist's report next to MedVault, find each
-thing the report mentions, and use **Ask** on those images.
-
----
-
-## Brain detail (SynthSeg)
-
-For a brain MRI, MedVault can make a detailed brain map with FreeSurfer's **SynthSeg**: the
-lobes of each hemisphere (frontal, parietal, temporal, occipital, cingulate gyrus, insula) and
-the deep structures - left/right lateral ventricles, 3rd and 4th ventricle, the fluid around
-the brain (CSF), thalamus, caudate, putamen, pallidum, hippocampus, amygdala, accumbens,
-ventral diencephalon, cerebral white matter, cerebellum and brainstem - with a volume for each.
-The ventricles and CSF are marked "fluid space (CSF)": that is where the fluid in and around
-the brain is. For now MedVault stores the map and the volumes; showing them in the 3D view
-(names on hover, "Show only...") comes with the next 3D update.
-
-SynthSeg runs in Docker, **only on this PC**: no scan leaves the computer.
-
-1. With Docker it is already part of `docker compose up -d --build`. Without Docker, install
-   Docker Desktop and run once in this folder:
-
-       docker compose up -d synthseg
-
-   The first time this downloads the FreeSurfer 8.2 image (about **14 GB**, so allow time and
-   disk space) and builds the small MedVault service on top of it. It restarts by itself with
-   Docker after that.
-2. Give Docker enough memory: SynthSeg's detailed mode (robust + parcellation) needs several GB.
-   In Docker Desktop allow the WSL2 VM **at least 8 GB** (Docker Desktop uses WSL2's limit:
-   put `[wsl2]` and `memory=12GB` in `%UserProfile%\.wslconfig`, then run `wsl --shutdown`
-   and restart Docker Desktop).
-3. Check it is running: open http://127.0.0.1:8771/health - it should say `"ok": true`.
-4. In MedVault press **Run AI** on a brain MRI study: when the service is running, Run AI (and
-   the automatic analysis after an import) maps brain detail for the study's main 3D MR series.
-   On the CPU it takes a few minutes per brain; progress is in the Activity panel. Nothing else
-   is needed (the app also has an API endpoint for one series, used by the upcoming 3D view;
-   you don't need it).
-
-Notes:
-- It runs on the CPU on purpose: the TensorFlow version inside FreeSurfer 8 does not support
-  RTX 50-series cards. Set `SYNTHSEG_THREADS=8` (for example, in `.env`) to use fewer
-  cores; the default is all of them.
-- No FreeSurfer license should be needed for SynthSeg. If the service ever reports a license
-  error, get the free license at https://surfer.nmr.mgh.harvard.edu/registration.html, save it
-  as `docker\synthseg\license\license.txt` and run `docker compose restart synthseg`.
-- Only MR series that can be shown in 3D, from a brain/head study, are mapped. The map is
-  made from the same 3D volume the viewer shows and lined up with it exactly.
-- Stop it with `docker compose down`; MedVault simply stops offering brain detail.
-
-## Comparing scans over time
-
-MedVault can line up the same kind of scan from different dates (for example a brain FLAIR from 2024 and from 2026, or two chest X-rays) so you can flip between them and bring the pictures to your doctor.
-
-**Prepare a pair.** Click **Compare over time** in the sidebar. Pairs MedVault found in your library are listed on the left under "Found in your library". Press **Prepare** on one. MedVault rotates and shifts the older scan onto the newest one; 3D scans take a few minutes, 2D stacks and X-rays seconds. The newest date is always the reference: older dates are on the left (blue labels), the newest on the right (amber). Only like is compared with like: the same sequence, and pre-contrast is never paired with post-contrast. Two related but not identical techniques (GRE and SWI) are marked "related technique, not identical".
-
-**Look at it.** Choose **Side by side**, **Overlay** (with a fade slider or **Flicker**) or **Difference**. The wheel, arrow keys or slider move every picture together. Right-drag changes brightness and contrast for all panes. Every picture is labelled with its date, sequence and scanner (manufacturer, model, field strength).
-
-**The alignment badge.** After preparing, the right-hand panel says "Alignment looks good" or "Alignment may be off", with a score from 0 to 1. The score compares the outlines of the two scans (their edges) inside the head, so it is not fooled by different brightness. It reads "may be off" when the score is low, or when the older scan covers less than half of the newer one (there is nothing to match against over the rest). If it says to prepare the comparison again (it was made by an older version of MedVault), press **Prepare again**. You can always overrule it with **Looks good** / **Looks off**.
-
-**Differences between scanners are not changes.** Different machines and field strengths (1.5T vs 3T) give different brightness and contrast, so MedVault matches the brightness before comparing and says so in the report. The colours on a Difference picture show where the brightness differs after matching; they are a guide, not a measurement. **ADC maps are never brightness-matched**, since their values are measurements; their differences are shown in x10^-3 mm2/s. 2D stacks are never invented between slices: the older side shows its nearest real slice, and a note appears when it is some millimetres away.
-
-**AI comparison.** **Compare with AI** asks the local vision model to describe the two images. It is a description, not a diagnosis, and it can be wrong.
-
-**Add slices and export the PDF.** Write an optional note, then press **Add to report**: pick a report or start a new one. Open **Reports** in the sidebar to see your report: edit the title and "About this appointment / my questions", add notes, reorder or remove slices, then press **Download PDF**. The PDF has a cover page (the studies and scanners compared), one block per slice, a colour legend on difference pictures, and a footer on every page. Nothing leaves your PC except the file you download and hand over yourself.
-
-## Files and settings
-
-- **With Docker:** everything is in the `medvault_data` volume (see backup above); settings in `.env`.
-- **Without Docker:** everything is stored in `C:\MedVault` (change with `MEDVAULT_DATA` in
-  `config.env`): `library\` (copied DICOMs), `results\` (organ maps), `medvault.db`.
-  `config.env` has all the settings (models, auto-AI, slices per series).
-- **Remove** on a study deletes MedVault's copy only, never the folder you imported from.
-- The dashboard lives in `web\` (Next.js + shadcn/ui). It's built into `web\out`, which
-  MedVault serves; you only need Node.js to rebuild it. After changing anything in `web\`,
-  run `build_ui.bat` (or rebuild the Docker image), then restart MedVault. For live editing,
-  start MedVault, then run `npm run dev` in `web\` and open http://localhost:3000. The old
-  single-page dashboard is still at http://127.0.0.1:8765/classic.
-- Drag the bars between panels to resize them; MedVault remembers the sizes in your browser.
-
-## Troubleshooting
-
-- **"CUDA available: False"** after setup: run `setup.bat` again; it force-reinstalls the CUDA build of PyTorch. Make sure your NVIDIA driver is current.
-- **Docker: "could not select device driver nvidia"**: Docker can't see the GPU. On Windows update Docker Desktop and the NVIDIA driver; on Linux install the NVIDIA Container Toolkit. Or use the CPU file above.
-- **Images show an error / grey:** a rare compression format. The error is in the Info tab, and in `docker compose logs app` (Docker) or the console window (start.bat).
-- **TotalSegmentator failed:** the error appears in the Activity panel and the Organs tab. A series with gaps or mixed slice sizes can't be mapped; others in the study still will be.
-- **Port in use:** set `MEDVAULT_PORT=8766` in `.env` (Docker) or `config.env` (start.bat).
-
-## Adding more later
-
-The pipeline is in `medvault/analysis.py`. Good next additions:
-- **White-matter lesions** (LST-AI) — could run in Docker like SynthSeg.
-- **3D/multiplanar views** — open a study's folder from the library in 3D Slicer.
+| [Install and run](docs/install.md) | Docker or Windows, updating, backups, settings |
+| [Logins, people and other devices](docs/logins.md) | a login for everybody, records for the whole family, phones |
+| [Connect MyChart](docs/mychart.md) | register your MedVault once, then connect any hospital that uses MyChart |
+| [Health records](docs/health-records.md) | visits, test results, changes, files and photos |
+| [Journey](docs/journey.md) | what led to what, where you stand, what is still open |
+| [Providers](docs/providers.md) | your doctors, their photos, and what is public about them |
+| [Prepare for a visit](docs/visits.md) | one page for the doctor, and where it hurts |
+| [Scans](docs/scans.md) | import, viewer, 3D, measuring, what the AI can and can't do |
+| [Compare scans over time](docs/compare.md) | two dates side by side, and reports as a PDF |
+| [Troubleshooting](docs/troubleshooting.md) | when something doesn't work |
+| [Build on it](docs/develop.md) | how the code is laid out, reading more from a hospital, tests |
 
 ## License
 

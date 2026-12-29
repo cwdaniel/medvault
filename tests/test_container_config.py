@@ -1,8 +1,8 @@
 """Settings that let MedVault run inside a container: Ollama URL candidates, health route."""
 import requests
-from fastapi.testclient import TestClient
 
 from medvault import app as medapp, config, ollama_client
+from people import api_client
 
 
 class _Resp:
@@ -81,5 +81,5 @@ def test_status_message_names_all_candidates(monkeypatch):
 
 
 def test_health(mv):
-    r = TestClient(medapp.app).get("/api/health")
+    r = api_client().get("/api/health")
     assert r.status_code == 200 and r.json() == {"ok": True}

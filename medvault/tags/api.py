@@ -15,11 +15,12 @@ import re
 
 import numpy as np
 import pydicom
-from fastapi import APIRouter, Body
+from fastapi import APIRouter, Body, Depends
 from fastapi.responses import JSONResponse, Response
 
 from .. import db, imaging
 from ..compare import store as compare_store
+from ..profiles.guard import current_profile
 from . import geometry, mapping, render, store
 from .validate import (MAX_RAW_OUTLINE, MAX_TEXT, MAX_TITLE, _HEX, _NO_STORE, _check_in_volume,  # noqa: F401
                        _color, _err, _guard, _inside, _nearest_image, _num, _ok, _opt_text,
@@ -148,7 +149,7 @@ def _image_tags(uid, i):
             out.append({"tag": t, "display": d, "mapped": False})
     if g is None:
         return out
-    sets = compare_store.list_sets()  # once per request: this runs on every slice scroll
+    sets = compare_store.list_sets(db.profile_of_series(uid))  # once per request: this runs on every slice scroll
     for src in mapping.linked_series(uid, sets):
         for t in store.tags_for_series(src):
             m = mapping.map_tag(t, uid, sets)
@@ -184,7 +185,7 @@ def _locate(tag_id, series_uid):
             return {"image_index": i, "x": x, "y": y}
         geo = t
     else:
-        m = mapping.map_tag(t, uid, compare_store.list_sets())
+        m = mapping.map_tag(t, uid, compare_store.list_sets(db.profile_of_series(uid)))
         if not m:
             raise _Bad("this tag is not shown on that series", 404)
         geo = _mapped_geo(t, m)
@@ -202,7 +203,8 @@ def _mapped_target(tag, sets=None, uncovered=None):
     skipped; the first such series uid is appended to `uncovered` when a list is given."""
     if tag.get("point_lps") is None:
         return None
-    sets = compare_store.list_sets() if sets is None else sets
+    if sets is None:
+        sets = compare_store.list_sets(db.profile_of_series(tag["series_uid"]))
     for other in mapping.linked_series(tag["series_uid"], sets):
         m = mapping.map_tag(tag, other, sets)
         if not m:
@@ -245,7 +247,7 @@ def _tags3d(uid):
     _series(uid)
     out = [{"tag": t, "point_lps": t["point_lps"], "outline_lps": t.get("outline_lps"),
             "mapped": False} for t in store.tags_for_series(uid) if t.get("point_lps") is not None]
-    sets = compare_store.list_sets()
+    sets = compare_store.list_sets(db.profile_of_series(uid))
     for src in mapping.linked_series(uid, sets):
         for t in store.tags_for_series(src):
             m = mapping.map_tag(t, uid, sets)
@@ -272,22 +274,23 @@ def image_tags(uid: str, i: int):
 
 
 @router.get("/tags")
-def list_tags(study_uid: str | None = None, status: str | None = None):
+def list_tags(study_uid: str | None = None, status: str | None = None,
+              pid: int = Depends(current_profile)):
     def go():
         if status is not None and status not in store.STATUSES:
             raise _Bad(f"status must be one of {', '.join(store.STATUSES)}")
-        return store.list_tags(study_uid=study_uid, status=status)
+        return store.list_tags(pid, study_uid=study_uid, status=status)
     return _guard(go)
 
 
 @router.post("/tags/order")
-def order_tags(body: dict = Body(...)):
+def order_tags(body: dict = Body(...), pid: int = Depends(current_profile)):
     def go():
         ids = body.get("ids")
         if not isinstance(ids, list) or not all(isinstance(i, int) and not isinstance(i, bool)
                                                 for i in ids):
             raise _Bad("ids must be a list of tag ids")
-        store.reorder_tags(ids)
+        store.reorder_tags(pid, ids)
         return {"ok": True}
     return _guard(go)
 
@@ -308,7 +311,8 @@ def create_tag(body: dict = Body(...)):
         fields = {"study_uid": study_uid, "series_uid": uid, "title": title}
         for k in ("note", "question", "preset"):
             fields[k] = _opt_text(body, k)
-        fields["color"] = _color(body) or PALETTE[len(store.list_tags()) % len(PALETTE)]
+        count = len(store.list_tags(db.profile_of_study(study_uid)))
+        fields["color"] = _color(body) or PALETTE[count % len(PALETTE)]
         for k in ("wc", "ww"):
             fields[k] = None if body.get(k) is None else _num(body[k], k)
         if body.get("point_ras") is not None:
@@ -317,7 +321,10 @@ def create_tag(body: dict = Body(...)):
             _from_pixels(uid, body, fields)
         else:
             raise _Bad("Pick a spot on an image first")
-        return store.get_tag(store.create_tag(**fields))
+        tag_id = store.create_tag(**fields)
+        if tag_id is None:   # deleted while this was being worked out
+            raise _Bad("study not found", 404)
+        return store.get_tag(tag_id)
     return _guard(go)
 
 

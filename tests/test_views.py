@@ -116,7 +116,7 @@ def test_capture_upload_rejects_non_png(pair):
                   params={"series_uid": "UR"}).status_code == 415
     assert upload(c, png_bytes(), study_uid="SE").status_code == 400  # series not in that study
     assert upload(c, png_bytes(), approximate="maybe").status_code == 400
-    assert views_store.list_captures() == []
+    assert views_store.list_captures(1) == []
     assert leftovers() == []  # no temporary file left behind
 
 
@@ -137,8 +137,8 @@ def test_capture_size_limit(pair, monkeypatch):
     r = c.post("/api/captures", content=chunks(), headers={"content-type": "image/png"},
                params={"series_uid": "UR"})
     assert r.status_code == 413
-    assert len(views_store.list_captures()) == 1
-    assert leftovers() == [f"{views_store.list_captures()[0]['id']}.png"]
+    assert len(views_store.list_captures(1)) == 1
+    assert leftovers() == [f"{views_store.list_captures(1)[0]['id']}.png"]
 
 
 def test_capture_approximate_flag(pair):

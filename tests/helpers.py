@@ -1,11 +1,13 @@
 """Synthetic phantoms and a DICOM series writer shared by the compare tests."""
+from pathlib import Path
+
 import numpy as np
 import pydicom
 from pydicom.dataset import FileDataset, FileMetaDataset
 from pydicom.valuerep import format_number_as_ds
 from pydicom.uid import ExplicitVRLittleEndian, generate_uid
 
-from medvault import config, db
+from medvault import config, db, importer
 from medvault.importer import _safe
 
 
@@ -43,7 +45,7 @@ def phantom(shape=(40, 96, 96), spacing=(4.0, 1.0, 1.0), seed=0):
 def write_series(mv, *, study_uid, series_uid, study_date, study_desc, series_desc, volume,
                  spacing, origin=(0, 0, 0), direction=None, modality="MR",
                  manufacturer="Siemens", model="Aera", field=1.5, tr=None, te=None,
-                 contrast=None, extra=None):
+                 contrast=None, extra=None, profile_id=1):
     """Write one single-frame DICOM per z slice into the library and register it in the db.
 
     volume is (z, y, x) (a 2D array is treated as one slice); spacing is (sz, sy, sx) in mm;
@@ -113,9 +115,69 @@ def write_series(mv, *, study_uid, series_uid, study_date, study_desc, series_de
                 setattr(ds, key, val)
         ds.save_as(str(path), enforce_file_format=True)
 
-    db.upsert_study(study_uid, patient_name="Test Phantom", patient_id="PH001",
+    db.upsert_study(study_uid, profile_id=profile_id, patient_name="Test Phantom", patient_id="PH001",
                     study_date=study_date, description=study_desc, modalities=modality)
     db.upsert_series(series_uid, study_uid, sdir, modality=modality, description=series_desc,
                      series_number=1)
     db.set_series_count(series_uid, nz)
     return series_uid
+
+
+def add_scans(*series_uids):
+    """Scans without images, a study each: a comparison is only stored for scans that are there."""
+    for uid in series_uids:
+        db.upsert_study(f"study of {uid}", profile_id=1)
+        db.upsert_series(uid, f"study of {uid}", "")
+
+
+def import_disc(folder, pid=1, label="Disc"):
+    """Import all that is on it for one person, without asking anybody. {our study key: new images}"""
+    return importer.store_files([f for files in importer.read_folder(folder).values() for f in files], pid, label)
+
+
+def burn(folder, *, study="1.2.3", series="1.2.3.1", images=3, first=1, name="DOE^JOHN", birth="19550302",
+         modality="CT", files="IM", **extra):
+    """What a disc has in a folder: `images` small pictures of one series, called IM1, IM2 ... Each is
+    numbered from `first`, so the same call makes the same images again. name or birth None: the disc
+    doesn't have that at all. extra: {keyword: value}. Returns the folder."""
+    folder.mkdir(parents=True, exist_ok=True)
+    for k in range(first, first + images):
+        meta = FileMetaDataset()
+        meta.MediaStorageSOPClassUID = pydicom.uid.CTImageStorage
+        meta.MediaStorageSOPInstanceUID = "1.9"
+        meta.TransferSyntaxUID = ExplicitVRLittleEndian
+        ds = FileDataset("", {}, file_meta=meta, preamble=b"\0" * 128)
+        ds.SOPClassUID, ds.SOPInstanceUID = meta.MediaStorageSOPClassUID, f"{series}.{k}"
+        ds.StudyInstanceUID, ds.SeriesInstanceUID, ds.Modality = study, series, modality
+        ds.StudyDate, ds.StudyDescription, ds.SeriesDescription = "20260101", "CT CHEST", "AX"
+        ds.SeriesNumber, ds.InstanceNumber, ds.PatientID = 1, k, "MRN 7"
+        if name is not None:
+            ds.PatientName = name
+        if birth is not None:
+            ds.PatientBirthDate = birth
+        ds.Rows = ds.Columns = 16
+        ds.PixelSpacing, ds.SliceThickness = [1, 1], 1
+        ds.ImageOrientationPatient, ds.ImagePositionPatient = [1, 0, 0, 0, 1, 0], [0, 0, k]
+        ds.SamplesPerPixel, ds.PhotometricInterpretation = 1, "MONOCHROME2"
+        ds.BitsAllocated = ds.BitsStored = 16
+        ds.HighBit, ds.PixelRepresentation = 15, 0
+        ds.PixelData = np.full((16, 16), k, np.uint16).tobytes()
+        for key, value in extra.items():
+            setattr(ds, key, value)
+        ds.save_as(str(folder / f"{files}{k}"), enforce_file_format=True)
+    return folder
+
+
+def in_use(mp, image, reads):
+    """A virus scanner or a backup has this image of the library open, so its n-th reading fails, for every n in
+    `reads`. Returns all the readings there have been."""
+    real, there = pydicom.dcmread, []
+
+    def dcmread(path, *a, **k):
+        if Path(path).name == image and config.LIBRARY_DIR in Path(path).parents:
+            there.append(path)
+            if len(there) in reads:
+                raise PermissionError(13, "Permission denied", str(path))
+        return real(path, *a, **k)
+    mp.setattr(pydicom, "dcmread", dcmread)
+    return there

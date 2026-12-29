@@ -1,6 +1,7 @@
 from fastapi.testclient import TestClient
 
 from medvault import app as medapp, folders
+from people import api_client
 
 
 def _tree(tmp_path):
@@ -46,7 +47,7 @@ def test_list_folder_missing(tmp_path):
 
 def test_api_folders_and_status_without_watcher(mv, tmp_path):
     _tree(tmp_path)
-    c = TestClient(medapp.app)
+    c = api_client()
     r = c.get("/api/folders", params={"path": str(tmp_path)}).json()
     names = [f["name"] for f in r["folders"]]
     assert "CD_2026" in names and "Photos" in names and "$RECYCLE.BIN" not in names

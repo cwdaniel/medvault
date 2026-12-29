@@ -15,7 +15,6 @@ from pathlib import Path
 import numpy as np
 import pytest
 import SimpleITK as sitk
-from fastapi.testclient import TestClient
 
 from conftest import write_series
 from fake_synthseg import STRUCTURES, label_at
@@ -23,6 +22,7 @@ from medvault import config, db, imaging, jobs, synthseg, volume3d
 from medvault import app as medapp
 from test_mr_seg import STUDY, _rd, _write_head, _write_plain
 from test_volume3d import _write_ct, fake_totalseg  # noqa: F401  (fixture)
+from people import api_client
 
 ROOT = Path(__file__).resolve().parent.parent
 FAKE = Path(__file__).with_name("fake_synthseg.py")
@@ -76,7 +76,7 @@ def down(mv, monkeypatch):
 
 @pytest.fixture
 def client(mv):
-    return TestClient(medapp.app)
+    return api_client()
 
 
 @pytest.fixture(autouse=True)
@@ -93,7 +93,7 @@ def _clean():
 @pytest.fixture
 def mapped(service, mv):
     uid = _write_head(mv, thick="1.0")
-    assert synthseg.segment_series(uid) is True
+    assert synthseg.segment_series(uid, profile_id=1) is True
     return uid
 
 
@@ -229,7 +229,7 @@ def test_routes_flags_and_headers(service, mv, client):
                  "synthseg-volumes.json"):
         r = client.get(f"/api/series/{uid}/{name}")
         assert r.status_code == 404 and "error" in r.json()
-    assert synthseg.segment_series(uid)
+    assert synthseg.segment_series(uid, profile_id=1)
     s = client.get(f"/api/series/{uid}").json()
     assert s["has_brain_detail"] is True and s["can_brain_detail"] is False
     assert s["brain_detail_eligible"] is False  # done: nothing to offer
@@ -285,7 +285,7 @@ def test_503_when_service_down(down, mv, client):
     assert r.status_code == 503 and r.json()["detail"] == "Start the SynthSeg service: docker compose up -d synthseg"
     assert jobs._ai_q.empty()
     with pytest.raises(synthseg.SynthSegError, match="docker compose up -d synthseg"):
-        synthseg.segment_series(uid)
+        synthseg.segment_series(uid, profile_id=1)
     assert jobs.SYNTHSEG_STEP not in jobs.default_steps()
     assert jobs.default_steps() == jobs.DEFAULT_STEPS
 
@@ -299,7 +299,7 @@ def test_not_eligible_400(service, mv, client):
     for bad, why in ((ct, "brain MRI"), (spine, "brain/head"), (short, "20 slices")):
         r = client.post(f"/api/series/{bad}/brain-detail")
         assert r.status_code == 400 and why in r.json()["detail"], r.json()
-        assert synthseg.segment_series(bad) is False
+        assert synthseg.segment_series(bad, profile_id=1) is False
         s = client.get(f"/api/series/{bad}").json()
         assert s["can_brain_detail"] is False and s["brain_detail_eligible"] is False
     assert service.calls == [] and jobs._ai_q.empty()
@@ -313,7 +313,7 @@ def test_diffusion_and_derived_series_refused(service, mv, client):
         assert r.status_code == 400 and "structural scan" in r.json()["detail"], (desc, r.json())
         s = client.get(f"/api/series/{uid}").json()
         assert s["brain_detail_eligible"] is False and s["can_brain_detail"] is False
-        assert synthseg.segment_series(uid) is False
+        assert synthseg.segment_series(uid, profile_id=1) is False
     t2 = _write_plain(mv, "T2AX", "AX T2", 24, 4.0)
     assert synthseg.why_not(db.one("SELECT * FROM series WHERE series_uid=?", (t2,))) is None
     assert service.calls == [] and jobs._ai_q.empty()
@@ -361,11 +361,11 @@ def test_default_steps_add_synthseg_only_when_up(service, mv, monkeypatch):
     assert "synthseg" not in jobs.DEFAULT_STEPS  # the constant itself is unchanged
     # the full pipeline (DEFAULT_STEPS) picks up the synthseg step at run time
     seen = []
-    monkeypatch.setattr(synthseg, "segment_series", lambda uid, progress=None: seen.append(uid))
+    monkeypatch.setattr(synthseg, "segment_series", lambda uid, progress=None, **k: seen.append(uid))
     for name in ("totalseg_series", "totalseg_mr_series", "vision_series", "summarize_study"):
         monkeypatch.setattr(jobs.analysis, name, lambda *a, **k: None)
     t1 = _write_head(mv, "T1", "SAG T1 3D", thick="1.0", number=1)
-    jobs.run_analysis(db.new_job("analyze", "x"), STUDY, None, jobs.DEFAULT_STEPS)
+    jobs.run_analysis(db.new_job("analyze", "x", profile_id=1), STUDY, None, jobs.DEFAULT_STEPS)
     assert seen == [t1]
 
 

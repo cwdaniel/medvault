@@ -1,4 +1,5 @@
 """Sharing the PC: CPU thread limits, Ollama keep-alive / unloading, and waiting for GPU room."""
+import threading
 import importlib.util
 import subprocess
 from pathlib import Path
@@ -180,29 +181,29 @@ def test_run_totalseg_limits_threads_unloads_and_waits(monkeypatch):
 
 def test_analysis_maps_every_series_before_reading_images(mv, monkeypatch):
     for uid, num in (("S1", 1), ("S2", 2)):
-        db.upsert_study("ST", patient_name="P", study_date="20260101", modalities="CT")
+        db.upsert_study("ST", profile_id=1, patient_name="P", study_date="20260101", modalities="CT")
         db.upsert_series(uid, "ST", mv / uid, modality="CT", description=uid, series_number=num)
         db.set_series_count(uid, 10)
     order = []
-    monkeypatch.setattr(analysis, "totalseg_series", lambda u, p=None: order.append(("map", u)))
-    monkeypatch.setattr(analysis, "vision_series", lambda u, p=None: order.append(("read", u)))
+    monkeypatch.setattr(analysis, "totalseg_series", lambda u, p=None, **k: order.append(("map", u)))
+    monkeypatch.setattr(analysis, "vision_series", lambda u, p=None, **k: order.append(("read", u)))
     monkeypatch.setattr(ollama_client, "model_vram_mb", lambda m: 17000)
     monkeypatch.setattr(gpu, "wait_for_room", lambda need, progress=None: order.append(("wait", need)))
-    jid = db.new_job("analyze", "ST")
+    jid = db.new_job("analyze", "ST", profile_id=1)
     jobs.run_analysis(jid, "ST", None, ("vision", "totalseg"))
     assert order == [("map", "S1"), ("map", "S2"), ("wait", 17000), ("read", "S1"), ("read", "S2")]
     assert db.one("SELECT status FROM jobs WHERE id=?", (jid,))["status"] == "done"
 
 
 def test_no_gpu_wait_before_reading_when_the_model_is_already_loaded(mv, monkeypatch):
-    db.upsert_study("ST", patient_name="P", study_date="20260101", modalities="CT")
+    db.upsert_study("ST", profile_id=1, patient_name="P", study_date="20260101", modalities="CT")
     db.upsert_series("S1", "ST", mv / "S1", modality="CT", description="S1", series_number=1)
     db.set_series_count("S1", 10)
     waited = []
-    monkeypatch.setattr(analysis, "vision_series", lambda u, p=None: None)
+    monkeypatch.setattr(analysis, "vision_series", lambda u, p=None, **k: None)
     monkeypatch.setattr(ollama_client, "model_vram_mb", lambda m: 0)     # 0 = already in memory
     monkeypatch.setattr(gpu, "wait_for_room", lambda need, progress=None: waited.append(need))
-    jobs.run_analysis(db.new_job("analyze", "ST"), "ST", None, ("vision",))
+    jobs.run_analysis(db.new_job("analyze", "ST", profile_id=1), "ST", None, ("vision",))
     assert waited == []
 
 
@@ -276,14 +277,14 @@ def test_busy_gpu_keeps_the_existing_map(mv, monkeypatch, modality):
     monkeypatch.setattr(gpu, "wait_for_room", _busy)
     run = analysis.totalseg_series if modality == "CT" else analysis.totalseg_mr_series
     with pytest.raises(gpu.GpuBusy):
-        run("UB")
+        run("UB", profile_id=1)
     assert (seg / "liver.nii.gz").read_bytes() == b"old map"
     assert cleared == []
 
 
 def _two_ct_series(mv):
     for uid, num in (("S1", 1), ("S2", 2)):
-        db.upsert_study("ST", patient_name="P", study_date="20260101", modalities="CT")
+        db.upsert_study("ST", profile_id=1, patient_name="P", study_date="20260101", modalities="CT")
         db.upsert_series(uid, "ST", mv / uid, modality="CT", description=uid, series_number=num)
         db.set_series_count(uid, 10)
 
@@ -292,15 +293,15 @@ def test_busy_gpu_ends_the_jobs_gpu_work_at_once(mv, monkeypatch):
     _two_ct_series(mv)
     calls = []
 
-    def totalseg(uid, p=None):
+    def totalseg(uid, p=None, **k):
         calls.append(("map", uid))
         raise gpu.GpuBusy("The GPU stayed busy for 30 min")
 
     monkeypatch.setattr(analysis, "totalseg_series", totalseg)
-    monkeypatch.setattr(analysis, "vision_series", lambda u, p=None: calls.append(("read", u)))
+    monkeypatch.setattr(analysis, "vision_series", lambda u, p=None, **k: calls.append(("read", u)))
     monkeypatch.setattr(analysis, "summarize_study", lambda *a, **k: calls.append("summary"))
     monkeypatch.setattr(gpu, "room_for_model", lambda m, progress=None: calls.append(("room", m)))
-    jid = db.new_job("analyze", "ST")
+    jid = db.new_job("analyze", "ST", profile_id=1)
     jobs.run_analysis(jid, "ST", None, ("vision", "totalseg", "summary"))
     assert calls == [("map", "S1")]               # one 30-minute wait, not one per series
     job = db.one("SELECT status, message FROM jobs WHERE id=?", (jid,))
@@ -313,7 +314,7 @@ def test_summary_waits_for_room_for_its_model(mv, monkeypatch):
     monkeypatch.setattr(config, "TEXT_MODEL", "text-model")
     monkeypatch.setattr(gpu, "room_for_model", lambda m, progress=None: order.append(("room", m)))
     monkeypatch.setattr(analysis, "summarize_study", lambda *a, **k: order.append("summary"))
-    jobs.run_analysis(db.new_job("analyze", "ST"), "ST", None, ("summary",))
+    jobs.run_analysis(db.new_job("analyze", "ST", profile_id=1), "ST", None, ("summary",))
     assert order == [("room", "text-model"), "summary"]
 
 
@@ -322,7 +323,7 @@ def test_summary_skipped_when_its_model_wont_fit(mv, monkeypatch):
     said = []
     monkeypatch.setattr(gpu, "room_for_model", _busy)
     monkeypatch.setattr(analysis, "summarize_study", lambda *a, **k: said.append("summary"))
-    jid = db.new_job("analyze", "ST")
+    jid = db.new_job("analyze", "ST", profile_id=1)
     jobs.run_analysis(jid, "ST", None, ("summary",))
     assert said == []
     assert db.one("SELECT status FROM jobs WHERE id=?", (jid,))["status"] == "error"
@@ -350,7 +351,7 @@ def test_chat_waits_for_mapping_and_room_before_loading(ollama_calls, monkeypatc
                                                                                 real_post(url, json, timeout))[1])
     ollama_client.chat("hi", model="m1")
     ollama_client.chat_tools([{"role": "user", "content": "x"}], [], "m2")
-    assert order == ["lock", ("room", "m1"), "unlock", "post", "lock", ("room", "m2"), "unlock", "post"]
+    assert order == ["lock", ("room", "m1"), "unlock", "post", "post"]       # the Assistant: somebody is waiting
 
 
 # --- only unload what MedVault loaded recently ------------------------------------------------
@@ -389,3 +390,17 @@ def test_process_thread_limits(monkeypatch):
         assert os.environ["OMP_NUM_THREADS"] == "3"
     finally:
         sitk.ProcessObject.SetGlobalDefaultNumberOfThreads(before)
+
+
+def test_somebody_who_asks_does_not_wait_for_room(ollama_calls, monkeypatch):
+    monkeypatch.setattr(gpu, "room_for_model", _busy)
+    monkeypatch.setattr(gpu, "free_mb", lambda: 22_600)
+    monkeypatch.setattr(ollama_client, "model_vram_mb", lambda model: 23_900)
+    told = []
+    with gpu._lock:         # something in the background is waiting for room
+        ollama_client._before_load("m", wait=False, tell=told.append)
+    assert len(told) == 1 and "23 GB of the graphics card free" in told[0] and "24 GB" in told[0]
+    gpu._mapping.set()
+    threading.Timer(0.6, gpu._mapping.clear).start()
+    ollama_client._before_load("m", wait=False, tell=told.append)
+    assert told[1].startswith("A scan is being mapped") and not gpu._mapping.is_set()

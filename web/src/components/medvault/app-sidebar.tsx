@@ -3,21 +3,26 @@
 // Left navigation, adapted from shadcn's dashboard-01 block (inset sidebar).
 
 import * as React from "react"
-import { Columns2Icon, FileTextIcon, FolderOpenIcon, HeartPulseIcon, MessageCircleQuestionMarkIcon, MessageSquareTextIcon, ScanLineIcon, LoaderIcon, CircleAlertIcon, CheckIcon } from "lucide-react"
+import { ClipboardListIcon, Columns2Icon, FileTextIcon, FolderHeartIcon, FolderOpenIcon, HeartPulseIcon, MessageCircleQuestionMarkIcon, MessageSquareTextIcon, PersonStandingIcon, ScanLineIcon, LoaderIcon, CircleAlertIcon, CheckIcon, WaypointsIcon } from "lucide-react"
 import {
   Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupContent, SidebarGroupLabel,
-  SidebarHeader, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarRail, useSidebar,
+  SidebarHeader, SidebarMenu, SidebarMenuBadge, SidebarMenuButton, SidebarMenuItem, SidebarRail, useSidebar,
 } from "@/components/ui/sidebar"
 import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
 import { fmtDate } from "@/lib/api"
 import { cn } from "@/lib/utils"
+import { useReadyHospitals } from "./mychart-news"
+import { useRecordNews } from "./records-news"
+import { Account, PersonSwitcher } from "./people"
 import { useMV } from "./store"
 
 export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
-  const { studies, study, view, openStudy, openChat, openCompare, openReport, openQuestions, setDialog, jobs } = useMV()
+  const { studies, study, view, openStudy, openChat, openCompare, openReport, openQuestions, openVisits, openRecords, openBody, setDialog, jobs } = useMV()
   // on a phone the sidebar is a sheet over the page: close it once something is picked, or the
   // study / view that just opened stays hidden behind it
   const { isMobile, setOpenMobile } = useSidebar()
+  const ready = useReadyHospitals(), noticed = useRecordNews()
   const go = (f: () => unknown) => () => { f(); if (isMobile) setOpenMobile(false) }
   return (
     <Sidebar collapsible="offcanvas" {...props}>
@@ -29,6 +34,7 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
               <span className="text-base font-semibold">Med<span className="text-info">Vault</span></span>
             </SidebarMenuButton>
           </SidebarMenuItem>
+          <SidebarMenuItem><PersonSwitcher /></SidebarMenuItem>
         </SidebarMenu>
       </SidebarHeader>
 
@@ -39,6 +45,32 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
               <SidebarMenuItem>
                 <SidebarMenuButton isActive={view.kind === "chat"} onClick={go(openChat)} tooltip="Ask the medical AI anything — no image needed">
                   <MessageSquareTextIcon /> <span>Ask the AI</span>
+                </SidebarMenuButton>
+              </SidebarMenuItem>
+              <SidebarMenuItem>
+                <SidebarMenuButton isActive={view.kind === "records" && !view.tab} onClick={go(() => openRecords())}
+                  tooltip="Visits, lab results, tests and documents from every doctor">
+                  <FolderHeartIcon /> <span>Health records</span>
+                </SidebarMenuButton>
+                {ready + noticed > 0 && <SidebarMenuBadge className={noticed ? "bg-info/15 text-info" : "bg-ok/15 text-ok"}
+                  title={[noticed && `Changes in new results: ${noticed}`, ready && `Hospitals you can connect now: ${ready}`].filter(Boolean).join(". ")}>{ready + noticed}</SidebarMenuBadge>}
+              </SidebarMenuItem>
+              <SidebarMenuItem>
+                <SidebarMenuButton isActive={view.kind === "records" && view.tab === "journey"} onClick={go(() => openRecords("journey"))}
+                  tooltip="What led to what, how each doctor sees it, and what is still open">
+                  <WaypointsIcon /> <span>Journey</span>
+                </SidebarMenuButton>
+              </SidebarMenuItem>
+              <SidebarMenuItem>
+                <SidebarMenuButton isActive={view.kind === "body"} onClick={go(openBody)}
+                  tooltip="Mark on a body where it hurts, for the doctor">
+                  <PersonStandingIcon /> <span>Where it hurts</span>
+                </SidebarMenuButton>
+              </SidebarMenuItem>
+              <SidebarMenuItem>
+                <SidebarMenuButton isActive={view.kind === "visits"} onClick={go(() => openVisits())}
+                  tooltip="Say what's going on; the AI turns it into a page for the doctor">
+                  <ClipboardListIcon /> <span>Prepare for a visit</span>
                 </SidebarMenuButton>
               </SidebarMenuItem>
               <SidebarMenuItem>
@@ -61,7 +93,7 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
               </SidebarMenuItem>
               <SidebarMenuItem>
                 <SidebarMenuButton onClick={go(() => setDialog("profile"))}>
-                  <HeartPulseIcon /> <span>My health info</span>
+                  <HeartPulseIcon /> <span>Health info</span>
                 </SidebarMenuButton>
               </SidebarMenuItem>
               <SidebarMenuItem>
@@ -116,12 +148,14 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
               <div className="flex items-center gap-1.5">
                 {j.status === "running" || j.status === "queued" ? <LoaderIcon className="size-3 animate-spin text-info" />
                   : j.status === "error" ? <CircleAlertIcon className="size-3 text-destructive" />
+                  : j.status === "asking" ? <CircleAlertIcon className="size-3 text-flag" />
                   : <CheckIcon className="size-3 text-ok" />}
-                <span className="truncate font-medium">{j.kind === "import" ? "Import" : j.kind === "compare" ? "Compare" : "AI"}: {j.target}</span>
+                <span className="truncate font-medium">{j.kind === "import" ? "Import" : j.kind === "compare" ? "Compare" : j.kind === "records" ? "Document" : "AI"}: {j.target}</span>
               </div>
               <div className={cn("mt-0.5 line-clamp-2 break-words text-muted-foreground", j.status === "error" && "text-destructive")} title={j.message}>
                 {j.message}
               </div>
+              {j.status === "asking" && <Button size="sm" variant="outline" className="mt-1 h-7" onClick={go(() => setDialog("whose"))}>Say whose scans these are</Button>}
               {(j.status === "running" || j.status === "queued") && (
                 <div className="mt-1 h-1 overflow-hidden rounded bg-muted">
                   <div className="h-full bg-info transition-all" style={{ width: `${Math.round(j.progress * 100)}%` }} />
@@ -131,6 +165,7 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
           ))}
           {!jobs.length && <div className="text-xs text-muted-foreground">Nothing yet</div>}
         </div>
+        <Account />
       </SidebarFooter>
       <SidebarRail />
     </Sidebar>

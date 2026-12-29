@@ -20,6 +20,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 
 from . import analysis, db, meshes, synthseg, volume3d
+from .profiles.guard import found
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api")
@@ -195,7 +196,7 @@ def meshes_index(uid: str, label_map: str):
     if why:
         return _err(f"The 3D surfaces could not be built: {why}", 500)
     from . import jobs
-    return JSONResponse({"job_id": jobs.enqueue_meshes(uid, label_map)}, 202, headers=_HEADERS)
+    return JSONResponse({"job_id": found(jobs.enqueue_meshes(uid, label_map))}, 202, headers=_HEADERS)
 
 
 @router.get("/series/{uid}/meshes/{label_map}.bin")

@@ -6,6 +6,7 @@
 #   ollama    only with --profile ollama: an Ollama inside Docker, for PCs without one
 #
 # Settings: copy .env.example to .env and edit (optional). No NVIDIA GPU: see docker-compose.cpu.yml.
+# No login, on this PC only: see docker-compose.nologin.yml.
 # Fixed project name: the same containers and volumes whichever folder it is run from.
 name: medvault
 
@@ -15,9 +16,14 @@ services:
     image: medvault-app
     restart: unless-stopped
     ports:
-      # this PC only by default: MedVault has no login
+      # this PC only by default; for other devices see MEDVAULT_PUBLIC_URL in .env.example
       - "${MEDVAULT_BIND:-127.0.0.1}:${MEDVAULT_PORT:-8765}:8765"
     environment:
+      # people sign in; to go without, see docker-compose.nologin.yml
+      MEDVAULT_LOGIN: "1"
+      MEDVAULT_PUBLIC_URL: "${MEDVAULT_PUBLIC_URL:-http://127.0.0.1:${MEDVAULT_PORT:-8765}}"
+      MEDVAULT_KEYCLOAK_URL: http://keycloak:8080/auth
+      MEDVAULT_CLIENT_SECRET_FILE: /secrets/client_secret
       # Ollama: the one inside Docker (--profile ollama) if running, else the one on this PC
       OLLAMA_URL: "${OLLAMA_URL:-http://ollama:11434,http://host.docker.internal:11434}"
       MEDVAULT_SYNTHSEG_URL: http://synthseg:8771
@@ -27,6 +33,9 @@ services:
       MEDVAULT_AUTO_ANALYZE: "${MEDVAULT_AUTO_ANALYZE:-1}"
       MEDVAULT_AUTO_SLICES: "${MEDVAULT_AUTO_SLICES:-6}"
       MEDVAULT_TOTALSEG_FAST: "${MEDVAULT_TOTALSEG_FAST:-0}"
+      # connecting to MyChart (see docs/mychart.md)
+      MEDVAULT_EPIC_CLIENT_ID: "${MEDVAULT_EPIC_CLIENT_ID:-}"
+      MEDVAULT_EPIC_SANDBOX_CLIENT_ID: "${MEDVAULT_EPIC_SANDBOX_CLIENT_ID:-}"
       # sharing the PC: CPU threads (empty = half the CPUs), Ollama keep-alive, GPU room
       MEDVAULT_THREADS: "${MEDVAULT_THREADS:-}"
       MEDVAULT_OLLAMA_KEEP_ALIVE: "${MEDVAULT_OLLAMA_KEEP_ALIVE:-30s}"
@@ -41,8 +50,10 @@ services:
       - data:/data                                   # scans, AI results, database
       - totalseg:/models/totalseg                    # TotalSegmentator model weights (download once)
       - "${MEDVAULT_IMPORT_DIR:-./import}:/import:ro"  # optional drop folder for very large imports
+      - secrets:/secrets:ro
     depends_on:
       - synthseg
+      - keycloak
     deploy:
       resources:
         reservations:
@@ -69,6 +80,80 @@ services:
     # CPU only, no GPU reservation: the TensorFlow bundled with FreeSurfer 8 has no kernels for
     # RTX 50-series cards (Blackwell, compute capability 12.0), so it would fail or fall back anyway.
     # On CPU a brain takes a few minutes.
+
+  # --- the login ---------------------------------------------------------------------------
+  # one-shot: makes the login's passwords on the first start, so nobody has to choose them
+  secrets:
+    image: postgres:18
+    restart: "no"
+    volumes:
+      - secrets:/secrets
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        for name in db_password admin_password client_secret; do
+          [ -s /secrets/$$name ] || head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' > /secrets/$$name
+        done
+        chmod 644 /secrets/*
+
+  keycloak-db:
+    image: postgres:18
+    restart: unless-stopped
+    depends_on:
+      secrets:
+        condition: service_completed_successfully
+    environment:
+      POSTGRES_DB: keycloak
+      POSTGRES_USER: keycloak
+      POSTGRES_PASSWORD_FILE: /secrets/db_password
+    volumes:
+      - keycloak_db:/var/lib/postgresql
+      - secrets:/secrets:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "keycloak"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  # Who may sign in. Add people at http://127.0.0.1:8780/auth/admin/ (this PC only), as "admin" with:
+  #   docker compose exec keycloak cat /secrets/admin_password
+  keycloak:
+    build: ./docker/keycloak
+    image: medvault-keycloak:26.8.4
+    restart: unless-stopped
+    depends_on:
+      keycloak-db:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${MEDVAULT_KEYCLOAK_PORT:-8780}:8080"
+    environment:
+      KC_DB_URL: jdbc:postgresql://keycloak-db/keycloak
+      KC_DB_USERNAME: keycloak
+      KC_HOSTNAME: "${MEDVAULT_PUBLIC_URL:-http://127.0.0.1:${MEDVAULT_PORT:-8765}}/auth"
+      KC_HOSTNAME_ADMIN: "http://127.0.0.1:${MEDVAULT_KEYCLOAK_PORT:-8780}/auth"
+      KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"
+      KC_HTTP_ENABLED: "true"
+      KC_PROXY_HEADERS: xforwarded
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+    volumes:
+      - secrets:/secrets:ro
+    entrypoint: ["/bin/bash", "-c"]
+    command:
+      - |
+        export KC_DB_PASSWORD=$$(cat /secrets/db_password)
+        export KC_BOOTSTRAP_ADMIN_PASSWORD=$$(cat /secrets/admin_password)
+        export MEDVAULT_CLIENT_SECRET=$$(cat /secrets/client_secret)
+        # the admin screens sign in at Keycloak's own address, on this PC only, not through MedVault
+        (
+          kcadm=/opt/keycloak/bin/kcadm.sh
+          for try in $$(seq 40); do
+            sleep 5
+            $$kcadm config credentials --server http://localhost:8080/auth --realm master --user admin \
+              --password "$$KC_BOOTSTRAP_ADMIN_PASSWORD" && break
+          done
+          $$kcadm update realms/master -s "attributes.frontendUrl=$$KC_HOSTNAME_ADMIN"
+        ) > /dev/null 2>&1 &
+        exec /opt/keycloak/bin/kc.sh start --optimized --import-realm
 
   ollama:
     profiles: [ollama]
@@ -107,5 +192,7 @@ services:
 
 volumes:
   data:
+  secrets:
+  keycloak_db:
   totalseg:
   ollama:

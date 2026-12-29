@@ -2,7 +2,7 @@
 // any folder), send its scan files to MedVault one at a time, then start the normal import.
 // Which files are sent follows the importer's own rules (GET /api/uploads/rules), so the CD's
 // viewer program and autorun files stay behind and nothing the importer would read is dropped.
-import { api, enc, post } from "./api"
+import { api, enc, post, request } from "./api"
 
 export type UploadRules = { skip_ext: string[]; skip_names: string[]; skip_dirs: string[]; min_bytes: number }
 
@@ -26,7 +26,7 @@ export function filterFiles(files: File[], rules: UploadRules): File[] {
 }
 
 async function putFile(id: string, f: File, signal: AbortSignal) {
-  const r = await fetch(`/api/uploads/${id}/files?path=${enc(innerPath(f))}`,
+  const r = await request(`/api/uploads/${id}/files?path=${enc(innerPath(f))}`,
     { method: "PUT", body: f, headers: { "Content-Type": "application/octet-stream" }, signal })
   if (!r.ok) {
     const j = await r.json().catch(() => ({}))

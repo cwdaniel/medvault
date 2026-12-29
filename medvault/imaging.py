@@ -42,29 +42,62 @@ _lock = threading.Lock()
 # Series index (headers only, cached)
 # ---------------------------------------------------------------------------
 
+# In one file. The longest scans have some ten thousand; a damaged number can be anything.
+MAX_FRAMES = 100_000
+
+
+def _frames(ds):
+    """How many images are in a file. A number that can't be right counts as 1."""
+    try:
+        n = int(ds.get("NumberOfFrames", 1) or 1)
+    except Exception:
+        return 1
+    return n if 1 <= n <= MAX_FRAMES else 1
+
+
+def read_headers(paths, in_use=None):
+    """[(path, header)] of these images, without files that are none (any more). OSError if one can't be read just
+    now, because a virus scanner or a backup has it open: without it, every image after it would be in another
+    place. With a list for `in_use` those errors go in there, and the rest is still returned."""
+    headers = []
+    for p in paths:
+        try:
+            headers.append((p, pydicom.dcmread(str(p), stop_before_pixels=True, force=True)))
+        except OSError as e:
+            if type(e) is OSError and e.errno is None:
+                continue        # pydicom's own, about a file that is cut short
+            if in_use is None:
+                raise
+            in_use.append(e)
+        except Exception:
+            continue
+    return headers
+
+
 class SeriesIndex:
     def __init__(self, series_uid):
         s = db.one("SELECT * FROM series WHERE series_uid=?", (series_uid,))
         if not s:
             raise KeyError(series_uid)
         self.series_uid = series_uid
+        self.dicom_uid = s["dicom_uid"]
         self.modality = s["modality"]
-        self.entries = []   # list of (path, frame_or_None)
-        heads = []
-        for p in sorted(Path(s["path"]).glob("*.dcm")):
-            try:
-                ds = pydicom.dcmread(str(p), stop_before_pixels=True, force=True)
-            except Exception:
-                continue
-            heads.append((p, ds))
-        heads.sort(key=lambda t: self._sort_key(t[1], heads[0][1] if heads else None))
+        self.in_use = []        # why some images are left out, if they are (see complete_index)
+        self.entries, self.first = self.order(read_headers(Path(s["path"]).glob("*.dcm"), self.in_use))
+
+    @classmethod
+    def order(cls, headers):
+        """The images of read_headers in the order they are shown, as [(path, frame_or_None)], and the first one's
+        header. They needn't be in one folder yet: of a file only its name counts."""
+        entries, heads = [], sorted(headers, key=lambda t: Path(t[0].name))
+        heads.sort(key=lambda t: cls._sort_key(t[1], heads[0][1] if heads else None))
         for p, ds in heads:
-            n = int(ds.get("NumberOfFrames", 1) or 1)
+            n = _frames(ds)
             if n > 1:
-                self.entries.extend((p, f) for f in range(n))
+                entries.extend((p, f) for f in range(n))
             else:
-                self.entries.append((p, None))
-        self.first = heads[0][1] if heads else None
+                entries.append((p, None))
+        return entries, heads[0][1] if heads else None
 
     @staticmethod
     def _sort_key(ds, ref):
@@ -85,19 +118,42 @@ class SeriesIndex:
 
 
 _index_cache = OrderedDict()
+_forgotten = {}     # series_uid -> how many times
 
 
 def get_index(series_uid):
-    with _lock:
-        if series_uid in _index_cache:
-            _index_cache.move_to_end(series_uid)
-            return _index_cache[series_uid]
-    idx = SeriesIndex(series_uid)
-    with _lock:
-        _index_cache[series_uid] = idx
-        while len(_index_cache) > 20:
-            _index_cache.popitem(last=False)
+    while True:
+        with _lock:
+            if series_uid in _index_cache:
+                _index_cache.move_to_end(series_uid)
+                return _index_cache[series_uid]
+            before = _forgotten.get(series_uid)
+        idx = SeriesIndex(series_uid)
+        with _lock:
+            if _forgotten.get(series_uid) != before:
+                continue        # images came in while this was reading: some may be missing
+            _index_cache[series_uid] = idx
+            while len(_index_cache) > 20:
+                _index_cache.popitem(last=False)
+        return idx
+
+
+def complete_index(series_uid):
+    """The index with all of the images, for what is stored by an image's place. OSError if one can't be read just
+    now. To look at a series the others are enough, so get_index goes without."""
+    if get_index(series_uid).in_use:
+        forget(series_uid)      # that was then
+    idx = get_index(series_uid)
+    if idx.in_use:
+        raise OSError("One of the images can't be read just now. Try again later.") from idx.in_use[0]
     return idx
+
+
+def forget(series_uid):
+    """It has other images than before: read it again."""
+    with _lock:
+        _index_cache.pop(series_uid, None)
+        _forgotten[series_uid] = _forgotten.get(series_uid, 0) + 1
 
 
 # ---------------------------------------------------------------------------

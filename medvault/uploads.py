@@ -2,7 +2,8 @@
 (a CD drive, a USB stick, any folder) one file at a time, then asks for it to be imported.
 
 Files are staged under DATA_DIR/incoming/<batch id>/ keeping their relative paths, then handed
-to the normal import job, which copies them into the library and deletes the staging folder.
+to the normal import job, which copies them into the library and deletes the staging folder. If it has
+to ask whose scans these are, the folder stays until somebody has answered.
 This is how scans get in when MedVault runs in Docker (it can't see the PC's drives), and it
 works the same with start.bat.
 
@@ -21,9 +22,11 @@ import time
 import uuid
 from pathlib import Path
 
-from fastapi import APIRouter, Body, HTTPException, Request
+from fastapi import APIRouter, Body, Depends, HTTPException, Request
+from starlette.concurrency import run_in_threadpool
 
-from . import config, importer, jobs
+from . import config, db, importer, jobs, removal
+from .profiles.guard import NotFound, Viewer, current_profile, found, viewer
 
 log = logging.getLogger("medvault.uploads")
 router = APIRouter()
@@ -71,26 +74,37 @@ def _mark_active(d):
 
 
 def clean_stale(max_age_s=86400):
-    """Remove batches nobody has touched for max_age_s (an upload abandoned mid-way, a cancel
-    that couldn't delete files still open, a queued import lost to a restart) and any stray
-    file. Runs at startup and whenever a new upload starts. Returns how many were removed."""
+    """Remove batches whose import is over (a restart ended it), those nobody has touched for
+    max_age_s (an upload abandoned mid-way, a cancel that couldn't delete files still open) and any
+    stray file. Not one whose import is still to come or going on: somebody can take days to answer it.
+    Runs at startup and whenever a new upload starts. Returns how many were removed."""
     root, n = incoming(), 0
-    if not root.is_dir():
-        return 0
     cutoff = time.time() - max_age_s
-    for d in root.iterdir():
+    going_on = {r["id"]: r["going_on"] for r in db.rows(
+        "SELECT b.id, j.status IN ('queued','running','asking') AS going_on "
+        "FROM upload_batches b JOIN jobs j ON b.job_id = j.id")}
+    for d in root.iterdir() if root.is_dir() else ():
         try:
             if not d.is_dir():
                 d.unlink()
                 n += 1
-            elif d.stat().st_mtime < cutoff:
+            elif not going_on.get(d.name, d.stat().st_mtime >= cutoff):
                 shutil.rmtree(d, ignore_errors=True)
+                forget(d.name)
                 n += 1
         except OSError:
             continue
+    for r in db.rows("SELECT id FROM upload_batches"):
+        if not (root / r["id"]).is_dir():      # its folder went, but not the row (a crash)
+            forget(r["id"])
     if n:
         log.info("removed %d stale upload batches", n)
     return n
+
+
+def forget(bid):
+    """The batch is over: nothing can be added to it or imported from it any more."""
+    db.execute("DELETE FROM upload_batches WHERE id=?", (bid,))
 
 
 @router.get("/api/uploads/rules")
@@ -100,11 +114,25 @@ def rules():
 
 
 @router.post("/api/uploads")
-def create():
+def create(pid: int = Depends(current_profile)):
     clean_stale()
     bid = uuid.uuid4().hex
-    (incoming() / bid).mkdir(parents=True)
+    (incoming() / bid).mkdir(parents=True)     # before its row: clean_stale drops rows without a folder
+    row = {"id": bid, "profile_id": pid, "created_at": time.time()}
+    if db.insert_for_profile("upload_batches", row) is None:
+        (incoming() / bid).rmdir()             # the person was deleted just now
+        raise NotFound()
     return {"id": bid}
+
+
+def _is_over(bid, d):
+    """The upload was cancelled, or its person deleted, while a file of it was still arriving. That
+    file goes too, with the folder that was made again for it."""
+    if db.one("SELECT 1 x FROM upload_batches WHERE id=?", (bid,)):
+        return False
+    with removal.delete() as (_, files):
+        files.append(d)
+    return True
 
 
 @router.put("/api/uploads/{bid}/files")
@@ -113,27 +141,35 @@ async def put_file(bid: str, request: Request, path: str = ""):
     if _queued(d):
         raise HTTPException(409, "This upload is already being imported")
     t = _target(d, path)
-    t.parent.mkdir(parents=True, exist_ok=True)
-    n = 0
-    with open(t, "wb") as f:
-        async for chunk in request.stream():
-            f.write(chunk)
-            n += len(chunk)
+    n, failed = 0, None
+    try:
+        t.parent.mkdir(parents=True, exist_ok=True)
+        with open(t, "wb") as f:
+            async for chunk in request.stream():
+                f.write(chunk)
+                n += len(chunk)
+    except Exception as e:
+        failed = e
+    if await run_in_threadpool(_is_over, bid, d):
+        raise NotFound()
+    if failed:
+        raise failed
     _mark_active(d)
     return {"ok": True, "bytes": n}
 
 
 @router.post("/api/uploads/{bid}/import")
-def start_import(bid: str, body: dict = Body(default={})):
+def start_import(bid: str, body: dict = Body(default={}), pid: int = Depends(current_profile),
+                 v: Viewer = Depends(viewer)):
     d = _batch(bid)
     if _queued(d):
         raise HTTPException(409, "This upload is already being imported")
     if not any(p.is_file() for p in d.rglob("*")):
         raise HTTPException(400, "Nothing was uploaded")
     (d / QUEUED).touch()
-    job = jobs.enqueue_import(d, body.get("label") or "Uploaded folder", body.get("auto_analyze"),
-                              cleanup=True)
-    return {"job": job}
+    job = jobs.enqueue_import(pid, d, body.get("label") or "Uploaded folder", body.get("auto_analyze"),
+                              cleanup=True, viewer=v)
+    return {"job": found(job)}
 
 
 @router.delete("/api/uploads/{bid}")
@@ -142,4 +178,5 @@ def cancel(bid: str):
     if _queued(d):
         raise HTTPException(409, "This upload is already being imported")
     shutil.rmtree(d, ignore_errors=True)
+    forget(bid)
     return {"ok": True}
