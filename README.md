@@ -316,8 +316,10 @@ what isn't right, and print it or save it as a PDF. Start typing a doctor's name
 your server then reads every visit with its notes and reports once, in the background. With many visits that can take hours. It waits while you
 chat with the AI, you can pause it, and later it only reads what is new.
 
-- **The cloud** goes from left to right in time. Each health problem is a glow of its own, each visit or test a star, and the bright lines show what
-  led to what. Tap a star to see what it was.
+- **The timeline** has a row for each health problem and a mark for each visit or test at its true date. The curved lines show what led to what,
+  and booked visits are dashed. Drag to move, scroll or pinch to zoom, or drag the window in the strip below. A mark with a number is several visits
+  close together: press it to zoom in. Press any other mark to see what came out of it, what it came from, what it led to and what was asked for.
+  You can also search it, look at one problem only, or let it fill the window.
 - **The story** has the turning points of a problem with their dates, where it stands now, and what your records don't answer.
 - **Still open** lists what was asked for in the last two years, on the doctors' side and on yours: referrals, tests, follow-ups, results. It says
   whether that is done, booked, not due yet, or whether there is nothing about it since. What you did elsewhere looks open, so tick it off.

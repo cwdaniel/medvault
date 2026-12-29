@@ -4,7 +4,7 @@
 // puts it together from the visits (medvault/records/journey.py); each line opens the record it comes from.
 
 import * as React from "react"
-import { CheckIcon, ClockIcon, CalendarCheckIcon, CircleAlertIcon, Loader2Icon, PauseIcon, PlayIcon, SparklesIcon, Trash2Icon } from "lucide-react"
+import { CircleAlertIcon, Loader2Icon, PauseIcon, PlayIcon, SparklesIcon, Trash2Icon, XIcon } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Label } from "@/components/ui/label"
@@ -14,25 +14,23 @@ import { api, post } from "@/lib/api"
 import type { Journey, JourneyAsk, JourneyEvent } from "@/lib/records-api"
 import { cn } from "@/lib/utils"
 import { Doctor } from "./doctor-card"
-import { Cloud, colorOf } from "./journey-cloud"
-import { count, Dots, failed, useRecords } from "./records-parts"
+import { EventDetails, link, STATES, Wrote } from "./journey-event"
+import { colorOf, JourneyMap } from "./journey-map"
+import { count, Dots, failed, isUpcoming, useRecords } from "./records-parts"
 
 const STEPS = { start: "Starting", read: "Reading your visits", topics: "Sorting them by problem", stories: "Working out what led to what", views: "Summing up what each doctor thinks", checks: "Checking what is still open" }
-const link = "rounded-sm text-left underline decoration-dotted underline-offset-2 outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
-
 /** The date of a record, which opens it. */
 function When({ id, date }: { id: number; date?: string }) {
   const { open, byId } = useRecords()
   return <button type="button" className={cn(link, "shrink-0 text-xs text-muted-foreground tabular-nums")} onClick={() => open({ id })}>{date || byId.get(id)?.date || "Open"}</button>
 }
 
-const Wrote = ({ quote }: { quote: string }) => quote ? <span className="mt-0.5 block border-l-2 pl-2 text-xs text-muted-foreground">They wrote: &ldquo;{quote}&rdquo;</span> : null
-
 export function JourneyTab() {
-  const { ask, open } = useRecords()
+  const { ask, all } = useRecords()
   const [j, setJ] = React.useState<Journey | null>(null)
   const [topic, setTopic] = React.useState("")
-  const [picked, setPicked] = React.useState<number | null>(null)
+  const [picked, setPicked] = React.useState<number[]>([])
+  const map = React.useRef<HTMLDivElement>(null)
   const [tab, setTab] = React.useState("story")
   React.useEffect(() => { api<Journey>("/api/records/journey").then(setJ).catch(failed) }, [])
   const working = !!j?.busy && !j.busy.error
@@ -43,35 +41,34 @@ export function JourneyTab() {
   }, [working])
   const put = (what: { own?: string; paused?: boolean }) => post<Journey>("/api/records/journey", what, "PUT").then(setJ).catch(failed)
 
+  // booked visits, with the problem they were asked for
+  const coming = React.useMemo(() => all.records.filter((r) => isUpcoming(r) && !r.data.unlisted && !j?.events.some((e) => e.id === r.id)).map((r): JourneyEvent => ({
+    id: r.id, date: r.date, kind: r.kind, title: r.title, topic: j?.asks.find((a) => a.by === r.id)?.topic || "", doctor: r.doctor, place: r.place, result: "", saw: [] })), [all.records, j])
+
   if (!j) return <Loader2Icon className="mx-auto my-8 animate-spin text-muted-foreground" />
   if (!j.on) return <Begin n={j.events.length} begin={(own) => put({ own, paused: false })} />
-  const byId = new Map(j.events.map((e) => [e.id, e])), told = j.topics.find((t) => t.name === topic) || j.topics[0], event = picked != null && byId.get(picked)
+  const byId = new Map(j.events.map((e) => [e.id, e])), told = j.topics.find((t) => t.name === topic) || j.topics[0], every = [...j.events, ...coming], shown = every.filter((e) => picked.includes(e.id))
   const mine = <T extends { topic: string }>(some: T[]) => some.filter((x) => !topic || x.topic === topic)
   const due = j.asks.filter((a) => a.state === "late" || a.state === "waiting").length
-  const pick = (name: string) => { setTopic(name); setPicked(null) }
+  const show = (id: number) => { setPicked([id]); map.current?.scrollIntoView({ block: "nearest", behavior: "smooth" }) }
   return (
     <div className="grid min-w-0 gap-4">
       <Progress j={j} pause={(paused) => put({ paused })} />
-      {j.topics.length > 0 && <>
-        <div className="flex flex-wrap gap-2" role="group" aria-label="Health problems">
-          <Button size="sm" variant={topic ? "outline" : "secondary"} aria-pressed={!topic} onClick={() => pick("")}>Everything</Button>
-          {j.topics.map((t, i) => (
-            <Button key={t.name} size="sm" variant={topic === t.name ? "secondary" : "outline"} aria-pressed={topic === t.name} onClick={() => pick(topic === t.name ? "" : t.name)}>
-              <span className="size-2 rounded-full" style={{ background: colorOf(i) }} />{t.name} <span className="text-muted-foreground tabular-nums">{t.count}</span>
-            </Button>
-          ))}
+      {j.topics.length > 0 && (
+        <div ref={map} className="scroll-mt-4">
+          <JourneyMap j={j} coming={coming} topic={topic} setTopic={setTopic} picked={picked} pick={setPicked} showOpen={(name) => { setTopic(name); setTab("open") }}>
+            {shown.length > 0 && <EventDetails key={picked.join()} some={shown} all={every} j={j} pick={setPicked} />}
+          </JourneyMap>
         </div>
-        <Cloud j={j} topic={topic} picked={picked} pick={(e) => { setPicked(e.id); if (e.topic && topic) setTopic(e.topic) }} open={(name) => { setTopic(name); setTab("open") }} />
-        {event ? <Event e={event} open={() => open({ id: event.id })} />
-          : <p className="text-xs text-muted-foreground">Tap a star to see what it was. Bright lines show what led to what, and the small dots below are check-ups and the like. Long quiet times are shortened.</p>}
-      </>}
-      <Tabs value={tab} onValueChange={(t) => setTab(t as string)} className="gap-4">
+      )}
+      <Tabs value={tab} onValueChange={(t) => setTab(t as string)} className="max-w-4xl gap-4">
         <TabsList className="max-w-full justify-start overflow-x-auto overflow-y-hidden [scrollbar-width:none]">
           <TabsTrigger value="story">The story</TabsTrigger>
           <TabsTrigger value="open">Still open{due > 0 && <Badge className="bg-flag/15 text-flag">{due}</Badge>}</TabsTrigger>
           <TabsTrigger value="doctors">How your doctors see it</TabsTrigger>
           <TabsTrigger value="dates">Every date</TabsTrigger>
         </TabsList>
+        {topic && tab !== "doctors" && <Button size="xs" variant="secondary" className="justify-self-start" onClick={() => setTopic("")}>Only {topic} <XIcon /></Button>}
         <TabsContent value="story" className="grid gap-4">
           {told ? (
             <section className="grid gap-4 rounded-lg border bg-card p-4">
@@ -86,7 +83,7 @@ export function JourneyTab() {
                         <span className="pt-px text-right"><When id={s.record} date={e?.date} /></span>
                         <span className="relative flex justify-center"><span className="z-10 mt-1.5 size-2.5 rounded-full" style={{ background: colorOf(j.topics.indexOf(told)) }} />
                           {i < told.steps.length - 1 && <span className="absolute top-2 -bottom-2 w-px bg-border" />}</span>
-                        <span className="pb-4"><span className="block">{s.text}</span>
+                        <span className="pb-4"><button type="button" title="Show it on the timeline" onClick={() => show(s.record)} className="block text-left outline-none hover:underline focus-visible:underline">{s.text}</button>
                           <Dots>{[e?.doctor && <Doctor name={e.doctor} />, from && i > 0 && from.id !== told.steps[i - 1].record && `came from ${from.title}, ${from.date}`]}</Dots></span>
                       </li>
                     )
@@ -175,24 +172,6 @@ function Progress({ j, pause }: { j: Journey; pause: (paused: boolean) => void }
       {!!b.of && <div className="h-1 overflow-hidden rounded-full bg-muted"><div className="h-full bg-info" style={{ width: `${((b.n || 0) / b.of) * 100}%` }} /></div>}
     </div>
   )
-}
-
-function Event({ e, open }: { e: JourneyEvent; open: () => void }) {
-  return (
-    <section className="grid gap-1.5 rounded-lg border bg-card p-3 text-sm" aria-live="polite">
-      <div className="flex flex-wrap items-start gap-2">
-        <div className="min-w-48 flex-1"><h3 className="font-semibold">{e.title}</h3><Dots>{[e.date, e.doctor && <Doctor name={e.doctor} />, e.place, e.topic]}</Dots></div>
-        <Button size="sm" variant="outline" onClick={open}>Open it</Button>
-      </div>
-      {e.result && <p>{e.result}</p>}
-      {e.saw.length > 0 && <ul className="grid list-disc gap-1 pl-5">{e.saw.map((x, i) => <li key={i}>{x.text}<Wrote quote={x.quote} /></li>)}</ul>}
-    </section>
-  )
-}
-
-const STATES = {
-  late: { name: "Nothing since", icon: CircleAlertIcon, look: "bg-flag/15 text-flag" }, waiting: { name: "Waiting", icon: ClockIcon, look: "bg-info/15 text-info" },
-  planned: { name: "Booked", icon: CalendarCheckIcon, look: "bg-ok/15 text-ok" }, done: { name: "Done", icon: CheckIcon, look: "bg-ok/15 text-ok" }, no: { name: "Not needed", icon: CheckIcon, look: "bg-muted text-muted-foreground" },
 }
 
 function Asks({ some, set, working }: { some: JourneyAsk[]; set: (j: Journey) => void; working: boolean }) {

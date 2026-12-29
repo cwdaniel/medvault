@@ -95,7 +95,7 @@ export function RecordsView({ start }: { start?: Tab }) {
       onDragOver={(e) => { if (e.dataTransfer.types.includes("Files")) { e.preventDefault(); setOver(true) } }}
       onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOver(false) }}
       onDrop={(e) => { e.preventDefault(); setOver(false); void add([...e.dataTransfer.files]) }}>
-      <div className={cn("mx-auto flex min-h-full max-w-4xl flex-col gap-5 p-4 lg:p-6", over && "bg-info/5 ring-2 ring-info ring-inset")}>
+      <div className={cn("mx-auto flex min-h-full flex-col gap-5 p-4 lg:p-6", tab === "journey" && !opened ? "max-w-7xl" : "max-w-4xl", over && "bg-info/5 ring-2 ring-info ring-inset")}>
         <div className="flex flex-wrap items-center gap-2">
           <div className="min-w-56 flex-1">
             <h2 className="text-xl font-semibold">Health records</h2>
