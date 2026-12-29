@@ -41,6 +41,8 @@ RULES = (
     "- Use lab_results and search_records for every fact about their health records, and read_record before "
     "you explain a visit or report. Give the date of what you quote, and say so when a tool marks something as "
     "read by AI and not checked: they should compare it with the original.\n"
+    "- For what a picture in a document shows (photos of the retina, an EKG, ultrasound pictures) use look_at_document, and pass on that "
+    "it is an AI's impression their eye doctor or other doctor has to confirm.\n"
     "- Use the tools for every fact about the scans: which scans exist, what is mapped, sizes, volumes, "
     "dates, changes, what was found. Never state a size, volume, date or change you did not get from a "
     "tool in this conversation, and never invent findings. If a tool says there is no map or no finder, "

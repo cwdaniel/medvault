@@ -16,7 +16,7 @@ import numpy as np
 from .. import analysis, db, jobs, synthseg, volume3d
 from ..measure import api as measure_api
 from ..measure import compute, store
-from ..records import context as records, pages, providers, public, store as record_store
+from ..records import context as records, pages, pictures, providers, public, store as record_store
 from ..tags import geometry, validate
 from ..tags.images import Bad
 from . import catalog, lesions
@@ -97,6 +97,11 @@ TOOLS = [
            "to_date": {"type": "string", "description": "YYYY-MM-DD"}}),
     _tool("read_record", "The whole text of one health record; of a visit also everything that belongs to it: results, notes, reports, medicines.",
           {"id": {"type": "integer", "description": "the number after 'record' in what the other tools gave"}}, ["id"]),
+    _tool("look_at_document", "Ask the picture model (MedGemma) what it sees on the pictures in a document of the health records: a PDF or photo, "
+          "such as photos of the retina, an EKG or ultrasound pictures. An impression, not a diagnosis.",
+          {"question": {"type": "string"}, "file_id": {"type": "integer", "description": "the number after 'file'"},
+           "record_id": {"type": "integer", "description": "or the number after 'record', for the document it came from or that is attached to it"},
+           "page": {"type": "integer", "description": "from 1; without it, the first pages with photos"}}, ["question"]),
     _tool("provider_details", "The patient's doctors and other providers: specialty, office, phone, and for those that were looked up what is public: "
           "training, certifications, languages, patients' reviews, money from drug and device companies, research, hospitals, what they do and prescribe most.",
           {"name": {"type": "string", "description": "a doctor's name or a specialty; without it, a list of all"}}),
@@ -790,9 +795,31 @@ def t_read_record(args, ctx):
     if not r or r["profile_id"] != ctx["profile_id"]:      # somebody else's reads like a missing one
         return err("No record with that number; use search_records.")
     more = records.of_visit(ctx["profile_id"], r["id"]) if r["kind"] == "visit" else []
-    files = "".join(f"\nAttached: {f['name']} ({f['kind']}), which they can open and you can't see." + (
+    files = "".join(f"\nAttached: {f['name']} ({f['kind']}, file {f['id']}). look_at_document can look at it if it is a PDF or picture." + (
         f" Its text, copied by the AI, so numbers can be wrong:\n{f['text'][:4000]}" if f["text"] and f["text"] not in r["body"] else "") for f in r["files"][:10])
+    if r["file_id"]:
+        files += f"\nThis came from a document (file {r['file_id']})."
     return ok(f"{records.line(r, 0)}\n{r['body'][:12000]}{files}" + ("\nPart of this visit:\n" + "\n".join(more[:80]) if more else ""))
+
+
+def t_look_at_document(args, ctx):
+    pid = ctx["profile_id"]
+    try:
+        fid, rid, page = (int(args[k]) if args.get(k) is not None else None for k in ("file_id", "record_id", "page"))
+    except (TypeError, ValueError, OverflowError):
+        return err("file_id, record_id and page must be numbers.")
+    if fid is None and rid is not None:
+        r = record_store.get(rid)
+        if r and r["profile_id"] == pid:
+            fid = next((f["id"] for f in r["files"] if f["kind"] in pictures.KINDS), None) or r["file_id"]
+    f = record_store.file(fid) if fid is not None else None
+    if not f or f["profile_id"] != pid:      # somebody else's reads like a missing one
+        return err("No document with that number; use search_records and read_record to find it.")
+    try:
+        text = analysis.ask_document(pid, f, str(args.get("question") or "What do these pictures show?"), page)
+    except Exception as ex:
+        return err(f"The picture model couldn't look: {ex}")
+    return ok(f"What the picture model sees in '{f['name']}' (an impression, not a diagnosis): {text}")
 
 
 def t_provider_details(args, ctx):
@@ -815,7 +842,7 @@ _RUN = {
     "compare_over_time": t_compare_over_time, "show_structures": t_show_structures, "set_view": t_set_view, "focus_on": t_focus_on,
     "close_up": t_close_up, "update_measurement": t_update_measurement, "delete_measurement": t_delete_measurement,
     "look_at_image": t_look_at_image, "patient_records": t_patient_records, "lab_results": t_lab_results,
-    "search_records": t_search_records, "read_record": t_read_record, "provider_details": t_provider_details,
+    "search_records": t_search_records, "read_record": t_read_record, "look_at_document": t_look_at_document, "provider_details": t_provider_details,
 }
 
 
@@ -863,5 +890,6 @@ def describe(name, args):
         "lab_results": "Looking up the lab results",
         "search_records": "Searching the health records",
         "read_record": "Reading a health record",
+        "look_at_document": "Looking at the pictures in the document",
         "provider_details": "Looking at the providers",
     }.get(name, name.replace("_", " ").capitalize())

@@ -36,6 +36,7 @@ export type HealthRecord = {
   visit_id?: number | null; visit_by?: "hospital" | "day" | null
   /** what the hospital has with it, such as the PDF of an EKG: in the list how many, and in one record which. text: what the file says */
   attached?: number
+  file_kind?: string | null
   files?: { id: number; name: string; kind: string; status: RecordFile["status"]; text: string }[]
 }
 /** by_ai: the AI compared two reports; numbers are compared by rules */

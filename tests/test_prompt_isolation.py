@@ -21,7 +21,7 @@ from medvault.assistant import agent, catalog, lesions, tools
 from medvault.compare import ai as compare_ai, prepare, store as compare_store
 from medvault.measure import api as measure_api, store as measure_store, volume as measure_volume
 from medvault.profiles import store as profile_store
-from medvault.records import providers, store as record_store
+from medvault.records import pictures, providers, store as record_store
 from medvault.tags import store as tag_store
 from medvault.views import store as views_store
 from people import api_client
@@ -175,6 +175,7 @@ OWN_ARGS = {
     "lab_results": lambda o: {},
     "search_records": lambda o: {},
     "read_record": lambda o: {"id": o.record},
+    "look_at_document": lambda o: {"record_id": o.record, "question": "what is this?"},
     "provider_details": lambda o: {"name": o.word},
 }
 
@@ -186,6 +187,7 @@ def _tool_path(name):
         mp.setattr(jobs, "enqueue_segment", lambda study, series: 99)
         mp.setattr(lesions, "tasks_for", lambda row, structures=None: ["liver_lesions_mr"])
         mp.setattr(lesions, "find", lambda uid, task, progress=None: [])
+        mp.setattr(pictures, "of", lambda f, page=None: ([("the picture", b"png")], "", 1))
         mp.setattr(measure_api, "_create_volume", lambda *a, **k: one.measurement)
         rec.calls = [(name, OWN_ARGS[name](one))]
         out = agent.run_turn(one.pid, None, "please", {"series_uid": one.series, "point_lps": [0, 0, 0]})
@@ -252,6 +254,8 @@ FOREIGN_ARGS = [
     ("update_measurement", lambda t: {"id": t.measurement, "label": "mine now"}),
     ("delete_measurement", lambda t: {"id": t.measurement}),
     ("read_record", lambda t: {"id": t.record}),
+    ("look_at_document", lambda t: {"record_id": t.record, "question": "?"}),
+    ("look_at_document", lambda t: {"file_id": t.record, "question": "?"}),
 ]
 
 

@@ -214,6 +214,8 @@ they are. A study that ended up with the wrong person can be moved with the butt
 - **PDFs, photos and text files:** the AI reads them in the background, a few pages at a time. What it found is marked
   **Read by AI** until you have compared it with the original and pressed **It's right**. AI can misread
   a number, above all on a photo.
+- **Pictures in a document**, such as the photos of a retina exam: press **Look at the pictures** under **Files** or on the record. MedGemma gets
+  the page and each photo on it by itself, larger, and the chat goes on from there. It is an impression, not a diagnosis.
 - **A ZIP with scans** (DICOM images) is imported like a folder of scans.
 - **Write one down** is for what a doctor said, or anything else you want to keep.
 

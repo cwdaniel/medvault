@@ -24,7 +24,7 @@ import numpy as np
 from . import config, db, gpu, imaging, ollama_client, places, volume3d
 from .importer import _safe
 from .profiles import store as profile_store
-from .records import context as record_context
+from .records import context as record_context, pictures
 
 log = logging.getLogger("medvault.analysis")
 
@@ -246,6 +246,28 @@ def ask_image(series_uid, i, question, preset="auto", wc=None, ww=None, *, profi
     db.add_finding(series["study_uid"], series_uid, "question", text, title=question, image_index=i,
                    profile_id=profile_id, now=_where_now(idx))
     return text
+
+
+DOCUMENT_SYSTEM = (
+    "You are a careful assistant helping a patient understand the pictures in their own medical documents, such as photos of the "
+    "retina, eye scans, heart tracings or ultrasound pictures, before they talk to their doctor. You are not making a diagnosis. Say "
+    "first what kind of picture it is and, if it is printed there, of which side. Then describe in plain language what you see and where, "
+    "what looks usual, and what a doctor may want to look at more closely. Numbers come only from the printed text. Never invent "
+    "findings you cannot see; if a picture is too small or unclear to judge, say so."
+)
+
+
+def ask_document(pid, f, question, page=None):
+    """What the picture model sees in one of pid's documents (a row of record_files)."""
+    if f["profile_id"] != pid:
+        raise ValueError("not this person's document")
+    shown, text, total = pictures.of(f, page)
+    bg = patient_context(pid)
+    prompt = (f"The document '{f['name']}' ({total} page{'' if total == 1 else 's'}). "
+              + " ".join(f"Picture {n} is {what}." for n, (what, _) in enumerate(shown, 1)) + "\n"
+              + (f"{bg}\n" if bg else "") + (f'What is printed there:\n"""\n{text[:4000]}\n"""\n' if text else "")
+              + f"\nQuestion from the patient: {question}")
+    return clean_repeats(ollama_client.chat(prompt, images=[png for _, png in shown], system=DOCUMENT_SYSTEM, wait=False))
 
 
 def _where_now(idx):

@@ -76,7 +76,7 @@ def search(pid, words="", kind="", since="", until="", most=40):
             low = f["text"].lower()
             if all(w in low for w in words):
                 at = max(0, low.find(words[0]) - 200)
-                out.append(f"In the document '{f['name']}': ...{' '.join(f['text'][at:at + 600].split())}...")
+                out.append(f"In the document '{f['name']}' (file {f['id']}): ...{' '.join(f['text'][at:at + 600].split())}...")
             if len(out) >= most:
                 break
     return out

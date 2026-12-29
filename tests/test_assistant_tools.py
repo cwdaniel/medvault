@@ -11,7 +11,7 @@ from people import api_client
 
 def test_tools_schema_valid():
     names = [t["function"]["name"] for t in tools.TOOLS]
-    assert len(names) == 21 and len(set(names)) == 21
+    assert len(names) == 22 and len(set(names)) == 22
     for t in tools.TOOLS:
         f = t["function"]
         assert t["type"] == "function" and f["description"] and f["parameters"]["type"] == "object"

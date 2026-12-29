@@ -132,7 +132,7 @@ export function RecordsView() {
                   <TabsContent value="health"><Health all={all} open={show} reload={load} /></TabsContent>
                   <TabsContent value="providers"><Providers key={who.n} find={who.name} records={all.records} show={(some) => <Entries entries={entriesOf(some)} open={show} />} /></TabsContent>
                   <TabsContent value="other"><Others records={all.records} open={show} /></TabsContent>
-                  <TabsContent value="files"><Files files={all.files} reload={load} /></TabsContent>
+                  <TabsContent value="files"><Files files={all.files} reload={load} ask={ask} /></TabsContent>
                 </Tabs>
                 <Dialog open={!!open} onOpenChange={(o) => !o && setOpen(null)}>
                   {open && <RecordWindow key={"id" in open ? open.id : "new"} open={open} close={() => setOpen(null)} reload={load} ask={ask} added={(id) => { setVisit(id); box.current?.scrollTo({ top: 0 }) }} />}
@@ -412,7 +412,11 @@ function Health({ all, open, reload }: { all: Records; open: (o: Open) => void; 
 
 // ---- files ----------------------------------------------------------------------------------------
 
-function Files({ files, reload }: { files: RecordFile[]; reload: () => void }) {
+/** what the chat is asked to do with a document's pictures (medvault/records/pictures.py) */
+const look = (name: string, which: string) => `Look at the pictures in my document "${name}" (${which}) and tell me in plain language what they show, whether anything looks unusual, and what I should ask my doctor about it.`
+const PICTURES = ["pdf", "jpg", "png", "gif"]
+
+function Files({ files, reload, ask }: { files: RecordFile[]; reload: () => void; ask: (text: string) => void }) {
   const act = async (what: Promise<unknown>) => { try { await what } catch (e) { failed(e) } reload() }
   if (!files.length) return <p className="text-sm text-muted-foreground">No files yet.</p>
   return (
@@ -430,6 +434,7 @@ function Files({ files, reload }: { files: RecordFile[]; reload: () => void }) {
               {f.unchecked > 0 && !busy && <span className="text-xs text-flag">The AI read this. Compare it with the original.</span>}
             </div>
             {f.unchecked > 0 && !busy && <Button size="sm" variant="outline" onClick={() => act(post(`${url}/checked`, {}))}>It&apos;s right</Button>}
+            {PICTURES.includes(f.kind) && <Button size="sm" variant="outline" onClick={() => ask(look(f.name, `file ${f.id}`))}><SparklesIcon /> Look at the pictures</Button>}
             <Button size="sm" variant="outline" onClick={() => openOriginal(f.id)}>Original</Button>
             {f.status === "error" && <Button size="sm" variant="outline" onClick={() => act(post(`${url}/read`, {}))}>Read again</Button>}
             <Button size="icon-sm" variant="ghost" aria-label={`Delete ${f.name}`} title="Delete"
@@ -554,6 +559,8 @@ function RecordWindow({ open, close, reload, ask, added }: { open: NonNullable<O
           {r.file_id != null && <Button variant="outline" onClick={() => openOriginal(r.file_id!, r.data.pages?.[0])}>Original</Button>}
           <Button variant="outline" onClick={() => setT({ title: r.title, date: r.date, doctor: r.doctor, place: r.place, body: r.body,
             value: r.data.value || "", unit: r.data.unit || "", range: r.data.range || "" })}><PencilIcon /> Change</Button>
+          {(PICTURES.includes(r.file_kind || "") || r.files?.some((f) => PICTURES.includes(f.kind))) &&
+            <Button variant="outline" onClick={() => { close(); ask(look(r.title, `record ${r.id}`)) }}>Look at the pictures</Button>}
           <Button onClick={() => { close(); ask(`Explain this from my health records in plain language, and what I should ask my doctor about it: ${(r.data.what || KIND[r.kind]).toLowerCase()} "${r.title}"${r.date ? ` of ${r.date}` : ""} (record ${r.id}).`) }}>
             <SparklesIcon /> Ask the AI</Button>
         </DialogFooter>

@@ -27,6 +27,10 @@ def path_of(f):
     return folder() / f"{f['id']}.{f['kind']}"
 
 
+def file(file_id):
+    return db.one("SELECT * FROM record_files WHERE id=?", (file_id,))
+
+
 # ---- numbers -------------------------------------------------------------------------------------
 
 def number(text):
@@ -157,7 +161,7 @@ _SHOWN = "id, file_id, link_id, kind, date, title, doctor, place, data, by_ai, a
 
 def get(record_id):
     r = db.one(f"SELECT {_SHOWN}, body, profile_id FROM records WHERE id=?", (record_id,))
-    return r and {**_row(r), "files": db.rows("SELECT id, name, kind, status, text FROM record_files WHERE record_id=? ORDER BY id", (record_id,))}
+    return r and {**_row(r), "file_kind": (file(r["file_id"]) or {}).get("kind"), "files": db.rows("SELECT id, name, kind, status, text FROM record_files WHERE record_id=? ORDER BY id", (record_id,))}
 
 
 def attached(pid):
