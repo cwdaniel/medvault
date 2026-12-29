@@ -98,6 +98,9 @@ def read_file(file_id, jid):
         pages = _pages(f, tell)
         text = "\n\n".join(pages)
         db.execute("UPDATE record_files SET text=? WHERE id=?", (text, file_id))
+        if f["record_id"]:      # a hospital's file, whose record is here already: only its words were missing
+            tell("Read by the AI", 1, "done")
+            return
         parts = split(pages)
         found, unread = [], []
         for n, (first, last, part) in enumerate(parts):

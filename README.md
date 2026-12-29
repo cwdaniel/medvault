@@ -459,7 +459,12 @@ self-hosted app, describes the same steps in more detail.
   too, remove the app in MyChart under linked apps.
 - Each connection has its own key, stored in `medvault.db`. Whoever has a copy of that file or of a backup can read these
   records at the hospital until you take the permission back.
-- Scans aren't part of this: download them from MyChart and add the ZIP.
+- **PDFs and pictures** the hospital keeps with a report or note, such as the PDF of an EKG, come along and are shown with it, if the hospital
+  shares them. Epic lets an app read them that is registered for `Binary (Study)`, `Media (Study)`, `Binary (Labs)` and `DocumentReference (Labs)`,
+  which the button in the setup ticks. What a PDF says becomes the report's text if it has none. If it is only a picture, the local AI copies the
+  words out, and that is marked. The AI doesn't judge a tracing.
+- The full images of X-rays, ultrasounds, CTs and MRIs aren't part of this, because Epic doesn't give them to a patient's app. Download them from
+  MyChart if your hospital offers that, or ask its radiology department for the DICOM files, and add the ZIP.
 
 ### Build on it
 

@@ -12,13 +12,14 @@ import time
 
 import requests
 
-from .. import db
+from .. import db, removal
 from ..profiles import store as profile_store
-from ..records import providers, store, watch
+from ..records import attached, providers, store, watch
 from . import epic, fhir
 
 log = logging.getLogger("medvault.mychart")
 DAY = 24 * 3600
+READS = 1             # one more when MedVault has learned to read more of what was there all along: then everything is read once again
 LOOK_S = 1800         # between two looks at a hospital somebody is waiting for
 NOT_YET = "Doesn't know your MedVault yet. MedVault keeps checking and tells you."
 
@@ -121,8 +122,9 @@ def fetch(link_id):
             return
         db.execute("UPDATE mychart_links SET tried_at=? WHERE id=?", (time.time(), link_id))
         gone = set(link["deleted"].split("\n"))
-        known = {r["key"] for r in db.rows("SELECT key FROM records WHERE link_id=?", (link_id,))} | gone
-        reader = fhir.Reader(epic.Server(link, _tokens.pop(link_id, None)), link["hospital"], link["zone"], known, tell, providers.settled(link["profile_id"]))
+        known = gone | ({r["key"] for r in db.rows("SELECT key FROM records WHERE link_id=?", (link_id,))} if link["reads"] == READS else set())
+        reader = fhir.Reader(epic.Server(link, _tokens.pop(link_id, None)), link["hospital"], link["zone"], known, tell, providers.settled(link["profile_id"]),
+                             attached.there(link_id))
         records = [r for r in reader.everything() if store.key_of(r) not in gone]
         today = time.strftime("%Y-%m-%d")
         with db.conn() as c:
@@ -140,8 +142,10 @@ def fetch(link_id):
                 providers.keep(c, link["profile_id"], name, **more)
             new = there() - before
             c.execute("UPDATE mychart_links SET synced_at=? WHERE id=?", (time.time(), link_id))
+        files = _get_files(link, reader, gone, tell)
+        db.execute("UPDATE mychart_links SET reads=? WHERE id=?", (READS, link_id))
         watch.wake()
-        says = f"{new:,} new record{'' if new == 1 else 's'}" if new else "Nothing new"
+        says = " and ".join(f"{n:,} new {what}{'' if n == 1 else 's'}" for n, what in ((new, "record"), (files, "file")) if n) or "Nothing new"
         tell(says + (f". MyChart didn't share: {', '.join(reader.missed)}" if reader.missed else ""), "done")
     except _Gone:
         pass
@@ -155,6 +159,33 @@ def fetch(link_id):
     except Exception:
         log.exception("couldn't fetch from connection %s", link_id)
         _end(link_id, "error", "Something went wrong while reading MyChart's answers. The log on the server says what.")
+
+
+def _get_files(link, reader, gone, tell):
+    """The PDFs and pictures, each stored as soon as it is here: if this is cut off, the next round goes on from there. Returns how many were new."""
+    todo = [f for f in reader.files if store.key_of(f["record"]) not in gone]
+    new = lost = in_a_row = 0
+    for n, f in enumerate(todo):
+        tell(f"Getting files, {n + 1} of {len(todo)}")
+        try:
+            content = reader.content(f)
+        except epic.SignInAgain:
+            raise
+        except (epic.Refused, requests.RequestException) as e:
+            log.info("a file: %s", e if isinstance(e, epic.Refused) else type(e).__name__)
+            lost, in_a_row = lost + 1, in_a_row + 1
+            if in_a_row == 5:       # the app may not read them
+                lost += len(todo) - n - 1
+                break
+            continue
+        in_a_row = 0
+        kept = attached.keep(link, f, content)
+        if kept is None:
+            raise _Gone()
+        new += bool(kept)
+    if lost:
+        reader.missed.append(f"{lost} of {len(todo)} files")
+    return new
 
 
 def _end(link_id, status, message):
@@ -236,11 +267,11 @@ def confirm(link_id, token=None):
 def remove(link_id, records):
     """Forget the connection and its key; `records`: and everything that came from it."""
     _tokens.pop(link_id, None)
-    with db.conn() as c:
-        c.execute("BEGIN IMMEDIATE")
+    with removal.delete() as (c, files):
         whose = c.execute("SELECT profile_id FROM mychart_links WHERE id=?", (link_id,)).fetchone()
         c.execute("DELETE FROM records WHERE link_id=?" if records else "UPDATE records SET link_id=NULL WHERE link_id=?", (link_id,))
         if records and whose:
             providers.tidy(c, whose[0])
+            files += store.left_over(c)
         c.execute("DELETE FROM mychart_links WHERE id=?", (link_id,))
     db.rewrite()        # so the key isn't left in the database file

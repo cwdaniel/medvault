@@ -16,6 +16,7 @@ from . import extras
 from .epic import Refused, SignInAgain
 
 log = logging.getLogger("medvault.mychart")
+WORDS = ("text/html", "text/plain", "application/xhtml")        # the forms of a text that are read as text
 VOID = {"cancelled", "entered-in-error", "not-done", "nullified"}
 
 
@@ -48,6 +49,10 @@ def _visit_of(x):
     at = x.get("encounter") or (x.get("context") or {}).get("encounter") or {}
     ref = str((_first(at) if isinstance(at, list) else at).get("reference") or "")
     return ref.rsplit("/", 1)[-1] if "Encounter/" in ref else ""
+
+
+def _id_of(ref):
+    return str((ref or {}).get("reference") or "").rsplit("/", 1)[-1]
 
 
 def _who(people):
@@ -104,11 +109,15 @@ def plain(data, kind="text/html"):
 class Reader:
     """known: the keys of the records that are here already, or that somebody deleted here. The text of a known note
     is only fetched again while it is recent enough to be still being written. doctors: those already known
-    (records/providers.py)."""
+    (records/providers.py). have: where the files came from that are here already (records/attached.py).
 
-    def __init__(self, server, place, zone_name="", known=(), tell=lambda what: None, doctors=()):
+    records: what was found. files: the PDFs and pictures that go with a record, to be fetched one by one with content();
+    the record of one that has no words isn't in records, but only here."""
+
+    def __init__(self, server, place, zone_name="", known=(), tell=lambda what: None, doctors=(), have=()):
         self.server, self.place, self.zone, self.known, self.tell = server, place, zone(zone_name), set(known), tell
         self.records, self.missed, self.plans = [], [], None
+        self.files, self.have, self.in_reports, self.not_given = [], set(have), set(), 0
         self.met, self.doctors, self.providers = {}, set(doctors), {}      # a doctor's name -> their number here; what the hospital says about them
 
     def everything(self):
@@ -144,7 +153,11 @@ class Reader:
     def extras(self):
         """What there is no page for (extras.py). Not every hospital has or shares all of it, and that is no error."""
         self.tell("Getting everything else")
-        seen = set()
+        try:
+            self.add("other", "What the hospital has about you", body=extras.lines(self.server.read(f"Patient/{self.server.patient}"), self.day), id="Patient", what="Contact details")
+        except (Refused, requests.RequestException) as e:
+            log.info("contact details: %s", type(e).__name__)
+        seen = {("Observation", i) for i in self.in_reports}
         for kind, ask, what, names in extras.KINDS:
             try:
                 found = self.server.search(kind, **ask)
@@ -225,16 +238,73 @@ class Reader:
                 return self.day(v)
         return ""
 
-    def add(self, kind, title, day="", *, doctor="", place="", body="", id="", **data):
-        title = _line(title)
-        if title:
-            self.records.append({"kind": kind, "title": title[:300], "date": day, "doctor": doctor[:200],
-                                 "place": (place or self.place)[:200], "body": body, "id": id,
-                                 "data": {k: v for k, v in data.items() if v not in ("", None, [])}})
+    def add(self, kind, title, day="", **more):
+        if _line(title):
+            self.records.append(self.make(kind, title, day, **more))
+
+    def make(self, kind, title, day="", *, doctor="", place="", body="", id="", **data):
+        return {"kind": kind, "title": _line(title)[:300], "date": day or "", "doctor": doctor[:200],
+                "place": (place or self.place)[:200], "body": body, "id": id,
+                "data": {k: v for k, v in data.items() if v not in ("", None, [])}}
+
+    def _old(self, day):
+        """Old enough that nobody at the hospital is still writing it."""
+        return (day or "") < (date.today() - timedelta(days=30)).isoformat()
 
     def _have(self, kind, id, day):
-        recent = (date.today() - timedelta(days=30)).isoformat()
-        return f"{kind}|{id}" in self.known and day < recent
+        return f"{kind}|{id}" in self.known and self._old(day)
+
+    # ---- files -----------------------------------------------------------------------------------
+
+    def attach(self, record, src, attachments):
+        """Note what there is with a record besides its text. Returns whether there is anything."""
+        kinds = [str(a.get("contentType") or "").lower() for a in attachments]
+        worded, any_ = any(k.startswith(WORDS) for k in kinds), False
+        for n, (a, kind) in enumerate(zip(attachments, kinds)):
+            if kind.startswith(WORDS) or "xml" in kind or not (a.get("url") or a.get("data")) or worded and "rtf" in kind:
+                continue        # its text, or the same text once more
+            any_, at = True, f"{src}/{n}"
+            if at not in self.have or not self._old(record["date"]):
+                self.files.append({"src": at, "type": kind, "name": _line(a.get("title")) or record["title"], "a": a, "record": record})
+        return any_
+
+    def content(self, f):
+        a = f["a"]
+        content = base64.b64decode(a["data"]) if a.get("data") else self.server.document(a["url"])
+        if not content:
+            raise Refused("The hospital's server gave an empty file")
+        return content
+
+    def pictures(self, reports):
+        """The pictures of studies. Those of a report go with it, the others get a record of their own."""
+        self.tell("Looking for pictures")
+        try:
+            found = {m["id"]: m for m in self.server.search("Media") if m.get("status") not in VOID}
+        except (Refused, requests.RequestException) as e:
+            log.info("pictures: %s", e if isinstance(e, Refused) else type(e).__name__)
+            found = {}
+        no = 0
+        for r, record in reports:
+            orders = {_id_of(o) for o in r.get("basedOn") or []}
+            mine = dict.fromkeys(filter(None, (_id_of(m.get("link")) for m in r.get("media") or [])))
+            mine |= dict.fromkeys(i for i, m in found.items() if orders & {_id_of(o) for o in m.get("basedOn") or []})
+            for id in mine:
+                if id not in found and no < 3:
+                    try:
+                        found[id] = self.server.read(f"Media/{id}")
+                        no = 0
+                    except (Refused, requests.RequestException):
+                        no += 1
+                m = found.get(id)
+                if m and not m.get("told"):
+                    m["told"] = True
+                    self.attach(record, f"Media/{id}", [m.get("content") or {}])
+        for id, m in found.items():
+            if not m.get("told"):
+                a = m.get("content") or {}
+                title = _line(a.get("title")) or _said(m.get("modality")) or _said(m.get("view")) or _said(m.get("type")) or "Picture"
+                self.attach(self.make("test", title, self.when(m, "createdDateTime", "createdPeriod", "issued"), id=f"Media/{id}", visit=_visit_of(m),
+                                      doctor=self.who([m.get("operator") or {}]), body="\n".join(str(n.get("text") or "") for n in m.get("note") or [])), f"Media/{id}", [a])
 
     # ---- one for each kind of thing --------------------------------------------------------------
 
@@ -257,7 +327,7 @@ class Reader:
 
     def _text_of(self, attachments):
         """A web page if there is one: the other forms of the same text (RTF) are harder to read."""
-        for wanted in ("text/html", "text/plain", "application/xhtml"):
+        for wanted in WORDS:
             for a in attachments:
                 if str(a.get("contentType") or "").startswith(wanted):
                     data = base64.b64decode(a["data"]) if a.get("data") else self.server.document(a["url"]) if a.get("url") else b""
@@ -282,43 +352,57 @@ class Reader:
                 log.info("upcoming visits: %s", e)
 
     def notes(self):
-        all_ = [n for n in self.server.search("DocumentReference", category="clinical-note")
-                if n.get("status") not in VOID and n.get("docStatus") not in VOID]
+        found = {n["id"]: n for n in self.server.search("DocumentReference", category="clinical-note")}
+        try:        # without a category it is every kind of document the app may read
+            for n in self.server.search("DocumentReference"):
+                found.setdefault(n["id"], n)
+        except (Refused, requests.RequestException) as e:
+            log.info("other documents: %s", type(e).__name__)
+        # a summary lists what the other questions bring anyway (upcoming)
+        all_ = [n for n in found.values() if n.get("status") not in VOID and n.get("docStatus") not in VOID
+                and not all("xml" in str((c.get("attachment") or {}).get("contentType")) for c in n.get("content") or [{}])]
         lost = 0
         for i, n in enumerate(all_):
             day = self.when(n.get("context") or {}, "period") or self.when(n, "date")
             title = _said(n.get("type")) or n.get("description") or "Note"
-            about = {"doctor": self.who(n.get("author")), "id": n["id"], "visit": _visit_of(n)}
-            if self._have("note", n["id"], day):        # its text is here; which visit it belongs to may not be
-                self.add("note", title, day, **about)
+            kind = "test" if _codes(n.get("category")) & {"laboratory", "lab"} else "note"
+            record = self.make(kind, title, day, doctor=self.who(n.get("author")), id=n["id"], visit=_visit_of(n))
+            files = [c.get("attachment") or {} for c in n.get("content") or []]
+            attached = self.attach(record, f"DocumentReference/{n['id']}", files)
+            if self._have(kind, n["id"], day):        # its text is here; which visit it belongs to may not be
+                self.records.append(record)
                 continue
             self.tell(f"Getting doctors' notes, {i + 1} of {len(all_)}")
             try:
-                text = self._text_of([c.get("attachment") or {} for c in n.get("content") or []])
+                record["body"] = self._text_of(files)
             except SignInAgain:
                 raise
             except Refused:
-                lost += 1
+                lost += not attached
                 continue
-            if text:
-                self.add("note", title, day, body=text, **about)
+            if record["body"]:
+                self.records.append(record)
         if lost:
             self.missed.append(f"{lost} of {len(all_)} doctors' notes")
 
     def results(self):
         found = {o["id"]: o for o in self.server.search("Observation", category="laboratory") if o.get("status") not in VOID}
         reports = [r for r in self.server.search("DiagnosticReport") if r.get("status") not in VOID]
-        panel_of, told = {}, set()
-        for r in reports:
+        panel_of, told, made = {}, set(), []
+        for i, r in enumerate(reports):
+            self.tell(f"Getting test results, {i + 1} of {len(reports)}")
             parts = [str(x.get("reference") or "").rsplit("/", 1)[-1] for x in r.get("result") or []]
             title, day = _said(r.get("code")), self.when(r, "effectiveDateTime", "effectivePeriod", "issued")
             panel_of.update(dict.fromkeys(parts, title))
             # what isn't a number: an X-ray's report, or what the lab wrote about a sample
             words = [(_said(o.get("code")), self.value(o)[0]) for o in (found[p] for p in parts if p in found) if self._is_text(o)]
             told.update(p for p in parts if p in found and self._is_text(found[p]))
-            about = {"doctor": self.who(r.get("performer")), "id": r["id"], "visit": _visit_of(r)}
+            record = self.make("test", title or "Test report", day, doctor=self.who(r.get("performer")), id=r["id"], visit=_visit_of(r))
+            made.append((r, record))
+            self.attach(record, f"DiagnosticReport/{r['id']}", r.get("presentedForm") or [])
             if self._have("test", r["id"], day):
-                self.add("test", title or "Test report", day, **about)
+                self.in_reports.update(p for p in parts if p not in found)
+                self.records.append(record)
                 continue
             text = [_line(r.get("conclusion"))]
             try:
@@ -328,11 +412,37 @@ class Reader:
             except Refused as e:
                 log.info("a report's text: %s", e)
             text += [t if name == title or len(words) == 1 else f"## {name}\n{t}" for name, t in words]
-            if any(text):
-                self.add("test", title or "Test report", day, body="\n\n".join(filter(None, text)), **about)
+            text.append(self._measured_in(r, [p for p in parts if p not in found]))
+            record["body"] = "\n\n".join(filter(None, text))
+            if record["body"]:
+                self.records.append(record)
+        self.pictures(made)
         for id, o in found.items():
             if id not in told:
                 self.measure("lab", o, panel_of.get(id, ""))
+
+    def _measured_in(self, r, parts):
+        """What a report measured and no lab did, such as the intervals of an EKG: as lines of its text."""
+        inside = {f"#{o.get('id')}": o for o in r.get("contained") or [] if o.get("resourceType") == "Observation"}
+        lines, texts = [], []
+        for p in dict.fromkeys([*inside, *parts]):
+            o = inside.get(p)
+            if o is None and self.not_given < 3:
+                try:
+                    o = self.server.read(f"Observation/{p}")
+                    self.not_given = 0
+                except (Refused, requests.RequestException) as e:
+                    log.info("a report's measurement: %s", type(e).__name__)
+                    self.not_given += 1
+            if not o or o.get("status") in VOID:
+                continue
+            self.in_reports.add(p)
+            name, (value, unit), normal = _said(o.get("code")) or "Result", self.value(o), self.range(o)
+            if self._is_text(o):
+                texts.append(f"## {name}\n{value}")
+            elif value:
+                lines.append(f"- {name}: {value} {unit}".rstrip() + (f" (normal {normal})" if normal else ""))
+        return "\n\n".join([*texts, *(["## Measurements\n" + "\n".join(lines)] if lines else [])])
 
     def vitals(self):
         for o in self.server.search("Observation", category="vital-signs"):

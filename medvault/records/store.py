@@ -126,7 +126,7 @@ def add_file(pid, name, kind, sha, content, *, text="", status="done", then=None
     try:
         with db.conn() as c:
             c.execute("BEGIN IMMEDIATE")
-            if c.execute("SELECT 1 FROM record_files WHERE profile_id=? AND sha=?", (pid, sha)).fetchone():
+            if c.execute("SELECT 1 FROM record_files WHERE profile_id=? AND sha=? AND record_id IS NULL", (pid, sha)).fetchone():
                 return 0
             fid = db.insert_for_profile("record_files", {
                 "profile_id": pid, "name": name, "kind": kind, "sha": sha, "status": status, "message": "", "text": text,
@@ -157,7 +157,12 @@ _SHOWN = "id, file_id, link_id, kind, date, title, doctor, place, data, by_ai, a
 
 def get(record_id):
     r = db.one(f"SELECT {_SHOWN}, body, profile_id FROM records WHERE id=?", (record_id,))
-    return r and _row(r)
+    return r and {**_row(r), "files": db.rows("SELECT id, name, kind, status, text FROM record_files WHERE record_id=? ORDER BY id", (record_id,))}
+
+
+def attached(pid):
+    """{record: how many files the hospital has with it}"""
+    return {r["record_id"]: r["n"] for r in db.rows("SELECT record_id, COUNT(*) AS n FROM record_files WHERE profile_id=? AND record_id IS NOT NULL GROUP BY record_id", (pid,))}
 
 
 def listed(pid):
@@ -183,7 +188,7 @@ def files(pid):
     return db.rows("SELECT f.id, f.name, f.kind, f.status, f.message, f.created_at, "
                    "(SELECT COUNT(*) FROM records r WHERE r.file_id=f.id) AS records, "
                    "(SELECT COUNT(*) FROM records r WHERE r.file_id=f.id AND r.by_ai=1) AS unchecked "
-                   "FROM record_files f WHERE f.profile_id=? ORDER BY f.id DESC", (pid,))
+                   "FROM record_files f WHERE f.profile_id=? AND f.record_id IS NULL ORDER BY f.id DESC", (pid,))
 
 
 # The same measurement with another LOINC code because the lab counts it another way: those of a blood count, and A1c.
@@ -337,11 +342,18 @@ def change(record_id, texts, data=None):
 
 def delete(record_id):
     """One record. The connection it came from is told, or it would be back tomorrow."""
-    with db.conn() as c:
-        c.execute("BEGIN IMMEDIATE")
+    with removal.delete() as (c, gone):
         c.execute("UPDATE mychart_links SET deleted = deleted || (SELECT key FROM records WHERE id=?1) || char(10) "
                   "WHERE id = (SELECT link_id FROM records WHERE id=?1)", (record_id,))
         c.execute("DELETE FROM records WHERE id=?", (record_id,))
+        gone += left_over(c)
+
+
+def left_over(c):
+    """The hospital's files with records that aren't here any more go too, on the caller's connection. Returns where they are."""
+    ids = [i for (i,) in c.execute("SELECT id FROM record_files WHERE record_id IS NOT NULL AND record_id NOT IN (SELECT id FROM records)").fetchall()]
+    c.executemany("DELETE FROM record_files WHERE id=?", [(i,) for i in ids])
+    return [p for i in ids for p in folder().glob(f"{i}.*")]
 
 
 def delete_file(file_id):
@@ -353,6 +365,7 @@ def delete_file(file_id):
         if whose:
             providers.tidy(c, whose[0])
         c.execute("DELETE FROM record_files WHERE id=?", (file_id,))
+        gone += left_over(c)
 
 
 def delete_for_profile(c, pid):

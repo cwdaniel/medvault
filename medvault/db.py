@@ -138,6 +138,8 @@ CREATE TABLE IF NOT EXISTS record_files (    -- what health records came from, s
     status        TEXT,          -- waiting | reading (by the AI) | done | error
     message       TEXT,
     text          TEXT,          -- everything it says, for searching
+    record_id     INTEGER,       -- a hospital's file that belongs to this record (records/attached.py), and
+    src           TEXT,          -- where it was there; NULL = somebody added it here
     created_at    REAL
 );
 CREATE TABLE IF NOT EXISTS records (
@@ -193,6 +195,7 @@ CREATE TABLE IF NOT EXISTS mychart_links (   -- connections to a hospital's MyCh
     status        TEXT,
     message       TEXT,
     deleted       TEXT DEFAULT '',           -- keys of fetched records somebody deleted here, one per line
+    reads         INTEGER DEFAULT 0,         -- sync.READS when everything was read last
     created_at    REAL,
     tried_at      REAL,
     synced_at     REAL
@@ -420,7 +423,9 @@ def add_columns(c):
                          ("chat_messages", CHAT_EXTRA_COLS),
                          ("upload_batches", (("job_id", "INTEGER"),)),
                          ("visits", (("record_id", "INTEGER"), ("answers", "TEXT"))),
-                         ("records", (("link_id", "INTEGER"), ("looked", "INTEGER DEFAULT 0")))):
+                         ("records", (("link_id", "INTEGER"), ("looked", "INTEGER DEFAULT 0"))),
+                         ("record_files", (("record_id", "INTEGER"), ("src", "TEXT"))),
+                         ("mychart_links", (("reads", "INTEGER DEFAULT 0"),))):
         have = {r[1] for r in c.execute(f"PRAGMA table_info({table})")}
         for col, decl in extra:
             if col not in have:

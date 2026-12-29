@@ -24,7 +24,7 @@ import { MyChart } from "./mychart"
 import { usePeople } from "./people"
 import { Providers } from "./providers"
 import { Noticed } from "./records-news"
-import { Body, count, Dots, Entries, entriesOf, failed, FromVisit, KindSelect, outside, RecordsCtx, RecordsShared, ResultTable, SideBySide, TOLD, TrendLine, useRecords, Value, type Open, type Test } from "./records-parts"
+import { Attached, Body, count, Dots, Entries, entriesOf, failed, FromVisit, KindSelect, outside, RecordsCtx, RecordsShared, ResultTable, SideBySide, TOLD, TrendLine, useRecords, Value, type Open, type Test } from "./records-parts"
 import { useMV } from "./store"
 import { Visits, VisitPage } from "./visit-page"
 import { Questions } from "./visit-questions"
@@ -543,6 +543,7 @@ function RecordWindow({ open, close, reload, ask, added }: { open: NonNullable<O
           {test && test.plot.length > 1 && <LabChart name={test.name} points={test.plot} places={shared!.places} at={r.id} />}
           {[r.data.about?.join(", "), r.data.with && `Also there: ${r.data.with.join(", ")}`, r.data.how, r.data.reaction && `Reaction: ${r.data.reaction}`, r.data.severity, r.data.stop && `Until ${r.data.stop}`]
             .filter(Boolean).map((x) => <p key={x as string}>{x}</p>)}
+          <Attached r={r} />
           <Body text={r.body} />
         </div>
       )}

@@ -89,7 +89,7 @@ def _is_ours(target):
                           (data / "captures", r"[0-9]+\.png"),
                           (data / "measure_masks", r"[0-9]+\.npz"),
                           (data / "incoming", r"[0-9a-f]{32}"),
-                          (data / "records", r"[0-9]+\.[a-z]+")):
+                          (data / "records", r"[0-9]+\.[a-z0-9]+")):
         folder = _where(folder)
         if folder in target.parents and re.fullmatch(names, target.relative_to(folder).as_posix(), re.I):
             return True

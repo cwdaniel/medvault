@@ -43,7 +43,7 @@ MAX_TEXT = {"body": 200000}         # the others: 300
 MAX_MEMBER = 200 * 1024 * 1024      # of one document in a ZIP
 MEASURES = ("value", "unit", "range", "flag", "panel")
 TYPES = {"pdf": "application/pdf", "jpg": "image/jpeg", "png": "image/png", "txt": "text/plain; charset=utf-8",
-         "xml": "text/plain; charset=utf-8", "ics": "text/plain; charset=utf-8"}
+         "xml": "text/plain; charset=utf-8", "ics": "text/plain; charset=utf-8", "gif": "image/gif"}
 READS = {"xml": ccda.read, "ics": ics.read}
 
 
@@ -199,12 +199,12 @@ def original(file_id: int):
     f = found(db.one("SELECT id, name, kind, text FROM record_files WHERE id=?", (file_id,)))
     name = safe_filename(Path(f["name"]).stem)
     how = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
-           "Content-Disposition": f'inline; filename="{name}.{"txt" if f["kind"] == "xml" else f["kind"]}"'}
+           "Content-Disposition": f'{"inline" if f["kind"] in TYPES else "attachment"}; filename="{name}.{"txt" if f["kind"] == "xml" else f["kind"]}"'}
     if f["kind"] == "xml":      # what it says, rather than its code
         return Response(f["text"], media_type=TYPES["xml"], headers=how)
     if not store.path_of(f).is_file():
         found(None)
-    return FileResponse(store.path_of(f), media_type=TYPES[f["kind"]], headers=how)
+    return FileResponse(store.path_of(f), media_type=TYPES.get(f["kind"], "application/octet-stream"), headers=how)
 
 
 @router.delete("/files/{file_id}")
@@ -216,7 +216,7 @@ def delete_file(file_id: int):
 @router.post("/files/{file_id}/read")
 def read_again(file_id: int):
     f = found(db.one("SELECT kind, status FROM record_files WHERE id=?", (file_id,)))
-    if f["kind"] == "xml" or f["status"] in ("waiting", "reading"):
+    if f["kind"] not in ("pdf", "jpg", "png", "gif", "txt") or f["status"] in ("waiting", "reading"):
         raise HTTPException(409, "There's nothing to read again")
     reader.enqueue(file_id)
     return {"ok": True}
@@ -232,7 +232,9 @@ def checked(file_id: int):
 
 @router.get("")
 def list_records(pid: int = Depends(current_profile)):
-    rows = store.connected(store.listed(pid))
+    rows, files = store.connected(store.listed(pid)), store.attached(pid)
+    for r in rows:
+        r["attached"] = files.get(r["id"], 0)
     return {"records": rows, "files": store.files(pid), "tests": [
         {**t, **{k: [p["id"] for p in t[k]] for k in ("points", "plot")}} for t in store.series(rows)],
         "not_in_info": store.not_in_info(rows, profile_store.get_info(pid))}

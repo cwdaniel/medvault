@@ -206,7 +206,7 @@ def test_connecting_brings_everything_in(web):
     assert [h["name"] for h in web.get("/api/mychart/hospitals", params={"q": "nor"}).json()["hospitals"]] == ["North Health"]
     assert web.connect() == {"person": 1, "hospital": "North Health", "question": None}
     link = web.link()
-    assert link["status"] == "done" and link["message"] == "13 new records" and link["lasting"] and link["synced_at"]
+    assert link["status"] == "done" and link["message"] == "14 new records" and link["lasting"] and link["synced_at"]
     got = {(r["kind"], r["title"]): r for r in web.all()}
     visit = got["visit", "Office Visit"]        # half past eight in the evening of the 5th, where the patient is
     assert (visit["date"], visit["doctor"], visit["place"], visit["data"]) == ("2026-01-05", "Ann Lee, MD", "North Clinic", {"about": ["Headache"], "with": ["Bob Ray, RN"], "visit": "e1"})
@@ -276,14 +276,14 @@ def test_somebody_elses_mychart_is_only_read_after_a_yes(web):
     assert web.connect()["question"].startswith("These records are about Carl Test, born 1980-02-02. Add them")
     assert web.link()["status"] == "asking" and not web.all() and web.north.asked == ["Patient/P1"]
     web.post(f"/api/mychart/{web.link()['id']}/fetch", json={})
-    assert web.link()["status"] == "done" and len(web.all()) == 13
+    assert web.link()["status"] == "done" and len(web.all()) == 14
 
 
 def test_a_hospital_that_only_lets_it_look_once(web):
     web.north.registers = False
     web.connect()
     link = web.link()
-    assert link["status"] == "done" and not link["lasting"] and len(web.all()) == 13 and sync.due(time.time() * 2) == []
+    assert link["status"] == "done" and not link["lasting"] and len(web.all()) == 14 and sync.due(time.time() * 2) == []
 
 
 def test_permission_that_has_run_out(web):
@@ -291,7 +291,7 @@ def test_permission_that_has_run_out(web):
     web.north.keys.clear()
     web.north.tokens.clear()
     web.post(f"/api/mychart/{web.link()['id']}/fetch", json={})
-    assert web.link()["status"] == "signed out" and "Connect again" in web.link()["message"] and len(web.all()) == 13
+    assert web.link()["status"] == "signed out" and "Connect again" in web.link()["message"] and len(web.all()) == 14
     assert sync.due(time.time() * 2) == [] and web.post(f"/api/mychart/{web.link()['id']}/fetch", json={}).status_code == 409
     web.connect()               # the same connection, with a new key
     assert len(web.get("/api/mychart").json()["links"]) == 1 and web.link()["status"] == "done"
@@ -300,7 +300,7 @@ def test_permission_that_has_run_out(web):
 def test_what_isnt_shared_is_named_and_the_rest_comes(web):
     web.north.refuse = {"DocumentReference", "Condition"}
     web.connect()
-    assert web.link()["message"] == "11 new records. MyChart didn't share: doctors' notes, conditions" and web.link()["status"] == "done"
+    assert web.link()["message"] == "12 new records. MyChart didn't share: doctors' notes, conditions" and web.link()["status"] == "done"
 
 
 def test_a_server_that_is_down_is_asked_again_tomorrow(web):
@@ -322,7 +322,7 @@ def test_a_sign_in_works_once_and_only_as_started(web):
     assert db.one("SELECT COUNT(*) n FROM mychart_links")["n"] == 1
 
 
-@pytest.mark.parametrize("records,left", [("false", 13), ("true", 0)])
+@pytest.mark.parametrize("records,left", [("false", 14), ("true", 0)])
 def test_disconnecting(web, records, left):
     web.connect()
     key = db.one("SELECT private_key FROM mychart_links")["private_key"]

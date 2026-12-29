@@ -3,7 +3,7 @@
 // What the pages of Health records share: everything that was loaded, how it hangs together, and how one entry looks.
 
 import * as React from "react"
-import { ActivityIcon, ArrowDownIcon, ArrowRightIcon, ArrowUpIcon, ChevronDownIcon, CircleAlertIcon, FileTextIcon, FlaskConicalIcon, PillIcon, ScanLineIcon, ScissorsIcon, StethoscopeIcon, SyringeIcon } from "lucide-react"
+import { ActivityIcon, ArrowDownIcon, ArrowRightIcon, ArrowUpIcon, ChevronDownIcon, CircleAlertIcon, FileTextIcon, FlaskConicalIcon, PaperclipIcon, PillIcon, ScanLineIcon, ScissorsIcon, StethoscopeIcon, SyringeIcon } from "lucide-react"
 import { toast } from "sonner"
 import { Badge } from "@/components/ui/badge"
 import { KIND, type HealthRecord, type RecordKind, type RecordNotice, type Records, type Trend } from "@/lib/records-api"
@@ -139,7 +139,7 @@ export function Told({ r, open, inVisit }: { r: HealthRecord; open: (o: Open) =>
     <div className="relative flex gap-3 rounded-lg border bg-card p-3 text-left hover:bg-accent">
       <Icon className="mt-0.5 size-4 shrink-0 text-info" />
       <div className="grid min-w-0 flex-1 gap-0.5">
-        <span className="flex flex-wrap items-center gap-2"><button type="button" onClick={() => open({ id: r.id })} className={covers}>{r.title}</button>{r.by_ai && <Unchecked />}</span>
+        <span className="flex flex-wrap items-center gap-2"><button type="button" onClick={() => open({ id: r.id })} className={covers}>{r.title}</button>{!!r.attached && <Badge variant="secondary"><PaperclipIcon /> {count(r.attached, "file")}</Badge>}{r.by_ai && <Unchecked />}</span>
         <Dots>{[r.date ? (r.data.until ? `${r.date} to ${r.data.until}` : r.date) : "No date", r.data.what || KIND[r.kind], r.doctor && <Doctor name={r.doctor} />, r.place, !inVisit && r.visit_id != null && <FromVisit r={r} />,
           inVisit && r.visit_by === "day" && "same day"]}</Dots>
         {about && <span className="line-clamp-2 text-sm text-muted-foreground">{about}</span>}
@@ -201,6 +201,38 @@ export function ResultTable({ rows, open, name }: { rows: HealthRecord[]; open: 
         </tbody>
       </table>
     </div>
+  )
+}
+
+/** The hospital's own files with a record: pictures are shown, the others open or download. */
+export function Attached({ r }: { r: HealthRecord }) {
+  if (!r.files?.length) return null
+  const at = (id: number) => `/api/records/files/${id}`
+  const copied = r.files.filter((f) => f.text && !r.body.includes(f.text))
+  return (
+    <section className="grid gap-2">
+      <h3 className="font-semibold">From the hospital</h3>
+      <div className="flex flex-wrap items-start gap-2">
+        {r.files.map((f) => ["jpg", "png", "gif"].includes(f.kind) ? (
+          <a key={f.id} href={at(f.id)} target="_blank" rel="noopener" title={`Open ${f.name}`} className="overflow-hidden rounded-lg border bg-white">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img src={at(f.id)} alt={f.name} loading="lazy" className="max-h-80 max-w-full object-contain" />
+          </a>
+        ) : (
+          <a key={f.id} href={at(f.id)} target="_blank" rel="noopener" className="flex max-w-full items-center gap-2 rounded-lg border bg-card px-3 py-2 hover:bg-accent">
+            <PaperclipIcon className="size-4 shrink-0 text-info" /><span className="min-w-0 break-words">{f.name}</span><span className="text-xs text-muted-foreground uppercase">{f.kind === "bin" ? "file" : f.kind}</span>
+          </a>
+        ))}
+      </div>
+      {r.files.some((f) => f.status === "waiting" || f.status === "reading") && <p className="text-xs text-muted-foreground">The AI is copying out the text of what is only a picture.</p>}
+      {copied.map((f) => (
+        <details key={f.id} className="rounded-lg border p-2.5">
+          <summary className="cursor-pointer">Text of {f.name}</summary>
+          <p className="my-1.5 text-xs text-muted-foreground">Where the file is a picture, the AI copied this and can misread numbers. The file itself is what counts.</p>
+          <Body text={f.text} />
+        </details>
+      ))}
+    </section>
   )
 }
 

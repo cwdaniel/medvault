@@ -790,7 +790,9 @@ def t_read_record(args, ctx):
     if not r or r["profile_id"] != ctx["profile_id"]:      # somebody else's reads like a missing one
         return err("No record with that number; use search_records.")
     more = records.of_visit(ctx["profile_id"], r["id"]) if r["kind"] == "visit" else []
-    return ok(f"{records.line(r, 0)}\n{r['body'][:12000]}" + ("\nPart of this visit:\n" + "\n".join(more[:80]) if more else ""))
+    files = "".join(f"\nAttached: {f['name']} ({f['kind']}), which they can open and you can't see." + (
+        f" Its text, copied by the AI, so numbers can be wrong:\n{f['text'][:4000]}" if f["text"] and f["text"] not in r["body"] else "") for f in r["files"][:10])
+    return ok(f"{records.line(r, 0)}\n{r['body'][:12000]}{files}" + ("\nPart of this visit:\n" + "\n".join(more[:80]) if more else ""))
 
 
 def t_provider_details(args, ctx):
