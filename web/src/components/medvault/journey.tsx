@@ -4,7 +4,7 @@
 // puts it together from the visits (medvault/records/journey.py); each line opens the record it comes from.
 
 import * as React from "react"
-import { CircleAlertIcon, Loader2Icon, PauseIcon, PlayIcon, SparklesIcon, Trash2Icon, XIcon } from "lucide-react"
+import { CircleAlertIcon, Loader2Icon, PauseIcon, PlayIcon, SparklesIcon, Trash2Icon } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Label } from "@/components/ui/label"
@@ -16,22 +16,17 @@ import { cn } from "@/lib/utils"
 import { Doctor } from "./doctor-card"
 import { EventDetails, link, STATES, Wrote } from "./journey-event"
 import { colorOf, JourneyMap } from "./journey-map"
+import { Checked, Stand, When } from "./journey-stand"
 import { count, Dots, failed, isUpcoming, useRecords } from "./records-parts"
 
-const STEPS = { start: "Starting", read: "Reading your visits", topics: "Sorting them by problem", stories: "Working out what led to what", views: "Summing up what each doctor thinks", checks: "Checking what is still open" }
-/** The date of a record, which opens it. */
-function When({ id, date }: { id: number; date?: string }) {
-  const { open, byId } = useRecords()
-  return <button type="button" className={cn(link, "shrink-0 text-xs text-muted-foreground tabular-nums")} onClick={() => open({ id })}>{date || byId.get(id)?.date || "Open"}</button>
-}
-
+const STEPS = { start: "Starting", read: "Reading your visits", topics: "Sorting them by problem", stories: "Working out what led to what", views: "Summing up what each doctor thinks", checks: "Checking what is still open", checked: "Going through what was checked and ruled out" }
 export function JourneyTab() {
   const { ask, all } = useRecords()
   const [j, setJ] = React.useState<Journey | null>(null)
   const [topic, setTopic] = React.useState("")
   const [picked, setPicked] = React.useState<number[]>([])
   const map = React.useRef<HTMLDivElement>(null)
-  const [tab, setTab] = React.useState("story")
+  const [tab, setTab] = React.useState("stand")
   React.useEffect(() => { api<Journey>("/api/records/journey").then(setJ).catch(failed) }, [])
   const working = !!j?.busy && !j.busy.error
   React.useEffect(() => {
@@ -54,24 +49,33 @@ export function JourneyTab() {
   return (
     <div className="grid min-w-0 gap-4">
       <Progress j={j} pause={(paused) => put({ paused })} />
-      {j.topics.length > 0 && (
-        <div ref={map} className="scroll-mt-4">
-          <JourneyMap j={j} coming={coming} topic={topic} setTopic={setTopic} picked={picked} pick={setPicked} showOpen={(name) => { setTopic(name); setTab("open") }}>
-            {shown.length > 0 && <EventDetails key={picked.join()} some={shown} all={every} j={j} pick={setPicked} />}
-          </JourneyMap>
-        </div>
-      )}
-      <Tabs value={tab} onValueChange={(t) => setTab(t as string)} className="max-w-4xl gap-4">
+      <Tabs value={tab} onValueChange={(t) => setTab(t as string)} className="min-w-0 gap-4">
         <TabsList className="max-w-full justify-start overflow-x-auto overflow-y-hidden [scrollbar-width:none]">
+          <TabsTrigger value="stand">Where I stand</TabsTrigger>
           <TabsTrigger value="story">The story</TabsTrigger>
+          <TabsTrigger value="checked">What&apos;s been checked</TabsTrigger>
           <TabsTrigger value="open">Still open{due > 0 && <Badge className="bg-flag/15 text-flag">{due}</Badge>}</TabsTrigger>
           <TabsTrigger value="doctors">How your doctors see it</TabsTrigger>
           <TabsTrigger value="dates">Every date</TabsTrigger>
         </TabsList>
-        {topic && tab !== "doctors" && <Button size="xs" variant="secondary" className="justify-self-start" onClick={() => setTopic("")}>Only {topic} <XIcon /></Button>}
-        <TabsContent value="story" className="grid gap-4">
+        {["checked", "open", "dates"].includes(tab) && j.topics.length > 1 && (
+          <div className="flex flex-wrap gap-2" role="group" aria-label="Health problems">
+            <Button size="sm" variant={topic ? "outline" : "secondary"} aria-pressed={!topic} onClick={() => setTopic("")}>Everything</Button>
+            {j.topics.map((t, i) => <Button key={t.name} size="sm" variant={topic === t.name ? "secondary" : "outline"} aria-pressed={topic === t.name} onClick={() => setTopic(topic === t.name ? "" : t.name)}><span className="size-2 rounded-full" style={{ background: colorOf(i) }} />{t.name}</Button>)}
+          </div>
+        )}
+        <TabsContent value="stand"><Stand j={j} coming={coming} working={working} go={(to, name) => { setTab(to); if (name !== undefined) setTopic(name) }} /></TabsContent>
+        <TabsContent value="checked"><Checked j={j} topic={topic} working={working} /></TabsContent>
+        <TabsContent value="story" keepMounted className="grid gap-4">
+          {j.topics.length > 0 && (
+            <div ref={map} className="scroll-mt-4">
+              <JourneyMap j={j} coming={coming} topic={topic} setTopic={setTopic} picked={picked} pick={setPicked} showOpen={(name) => { setTopic(name); setTab("open") }}>
+                {shown.length > 0 && <EventDetails key={picked.join()} some={shown} all={every} j={j} pick={setPicked} />}
+              </JourneyMap>
+            </div>
+          )}
           {told ? (
-            <section className="grid gap-4 rounded-lg border bg-card p-4">
+            <section className="grid max-w-4xl gap-4 rounded-lg border bg-card p-4">
               <div><h3 className="text-lg font-semibold">{told.name}</h3><Dots>{[`${told.first} to ${told.last}`, count(told.count, "visit or test", "visits and tests")]}</Dots></div>
               {told.now && <div className="rounded-lg bg-info/10 p-3 text-sm"><p className="font-medium">Where it stands</p><p>{told.now.text} <When id={told.now.record} /></p></div>}
               {told.steps.length ? (
@@ -100,8 +104,8 @@ export function JourneyTab() {
           ) : !working && <p className="text-sm text-muted-foreground">The AI found no health problem to follow yet. It needs visit notes or reports, not only results.</p>}
           <Own key={j.own} own={j.own} save={(own) => put({ own })} />
         </TabsContent>
-        <TabsContent value="open"><Asks some={mine(j.asks)} set={setJ} working={working} /></TabsContent>
-        <TabsContent value="doctors" className="grid gap-3">
+        <TabsContent value="open" className="max-w-5xl"><Asks some={mine(j.asks)} set={setJ} working={working} /></TabsContent>
+        <TabsContent value="doctors" className="grid max-w-4xl gap-3">
           <p className="text-sm text-muted-foreground">What each doctor thinks, from their own notes. It says how they see it, not that they are right. If something is wrong, you can ask their office to correct your record.</p>
           {j.views.map((v) => (
             <section key={v.key} className="grid gap-2 rounded-lg border bg-card p-4">
@@ -112,7 +116,7 @@ export function JourneyTab() {
           ))}
           {!j.views.length && <p className="text-sm text-muted-foreground">Nothing yet. It needs notes the doctors wrote.</p>}
         </TabsContent>
-        <TabsContent value="dates"><Dates some={mine(j.events)} /></TabsContent>
+        <TabsContent value="dates" className="max-w-4xl"><Dates some={mine(j.events)} /></TabsContent>
       </Tabs>
       <div className="flex flex-wrap items-center gap-2 border-t pt-3">
         <p className="min-w-56 flex-1 text-xs text-muted-foreground">The AI on this server wrote this from the records and can get things wrong. The dates are the records&apos; own, and every date opens the record.
@@ -150,7 +154,7 @@ const OwnField = ({ own, set }: { own: string; set: (own: string) => void }) => 
 function Own({ own, save }: { own: string; save: (own: string) => void }) {
   const [t, setT] = React.useState(own)
   return (
-    <details className="rounded-lg border p-3 text-sm">
+    <details className="max-w-4xl rounded-lg border p-3 text-sm">
       <summary className="cursor-pointer font-medium">In your own words</summary>
       <div className="mt-3 grid gap-3"><OwnField own={t} set={setT} /><Button size="sm" className="justify-self-start" disabled={t.trim() === own} onClick={() => save(t)}>Save</Button></div>
     </details>

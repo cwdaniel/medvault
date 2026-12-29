@@ -65,9 +65,14 @@ export type JourneyAsk = {
 type Pointed = { text: string; record: number }
 export type Journey = {
   on: boolean; paused: boolean; own: string; unread: number
-  busy: { step?: "start" | "read" | "topics" | "stories" | "views" | "checks"; n?: number; of?: number; waiting?: boolean; error?: string } | null
+  busy: { step?: "start" | "read" | "topics" | "stories" | "views" | "checks" | "checked"; n?: number; of?: number; waiting?: boolean; error?: string } | null
   events: JourneyEvent[]
-  topics: { name: string; count: number; first: string; last: string; steps: (Pointed & { from: number })[]; now: Pointed | null; open: Pointed[] }[]
+  topics: { name: string; count: number; first: string; last: string; steps: (Pointed & { from: number })[]; now: Pointed | null; open: Pointed[]
+    /** null until the AI has gone through it */
+    checked: { causes: { name: string; /** out: a doctor or a report says it isn't */ state: "likely" | "out" | "open"; why: string; record: number; quote: string }[]
+      tried: { what: string; came: "helped" | "no" | "stopped" | "now" | ""; record: number; quote: string }[] } | null
+    /** every test for it, oldest first */
+    tests: { record: number; date: string; title: string; looked: string; showed: string }[] }[]
   views: { key: string; name: string; first: string; last: string; visits: number; points: (Pointed & { quote: string })[] }[]
   asks: JourneyAsk[]
 }

@@ -20,7 +20,7 @@ def web(mv, monkeypatch):
 
     def chat(prompt, system=None, **k):
         asked.append(prompt)
-        kind = {journey.READ: "read", journey.TOPICS: "topics", journey.STORY: "story", journey.VIEW: "view", journey.CHECK: "check"}[system]
+        kind = {journey.READ: "read", journey.TOPICS: "topics", journey.STORY: "story", journey.VIEW: "view", journey.CHECK: "check", journey.CHECKED: "checked"}[system]
         said = says[kind](prompt) if callable(says.get(kind)) else says.get(kind, {})
         return said if isinstance(said, str) else json.dumps(said)
     monkeypatch.setattr(ollama_client, "chat", chat)
@@ -87,6 +87,28 @@ def test_what_is_still_open(web):
     j = web.put("/api/records/journey/asks", json={"record": a["record"], "ask": a["id"].split(":")[1], "mark": "done"}).json()
     assert (j["asks"][0]["state"], j["asks"][0]["marked"]) == ("done", True)
     assert web.put("/api/records/journey/asks", json={"record": a["record"], "ask": "x", "mark": "done"}).status_code == 400
+
+
+def test_what_has_been_checked(web):
+    web.says["checked"] = lambda p: {
+        "causes": [{"name": "Migraine", "state": "likely", "why": "The ear doctor suspects it.", "record": at("New patient", p), "quote": "I suspect migraine"},
+                   {"name": "Ear disease", "state": "out", "why": "It is 90% ruled out.", "record": at("New patient", p), "quote": "rather than ear disease"},
+                   {"name": "A tumor", "state": "out", "why": "", "record": at("New patient", p), "quote": "no sign of a tumor"},          # nobody wrote that
+                   {"name": "Stroke", "state": "out", "why": "", "record": 999, "quote": "I suspect migraine"}],
+        "tests": [{"record": at("Audiogram", p), "looked": "Hearing loss", "showed": "Hearing is normal."}, {"record": at("New patient", p), "looked": "x", "showed": "x"}],
+        "tried": [{"what": "Tablets", "came": "helped", "record": at("New patient", p), "quote": "tablets helped a lot"}]}
+
+    def at(title, prompt):
+        return int(next(x for x in prompt.splitlines() if f", {title}:" in x).split("[record ")[1].split("]")[0])
+    ids = make(web)
+    t = web.get("/api/records/journey").json()["topics"][0]
+    # a number that isn't in the note is left out, and so is what nobody wrote
+    assert [(c["name"], c["state"], c["why"], c["record"]) for c in t["checked"]["causes"]] == [("Migraine", "likely", "The ear doctor suspects it.", ids[2]), ("Ear disease", "out", "", ids[2])]
+    assert t["checked"]["tried"] == [] and [(x["record"], x["looked"], x["showed"]) for x in t["tests"]] == [(ids[1], "Hearing loss", "Hearing is normal.")]
+    said = journey.text(1)
+    assert "Ruled out by a provider or report: Ear disease" in said and "tumor" not in said and "A provider thinks it is: Migraine" in journey.brief(1)
+    store.delete(ids[2])
+    assert web.get("/api/records/journey").json()["topics"][0]["checked"]["causes"] == []
 
 
 def test_the_ai_gets_it(web):

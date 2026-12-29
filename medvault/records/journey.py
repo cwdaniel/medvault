@@ -2,7 +2,8 @@
 
 The local AI reads every visit once, with all that was written about it, and what it took from it is kept with the record
 (records.gist). From those it puts the problems together (topics), tells the story of each, sums up what each doctor
-thinks, and looks whether what was asked for has happened. After that only what is new or has changed is read.
+thinks, looks whether what was asked for has happened, and lists what was named as a cause, ruled out and tried. After
+that only what is new or has changed is read.
 
 What it may not do: a date is always the record's own, a sentence always names the record it comes from, what a doctor
 thinks or asks for has to be quoted, and is dropped if the quote isn't in the text. It starts when somebody presses the button."""
@@ -21,7 +22,9 @@ log = logging.getLogger("medvault.records")
 
 VERSION = "1"           # another one: everything is read again
 KINDS = ("visit", "note", "test", "procedure", "document")
+TESTS = ("test", "procedure")
 ROOM = 24000            # characters in one request
+MORE = 30000            # and in one with the text of the notes about a problem
 MOST_TOPICS = 8
 BACK = 730              # days: what was asked for before that isn't followed up any more
 DUE = {"referral": 60, "test": 45, "visit": 180, "result": 30, "other": 60}      # days, where nobody said when
@@ -70,6 +73,14 @@ VIEW_SCHEMA = _obj(points=_list(6, text=_S, record=_N))
 CHECK = "You check whether something that was asked for at a doctor's visit has happened, by looking at the patient's later records.\n" + RULES
 CHECK_ASK = "For each request: record: the number of the one record listed under it that shows it was done or is booked, 0 if none clearly does. A visit with the same specialty counts for a referral. Another test of the same body part doesn't count for a test."
 CHECK_SCHEMA = _obj(answers=_list(8, request=_N, record=_N))
+
+CHECKED = ("You go through what was looked for and tried for one health problem of a patient, for the patient to read.\n" + RULES +
+           "- quote: 4 to 25 words copied exactly from the record you name, the place it comes from. Without one, leave the item out.")
+CHECKED_ASK = """- causes: what the providers or reports name as a possible cause or explanation of this problem, up to 12, each once, as the latest record about it sees it. name: 1 to 5 plain words. state: "likely" if a provider thinks this is it, "out" if a provider or a report says it isn't, or that there is no sign of it, "open" if it was named and not settled. A normal test alone rules nothing out: somebody has to say so. why: one short sentence on what that rests on. record: the number of the record that says it.
+- tests: every record marked as Test, up to 20. looked: what it was meant to find or rule out, in a few words; if the text doesn't say, what this test is usually done for. showed: what it showed, in one short sentence, empty if it isn't said.
+- tried: what was done against this problem, up to 8: a medicine, therapy, exercises, a procedure, a change. what: a few words. came: "helped", "no" if it didn't help, "stopped" if it was given up, "now" if it is still going on, "" if nothing is said. record: the number of the record that says it."""
+CHECKED_SCHEMA = _obj(causes=_list(12, name=_S, state={"type": "string", "enum": ["likely", "out", "open"]}, why=_S, record=_N, quote=_S), tests=_list(20, record=_N, looked=_S, showed=_S),
+                      tried=_list(8, what=_S, came={"type": "string", "enum": ["helped", "no", "stopped", "now", ""]}, record=_N, quote=_S))
 
 _wake = threading.Event()
 _busy = {}              # {person: {step, n, of}} while it is being made, or {error}
@@ -266,14 +277,21 @@ def build(pid):
     _stories(pid, some)
     _views(pid, some)
     _checks(pid, some, rows)
+    _checked(pid, some, rows)
 
 
-def _read(pid, some, rows):
+def _texts(pid):
+    """({record: its text}, {record: the texts of its files})"""
     bodies = {r["id"]: r["body"] or "" for r in db.rows("SELECT id, body FROM records WHERE profile_id=?", (pid,))}
     files = {}
     for f in db.rows("SELECT record_id, text FROM record_files WHERE profile_id=? AND record_id IS NOT NULL AND text<>''", (pid,)):
         if f["text"] not in bodies.get(f["record_id"], ""):
             files.setdefault(f["record_id"], []).append(f["text"])
+    return bodies, files
+
+
+def _read(pid, some, rows):
+    bodies, files = _texts(pid)
     points = scores.pointers(rows)
     todo = []
     for e in some:
@@ -416,6 +434,79 @@ def _views(pid, some):
     _keep(pid, "views", now)
 
 
+# ---- what has been checked -----------------------------------------------------------------------
+
+def _end(text, most):
+    """What a note or report comes to: from its last assessment or impression on, or its end."""
+    text = " ".join(text.split())
+    at = [m.start() for m in re.finditer(r"\b(?:assessment|impression|conclusion)", text, re.I) if len(text) - m.start() > 80]
+    return text[at[-1]:][:most] if at else text[-most:]
+
+
+def _in_full(e, bodies, files, most):
+    """An event in a few lines, and what each note and report of it comes to."""
+    told = [r for r in (e["r"], *e["parts"]) if r is e["r"] or r["kind"] in _ORDER]
+    out = [_short(e, most // 2)]
+    for r in told:
+        said = "\n".join((bodies.get(r["id"], ""), *files.get(r["id"], [])))
+        if r["kind"] in TESTS or len(said) >= 60:
+            out.append(f"  [record {r['id']}] {'Test' if r['kind'] in TESTS else 'Note'}, {r['title']}: {_end(said, max(200, most // 2 // len(told)))}")
+    return "\n".join(out)
+
+
+def _checked(pid, some, rows):
+    """For each problem: what could be behind it and what became of that, what each test was for, and what was tried."""
+    data = _data(pid)
+    had, now, todo = data.get("checked", {}), {}, _sorted(some, data)
+    (bodies, files), points = _texts(pid), scores.pointers(rows)
+    for i, (name, mine) in enumerate(todo):
+        text = "\n".join(_in_full(e, bodies, files, max(300, MORE // len(mine))) for e in mine)[-MORE:]
+        of = _hash(name, text)
+        if had.get(name, {}).get("of") == of:
+            now[name] = had[name]
+            continue
+        _go_on(pid, "checked", i, len(todo))
+        said = _ai(f"The problem: {name}\n\n{text}\n\n{CHECKED_ASK}", CHECKED, CHECKED_SCHEMA, 3500)
+        kinds, wrote = {}, {}
+        for e in mine:
+            all_of_it = _written(e, bodies, files, points)
+            for r in (e["r"], *e["parts"]):
+                kinds[r["id"]], wrote[r["id"]] = r["kind"], (all_of_it, _plain(all_of_it))
+
+        def backed(x):
+            return x.get("record") in wrote and quoted(x.get("quote"), wrote[x["record"]][1])
+
+        def told(x, field):         # without a number that isn't there
+            line = _line(x.get(field), 240)
+            return line if sizes.copied(line, wrote[x["record"]][0]) else ""
+        causes = {}
+        for x in _items(said, "causes"):
+            if backed(x) and x.get("state") in ("likely", "out", "open") and (cause := _line(x.get("name"), 60).rstrip(".")):
+                causes.setdefault(cause.lower(), {"name": cause, "state": x["state"], "why": told(x, "why"), "record": x["record"], "quote": _line(x["quote"])})
+        now[name] = {"of": of, "causes": list(causes.values()),
+                     "tests": [{"record": x["record"], "looked": _line(x.get("looked"), 120).rstrip("."), "showed": told(x, "showed")} for x in _items(said, "tests") if kinds.get(x.get("record")) in TESTS],
+                     "tried": [{"what": _line(x["what"], 90).rstrip("."), "came": x.get("came") if x.get("came") in ("helped", "no", "stopped", "now") else "", "record": x["record"], "quote": _line(x["quote"])}
+                               for x in _items(said, "tried") if x.get("what") and backed(x) and sizes.copied(_line(x["what"], 90), wrote[x["record"]][0])]}
+        _keep(pid, "checked", {**had, **now})
+    _keep(pid, "checked", now)
+
+
+def _tests(mine, checked):
+    """Every test there was for a problem, oldest first, with what the AI took from it."""
+    said, out = {t["record"]: t for t in (checked or {}).get("tests", [])}, []
+    for e in mine:
+        for r in (e["r"], *e["parts"]):
+            if r["kind"] in TESTS:
+                t, own = said.get(r["id"], {}), e["gist"] if r is e["r"] else {}
+                out.append({"record": r["id"], "date": r["date"] or e["date"], "title": own.get("title") or r["title"], "looked": t.get("looked", ""), "showed": t.get("showed") or own.get("result", "")})
+        labs = [p for p in e["parts"] if p["kind"] == "lab"]
+        if labs:
+            names, off = list(dict.fromkeys(p["data"].get("panel") or p["title"] for p in labs)), [p["title"] for p in labs if p["data"].get("flag") not in (None, "", "normal")]
+            out.append({"record": e["id"], "date": e["date"], "title": ", ".join(names[:3]) + (f" and {len(names) - 3} more" if len(names) > 3 else ""), "looked": "",
+                        "showed": f"{len(labs)} value{'s' * (len(labs) != 1)}, " + (f"{len(off)} outside the range: {', '.join(off[:4])}" if off else "none marked outside the range")})
+    return out
+
+
 # ---- what is still open --------------------------------------------------------------------------
 
 _COMMON = set("the and for with from your you their new per any all has have was will not are visit visits office appointment schedule scheduled book call send sent test tests testing "
@@ -505,9 +596,10 @@ def page(pid):
     topic = {}
     for name, mine in _sorted(some, data):
         topic.update({e["id"]: name for e in mine})
-        story = data.get("stories", {}).get(name, {})
+        story, checked = data.get("stories", {}).get(name, {}), data.get("checked", {}).get(name)
         out["topics"].append({"name": name, "count": len(mine), "first": mine[0]["date"], "last": mine[-1]["date"],
-                              "steps": story.get("steps", []), "now": story.get("now"), "open": story.get("open", [])})
+                              "steps": story.get("steps", []), "now": story.get("now"), "open": story.get("open", []),
+                              "checked": {k: checked[k] for k in ("causes", "tried")} if checked else None, "tests": _tests(mine, checked)})
     for e in some:
         g = e["gist"]
         out["events"].append({"id": e["id"], "date": e["date"], "kind": e["r"]["kind"], "title": g.get("title") or e["r"]["title"], "topic": topic.get(e["id"], ""), "doctor": e["doctor"],
@@ -530,6 +622,15 @@ def page(pid):
 _SAYS = {"late": "nothing in the records since, so ask", "waiting": "not yet", "planned": "booked"}
 
 
+_CAUSE = {"likely": "A provider thinks it is", "out": "Ruled out by a provider or report", "open": "Named, not settled"}
+_CAME = {"helped": "it helped", "no": "it didn't help", "stopped": "given up", "now": "still going on", "": "no word on how it went"}
+
+
+def _found(t):
+    c = t["checked"] or {"causes": [], "tried": []}
+    return [f"{_CAUSE[x['state']]}: {x['name']}. {x['why']} [record {x['record']}]" for x in c["causes"]] + [f"Tried: {x['what']}, {_CAME[x['came']]} [record {x['record']}]" for x in c["tried"]]
+
+
 def _open(some):
     return [f"- {a['date']} {a['doctor']}: {a['what']} ({_SAYS[a['state']]}) [record {a['record']}]" for a in some if a["state"] in _SAYS]
 
@@ -547,7 +648,8 @@ def text(pid, provider="", words="", most=14000):
         lines = [f"- {date_of[s['record']]['date']} {date_of[s['record']]['doctor']}: {s['text']} [record {s['record']}]" for s in t["steps"] if s["record"] in date_of]
         if has(t["name"], *lines):
             out.append(f"Journey \"{t['name']}\", {t['first']} to {t['last']}, {t['count']} visits and tests:\n" + "\n".join(
-                [*lines, *([f"Where it stands: {t['now']['text']}"] if t["now"] else []), *(f"Not answered: {x['text']} [record {x['record']}]" for x in t["open"])]))
+                [*lines, *([f"Where it stands: {t['now']['text']}"] if t["now"] else []), *(f"Not answered: {x['text']} [record {x['record']}]" for x in t["open"]), *_found(t),
+                 *(f"Test: {x['date']} {x['title']}: {x['showed'] or 'no result in the records'} [record {x['record']}]" for x in t["tests"][-25:])]))
     for v in p["views"]:
         if has(v["name"], *(x["text"] for x in v["points"])) and (provider or words or len(out) < 12):
             out.append(f"How {v['name']} sees it, from their notes:\n" + "\n".join(f"- {x['text']} [record {x['record']}]" + (f" They wrote: \"{x['quote']}\"" if x["quote"] else "") for x in v["points"]))
@@ -573,6 +675,9 @@ def brief(pid, most=2500):
         return ""
     p = page(pid)
     out = [f"How they tell it: {p['own'][:600]}"] if p["own"] else []
-    out += [f"{t['name']}, {t['first']} to {t['last']}: {t['now']['text']}" for t in p["topics"] if t["now"]]
+    for t in p["topics"]:
+        if t["now"]:
+            out.append(f"{t['name']}, {t['first']} to {t['last']}: {t['now']['text']}" + "".join(
+                f" {head}: {', '.join(names)}." for state, head in _CAUSE.items() if (names := [x["name"] for x in (t["checked"] or {}).get("causes", []) if x["state"] == state])))
     out += [f"Asked for, and nothing in the records since: {a['what']} ({a['doctor']}, {a['date']})" for a in p["asks"] if a["state"] == "late"][:8]
     return ("--- Their journey so far (health_journey has all of it)\n" + "\n".join(out))[:most] if out else ""
