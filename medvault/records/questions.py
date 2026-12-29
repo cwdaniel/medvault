@@ -9,7 +9,7 @@ import re
 from datetime import date
 
 from .. import analysis, db, ollama_client
-from . import context, store
+from . import context, providers, store
 
 log = logging.getLogger("medvault.records")
 
@@ -49,6 +49,18 @@ def _results(rows, wanted):
             off = t["points"][-1]["data"].get("flag") not in (None, "", "normal")
             out.append((not off, "\n".join([*map(context.line, t["points"][-6:]), *([f"  What changed: {t['trend']['text']}"] if t["trend"] else [])])))
     return [text for _, text in sorted(out, key=lambda x: x[0])]
+
+
+def of_doctor(pid, name):
+    """The ids of the last three visits with this doctor and what belongs to them, and of the newest of what else they wrote."""
+    who = (providers.person(name) or {}).get("key")
+    p = next((p for p in providers.listed(pid) if p["key"] == who), None) if who else None
+    if not p:
+        return []
+    theirs, today, rows = set(p["ids"]), date.today().isoformat(), store.connected(store.listed(pid))
+    visits = [r["id"] for r in rows if r["id"] in theirs and r["kind"] == "visit" and r["date"] <= today][:3]
+    more = [r["id"] for r in rows if r["kind"] != "visit" and r["date"] <= today and (r["visit_id"] in visits or r["id"] in theirs)]
+    return [*visits, *more][:40]
 
 
 def material(pid, ids, visit=None):

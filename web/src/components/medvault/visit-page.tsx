@@ -4,7 +4,7 @@
 // medicines, scans, and what to ask about it.
 
 import * as React from "react"
-import { ArrowLeftIcon, ChevronDownIcon, Loader2Icon, PencilIcon, ScanLineIcon, SparklesIcon } from "lucide-react"
+import { ArrowLeftIcon, CalendarIcon, CalendarPlusIcon, ChevronDownIcon, Loader2Icon, PencilIcon, ScanLineIcon, SparklesIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { api, fmtDate } from "@/lib/api"
@@ -12,16 +12,42 @@ import type { HealthRecord } from "@/lib/records-api"
 import { cn } from "@/lib/utils"
 import { Doctor } from "./doctor-card"
 import { LabChart, Legend, placesOf, Sparkline } from "./lab-chart"
-import { Body, count, Dots, Entries, entriesOf, failed, outside, Told, TrendLine, useRecords, Value } from "./records-parts"
+import { Body, count, Dots, Entries, entriesOf, failed, isUpcoming, outside, Told, TrendLine, useRecords, Value, whenOf } from "./records-parts"
 import { useMV } from "./store"
+import { VisitNotes } from "./visit-notes"
 import { aboutVisit, Questions } from "./visit-questions"
+
+const Unlisted = ({ v }: { v: HealthRecord }) => v.data.unlisted ? <p className="text-sm text-flag">Not on the hospital&apos;s list of {v.data.unlisted} any more. It may have been moved or cancelled, so check with them.</p> : null
+
+/** What is coming up, the soonest first. */
+function Upcoming() {
+  const { all, open } = useRecords()
+  const some = all.records.filter(isUpcoming).sort((a, b) => (a.date + (a.data.time || "")).localeCompare(b.date + (b.data.time || "")))
+  return (
+    <section className="grid gap-2 rounded-lg border border-info/40 bg-info/5 p-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <h3 className="flex flex-1 items-center gap-2 font-semibold"><CalendarIcon className="size-4 text-info" /> Coming up</h3>
+        <Button size="sm" variant="outline" onClick={() => open({ add: "visit", upcoming: true })}><CalendarPlusIcon /> Add an upcoming visit</Button>
+      </div>
+      {some.map((v) => (
+        <div key={v.id} className="relative grid gap-0.5 rounded-lg border bg-card p-3 hover:bg-accent">
+          <button type="button" onClick={() => open({ id: v.id })} className="text-left font-medium break-words outline-none after:absolute after:inset-0 after:rounded-lg focus-visible:after:ring-2 focus-visible:after:ring-ring/50">{whenOf(v)}</button>
+          <Dots className="text-sm">{[v.title, v.doctor && <Doctor name={v.doctor} />, v.place]}</Dots>
+          <Unlisted v={v} />
+        </div>
+      ))}
+      <p className="text-xs text-muted-foreground">{some.length ? "Open one to write down notes and questions for it." : "Nothing yet. Add a visit to collect notes and questions for it."} Epic doesn&apos;t let MedVault read your
+        appointments. It shows those your hospital puts in its health summary. For the others, add them here, or add the calendar file your portal has for the appointment.</p>
+    </section>
+  )
+}
 
 export function Visits() {
   const { all, partsOf, open } = useRecords()
   const [words, setWords] = React.useState("")
   const [type, setType] = React.useState("")
   const [full, setFull] = React.useState(false)
-  const visits = React.useMemo(() => all.records.filter((r) => r.kind === "visit"), [all.records])
+  const visits = React.useMemo(() => all.records.filter((r) => r.kind === "visit" && (!isUpcoming(r) || r.data.visit)), [all.records])
   const types = React.useMemo(() => {
     const n = new Map<string, number>()
     for (const v of visits) n.set(v.title, (n.get(v.title) || 0) + 1)
@@ -33,10 +59,11 @@ export function Visits() {
     const text = [v, ...parts].map((r) => [r.title, r.doctor, r.place, r.date, r.body, r.data.panel, ...(r.data.about || []), ...(r.data.with || [])].join(" ")).join(" ").toLowerCase()
     return words.toLowerCase().split(/\s+/).every((w) => text.includes(w))
   })
-  if (!visits.length) return <p className="text-sm text-muted-foreground">No visits yet. They come with the records, or use &quot;Write one down&quot;.</p>
+  if (!visits.length) return <div className="grid gap-3"><Upcoming /><p className="text-sm text-muted-foreground">No earlier visits yet. They come with the records, or use &quot;Write one down&quot;.</p></div>
   const old = visits.some((v) => v.link_id != null && !v.data.visit)
   return (
     <div className="grid gap-3">
+      <Upcoming />
       <div className="flex flex-wrap gap-2">
         <Input className="min-w-48 flex-1" value={words} onChange={(e) => setWords(e.target.value)} placeholder="Find a doctor, a reason, or a test that was done" aria-label="Find a visit" />
         <select value={type} onChange={(e) => setType(e.target.value)} aria-label="Kind of visit" className="h-8 max-w-full rounded-lg border border-input bg-background px-2 text-sm">
@@ -64,6 +91,7 @@ export function VisitPage({ v, back }: { v: HealthRecord; back: () => void }) {
   const parts = partsOf.get(v.id) || []
   const of = (...kinds: HealthRecord["kind"][]) => parts.filter((r) => kinds.includes(r.kind))
   const numbers = of("lab", "vital"), notes = of("note", "document")
+  const upcoming = isUpcoming(v), been = !upcoming || !!v.data.visit || parts.length > 0      // today's can be over already
   const same = all.records.filter((r) => r.kind === "visit" && v.doctor && r.doctor === v.doctor && r.date).sort((a, b) => a.date.localeCompare(b.date))
   const at = same.findIndex((r) => r.id === v.id), before = at > 0 && same[at - 1], after = at >= 0 && same[at + 1]
   const scans = studies.filter((s) => v.date.length === 10 && fmtDate(s.study_date) >= v.date && fmtDate(s.study_date) <= (v.data.until || v.date))
@@ -74,11 +102,13 @@ export function VisitPage({ v, back }: { v: HealthRecord; back: () => void }) {
       <div className="flex flex-wrap items-center gap-2">
         <Button variant="ghost" size="sm" onClick={back}><ArrowLeftIcon /> Back</Button>
         <Button variant="ghost" size="sm" className="ml-auto" onClick={() => open({ id: v.id, plain: true })}><PencilIcon /> Change or delete</Button>
-        <Button variant="outline" size="sm" onClick={() => ask(`Explain my visit "${v.title}"${v.date ? ` of ${v.date}` : ""} in plain language: why I was there, what was found, what the results say next to earlier ones, and what happens next (record ${v.id}).`)}><SparklesIcon /> Explain this visit</Button>
+        {been && <Button variant="outline" size="sm" onClick={() => ask(`Explain my visit "${v.title}"${v.date ? ` of ${v.date}` : ""} in plain language: why I was there, what was found, what the results say next to earlier ones, and what happens next (record ${v.id}).`)}><SparklesIcon /> Explain this visit</Button>}
       </div>
       <div className="grid gap-2 rounded-lg border bg-card p-4">
         <h2 className="text-lg font-semibold break-words">{v.title}</h2>
-        <Dots className="text-sm">{[v.data.until ? `${v.date} to ${v.data.until}` : v.date || "No date", v.place]}</Dots>
+        {upcoming && <p className="flex items-center gap-2 font-medium"><CalendarIcon className="size-4 text-info" /> {whenOf(v)}</p>}
+        <Unlisted v={v} />
+        <Dots className="text-sm">{[upcoming ? "" : v.data.until ? `${v.date} to ${v.data.until}` : v.date || "No date", v.place]}</Dots>
         {!!(v.doctor || v.data.with?.length) && (
           <p className="text-sm">With {[v.doctor, ...(v.data.with || [])].filter(Boolean).map((n, i) => <React.Fragment key={n}>{i > 0 && ", "}<Doctor name={n} /></React.Fragment>)}</p>
         )}
@@ -92,11 +122,13 @@ export function VisitPage({ v, back }: { v: HealthRecord; back: () => void }) {
         )}
       </div>
 
-      <section className="grid gap-3 rounded-lg border bg-card p-4">
+      <VisitNotes key={v.id} v={v} upcoming={upcoming} />
+
+      {been && <section className="grid gap-3 rounded-lg border bg-card p-4">
         <h3 className="font-semibold">What to ask about this visit</h3>
         <Questions url={`/api/records/${v.id}/questions`} kept={v.data.questions} about={aboutVisit(v)} doctor={v.doctor} done={reload}
           see={(id) => { const r = byId.get(id); return r && r.id !== v.id ? { label: `See ${r.title}`, open: () => open({ id }) } : null }} />
-      </section>
+      </section>}
 
       {numbers.length > 0 && <Part title={`Results (${numbers.length})`}><VisitResults rows={numbers} /></Part>}
       {scans.length > 0 && (
@@ -106,7 +138,7 @@ export function VisitPage({ v, back }: { v: HealthRecord; back: () => void }) {
       )}
       {notes.length > 0 && <Part title="Notes">{notes.map((r) => <Note key={r.id} r={r} />)}</Part>}
       {rest.map(([title, some]) => some.length > 0 && <Part key={title} title={title}>{some.map((r) => <Told key={r.id} r={r} open={open} inVisit />)}</Part>)}
-      {!parts.length && !scans.length && (
+      {been && !parts.length && !scans.length && (
         <p className="text-sm text-muted-foreground">
           {v.link_id != null && !v.data.visit ? "Nothing is linked to this visit yet. Go back and press Check now next to your hospital: it then says which results and notes belong here."
             : "The hospital has no results or notes for this visit."}

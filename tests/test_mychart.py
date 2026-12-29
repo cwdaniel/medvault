@@ -106,6 +106,10 @@ class Hospital:
                      {"individual": {"display": "Ann Lee, MD", "reference": "Practitioner/dr1"}}, {"individual": {"display": "Bob Ray, RN"}}],
                  "location": [{"location": {"display": "North Clinic"}}], "reasonCode": [{"text": "Headache"}]},
                 {"resourceType": "Encounter", "id": "e2", "status": "cancelled", "type": [{"text": "Office Visit"}]}))
+        if path == "DocumentReference" and "type" in params:
+            return self.answer(bundle({"resourceType": "DocumentReference", "id": "s1", "content": [{"attachment": {"contentType": "application/xml", "url": "Binary/sum"}}]}) if self.notes.get("sum") else {}, 200 if self.notes.get("sum") else 403)
+        if path == "DocumentReference" and params.get("category") == "summary-document":
+            return self.answer({}, 403)
         if path == "DocumentReference":
             return self.answer(bundle(*({"resourceType": "DocumentReference", "id": id, "status": "current", "type": {"text": "Progress Notes"}, "date": "2025-01-05T15:00:00Z",
                                          "context": {"encounter": [{"reference": f"{BASE}/Encounter/e1"}]},
@@ -455,3 +459,18 @@ def test_a_new_id_starts_the_wait_over(web):
     assert web.put("/api/mychart/setup", json={"production": "d45049c3-3441-40ef-ab4d-b9cd86a17225"}).json() == {"ok": True}
     x = db.one("SELECT status, created_at FROM mychart_links WHERE id=?", (link,))
     assert x["status"] == "waiting" and x["created_at"] > 1
+
+
+def test_the_summary_brings_the_visits_to_come(web, monkeypatch):
+    from test_upcoming_visits import day, of
+    web.connect()
+    assert "didn't share" not in web.link()["message"]           # most hospitals won't: nothing to tell about
+    monkeypatch.setitem(web.north.notes, "sum", "")
+    real = web.north.get
+    text = of(day(0), (day(20), "90", "Follow-up"))
+    web.north.notes["sum"] = text.decode()
+    monkeypatch.setattr(epic.requests, "get", real)
+    web.post(f"/api/mychart/{web.link()['id']}/fetch", json={})
+    v, = [r for r in web.all("visit") if r["date"] > day(0)]
+    assert (v["title"], v["date"], v["data"]["time"]) == ("Follow-up", day(20), "14:30")
+    assert len(web.all("lab")) == 2                              # the rest of the summary isn't taken a second time

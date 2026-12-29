@@ -14,6 +14,7 @@ TYPE = "{http://www.w3.org/2001/XMLSchema-instance}type"
 
 ALLERGIES, MEDICINES, PROBLEMS, PROCEDURES = "48765-2", "10160-0", "11450-4", "47519-4"
 RESULTS, VITALS, VACCINES, VISITS = "30954-2", "8716-3", "11369-6", "46240-8"
+PLAN = "18776-5"
 # Sections that aren't about what happened: insurance, care team, contacts, directives, equipment, habits.
 # They stay in the document's text, but not on the page of a visit.
 ASIDE = {"48768-6", "85847-2", "42348-3", "46264-8", "29762-2", "56799-0", "47420-5"}
@@ -68,6 +69,14 @@ def _span(el):
 def _when(el):
     first, last = _span(el)
     return first or last
+
+
+def _time(el):
+    """"14:30", if it says when on that day."""
+    t = el.find("effectiveTime")
+    low = t.find("low") if t is not None else None
+    m = re.match(r"\d{8}(\d\d)(\d\d)", (t.get("value") or (low.get("value") if low is not None else "") or "") if t is not None else "")
+    return f"{m[1]}:{m[2]}" if m and m[1] + m[2] != "0000" else ""
 
 
 def _line(s):
@@ -134,6 +143,7 @@ class _Document:
         self.root = root
         self.ids = {el.get("ID"): el for el in root.iter() if el.get("ID")}
         self.records = []
+        self.plans = None       # {hospital, day} if it says what is coming up
 
     def add(self, kind, title, day="", *, doctor="", place="", body="", id="", **data):
         title = _line(title)
@@ -182,6 +192,8 @@ class _Document:
             head = _line(section.findtext("title")) or (self.called(section.find("code")))
             if text:
                 everything.append(f"## {head}\n{text}")
+            if code == PLAN:            # its text stays on the visit's page
+                self.plan(section, made)
             reader = _READERS.get(code)
             if reader:
                 reader(self, section)
@@ -202,7 +214,7 @@ class _Document:
             rec["place"] = rec["place"] or self.place
         return {"providers": self.providers(), "title": title, "date": made, "doctor": doctor, "place": self.place, "records": self.records,
                 "name": _name_of(who.find("name")) if who is not None else "",
-                "birth": _day(birth.get("value")) if birth is not None else "", "text": "\n\n".join(everything)}
+                "birth": _day(birth.get("value")) if birth is not None else "", "text": "\n\n".join(everything), "plans": self.plans}
 
     def providers(self):
         """Everybody in the document whose NPI it says."""
@@ -344,6 +356,16 @@ class _Document:
             material = shot.find("consumable/manufacturedProduct/manufacturedMaterial")
             if material is not None and shot.get("negationInd") != "true":
                 self.add("vaccine", self.called(material.find("code")) or _line(material.findtext("name")), _when(shot))
+
+    def plan(self, section, made):
+        """Appointments that were still to come when this was written, and still are."""
+        self.plans = {"hospital": self.place, "day": made}
+        for v in section.iterfind("entry/encounter"):
+            day = _when(v)
+            if len(day) == 10 and day >= date.today().isoformat():
+                place = next((_line("".join(p.itertext())) for p in v.iterfind("participant/participantRole/playingEntity/name")), "")
+                self.add("visit", self.called(v.find("code")) or "Visit", day, doctor=_person(v.find("performer")), place=place, id=_id(v),
+                         planned=True, time=_time(v), list=self.place, listed=made)
 
     def visits(self, section):
         for v in section.iterfind("entry/encounter"):

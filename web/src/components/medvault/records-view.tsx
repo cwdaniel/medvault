@@ -18,6 +18,7 @@ import { api, post, type Profile } from "@/lib/api"
 import { addFile, KIND, type HealthRecord, type RecordFile, type RecordKind, type Records } from "@/lib/records-api"
 import { cn } from "@/lib/utils"
 import { Doctor, DoctorCards } from "./doctor-card"
+import { DoctorField, useDoctors } from "./doctor-field"
 import { LabChart, Legend, placesOf, Sparkline, time } from "./lab-chart"
 import { MyChart } from "./mychart"
 import { usePeople } from "./people"
@@ -28,7 +29,7 @@ import { useMV } from "./store"
 import { Visits, VisitPage } from "./visit-page"
 import { Questions } from "./visit-questions"
 
-const ACCEPT = ".zip,.xml,.pdf,.txt,.md,image/jpeg,image/png"
+const ACCEPT = ".zip,.xml,.ics,.pdf,.txt,.md,image/jpeg,image/png"
 type Tab = "visits" | "time" | "labs" | "health" | "providers" | "other" | "files"
 
 export function RecordsView() {
@@ -134,7 +135,7 @@ export function RecordsView() {
                   <TabsContent value="files"><Files files={all.files} reload={load} /></TabsContent>
                 </Tabs>
                 <Dialog open={!!open} onOpenChange={(o) => !o && setOpen(null)}>
-                  {open && <RecordWindow key={"id" in open ? open.id : "new"} open={open} close={() => setOpen(null)} reload={load} ask={ask} />}
+                  {open && <RecordWindow key={"id" in open ? open.id : "new"} open={open} close={() => setOpen(null)} reload={load} ask={ask} added={(id) => { setVisit(id); box.current?.scrollTo({ top: 0 }) }} />}
                 </Dialog>
               </RecordsShared>
             </DoctorCards>
@@ -447,10 +448,11 @@ const openOriginal = (id: number, page?: number) => window.open(`/api/records/fi
 type Texts = Record<"title" | "date" | "doctor" | "place" | "body" | "value" | "unit" | "range", string>
 const EMPTY: Texts = { title: "", date: "", doctor: "", place: "", body: "", value: "", unit: "", range: "" }
 
-function RecordWindow({ open, close, reload, ask }: { open: NonNullable<Open>; close: () => void; reload: () => void; ask: (text: string) => void }) {
+function RecordWindow({ open, close, reload, ask, added }: { open: NonNullable<Open>; close: () => void; reload: () => void; ask: (text: string) => void; /** an upcoming visit is there now */ added?: (id: number) => void }) {
   const { person } = usePeople()
   const shared = React.useContext(RecordsCtx)
-  const id = "id" in open ? open.id : null
+  const doctors = useDoctors()
+  const id = "id" in open ? open.id : null, upcoming = "add" in open && !!open.upcoming
   const [r, setR] = React.useState<HealthRecord | null>(null)
   const [kind, setKind] = React.useState<RecordKind>("add" in open ? open.add : "visit")
   const [t, setT] = React.useState<Texts | null>(id == null ? EMPTY : null)      // while it is being changed
@@ -469,7 +471,11 @@ function RecordWindow({ open, close, reload, ask }: { open: NonNullable<Open>; c
     const { value, unit, range, ...texts } = t!
     // changed by hand: what the lab said about it doesn't count any more
     const data = isNumber && (!r || value !== r.data.value || range !== (r.data.range || "")) ? { value, unit, range, flag: "" } : isNumber ? { unit } : undefined
-    await (id == null ? post("/api/records", { ...texts, kind, data }) : post(`/api/records/${id}`, { ...texts, data }, "PUT"))
+    if (id != null) await post(`/api/records/${id}`, { ...texts, data }, "PUT")
+    else {
+      const made = await post<HealthRecord>("/api/records", { ...texts, title: texts.title.trim() || "Visit", kind, data })
+      if (upcoming) added?.(made.id)
+    }
   })
   const field = (k: keyof Texts, label: string, more?: React.ComponentProps<"input">) => (
     <div className="grid gap-1.5">
@@ -482,27 +488,29 @@ function RecordWindow({ open, close, reload, ask }: { open: NonNullable<Open>; c
     return (
       <DialogContent className="max-h-[90vh] overflow-auto sm:max-w-2xl">
         <DialogHeader>
-          <DialogTitle>{id == null ? "Write one down" : "Change this record"}</DialogTitle>
+          <DialogTitle>{upcoming ? "Add an upcoming visit" : id == null ? "Write one down" : "Change this record"}</DialogTitle>
           <DialogDescription>{person.name}&apos;s health records</DialogDescription>
         </DialogHeader>
         <div className="grid gap-3">
-          {id == null && (
+          {id == null && !upcoming && (
             <div className="grid gap-1.5"><Label htmlFor="mv-rec-kind">What is it?</Label>
               <KindSelect id="mv-rec-kind" value={kind} onChange={(k) => setKind(k as RecordKind)} kinds={Object.keys(KIND) as RecordKind[]} /></div>
           )}
-          {field("title", kind === "visit" ? "What was it about?" : "Name", { autoFocus: id == null })}
+          {field("title", upcoming ? "What is it for?" : kind === "visit" ? "What was it about?" : "Name", { autoFocus: id == null, ...(upcoming ? { placeholder: "e.g. Yearly check-up" } : {}) })}
           {isNumber && <div className="grid gap-3 sm:grid-cols-3">{field("value", "Result")}{field("unit", "Unit")}{field("range", "Normal range", { placeholder: "e.g. 4.0 - 5.6" })}</div>}
           <div className="grid gap-3 sm:grid-cols-3">
-            {field("date", "Date", { placeholder: "2026-01-31" })}{field("doctor", "Doctor")}{field("place", "Place")}
+            {field("date", "Date", upcoming ? { type: "date", min: new Date().toLocaleDateString("en-CA") } : { placeholder: "2026-01-31" })}
+            <div className="grid content-start gap-1.5"><Label htmlFor="mv-rec-doctor">Doctor</Label><DoctorField id="mv-rec-doctor" value={t.doctor} onChange={(doctor) => setT({ ...t, doctor })} doctors={doctors} placeholder="Search or type" /></div>
+            {field("place", "Place")}
           </div>
-          <div className="grid gap-1.5">
+          {upcoming ? <p className="text-xs text-muted-foreground">Next you can write down notes and questions for it.</p> : <div className="grid gap-1.5">
             <Label htmlFor="mv-rec-body">{kind === "visit" ? "What did the doctor say?" : "Notes"}</Label>
             <Textarea id="mv-rec-body" rows={8} maxLength={200000} className="max-h-[45vh]" value={t.body} onChange={(e) => setT({ ...t, body: e.target.value })} />
-          </div>
+          </div>}
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={() => (id == null ? close() : setT(null))}>Cancel</Button>
-          <Button onClick={save} disabled={busy || !t.title.trim()}>Save</Button>
+          <Button onClick={save} disabled={busy || (upcoming ? t.date.length !== 10 : !t.title.trim())}>Save</Button>
         </DialogFooter>
       </DialogContent>
     )

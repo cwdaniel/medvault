@@ -93,6 +93,8 @@ CASES = {
     ("POST", "/api/records/files/{file_id}/checked"): _path(file_id="record_file"),
     ("GET", "/api/visits"): lambda v: {},
     ("POST", "/api/visits"): lambda v: {"json": {"story": "x"}},
+    ("GET", "/api/visits/for/{record_id}"): _path(record_id="record"),
+    ("POST", "/api/visits/for/{record_id}"): _path(record_id="record"),
     ("GET", "/api/visits/{visit_id}"): _path(visit_id="visit"),
     ("PUT", "/api/visits/{visit_id}"): _ask({"visit_id": "visit"}, json=lambda v: {"concern": "x"}),
     ("DELETE", "/api/visits/{visit_id}"): _path(visit_id="visit"),

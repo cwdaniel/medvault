@@ -27,6 +27,13 @@ def mv(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _nobody_watches_in_the_background(monkeypatch):
+    """A test that starts MedVault doesn't leave a thread behind that looks at the results of the tests after it."""
+    from medvault.records import watch
+    monkeypatch.setattr(watch, "start", lambda: None)
+
+
+@pytest.fixture(autouse=True)
 def _gpu_always_has_room(request, monkeypatch):
     """Tests never wait on this PC's real GPU or ask its real Ollama for model sizes
     (test_resources exercises the waiting itself)."""

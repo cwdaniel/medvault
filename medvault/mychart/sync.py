@@ -135,6 +135,7 @@ def fetch(link_id):
             before = there()
             for r in records:
                 store.add(c, link["profile_id"], r, link_id=link_id, asof=today if r["kind"] in store.INFO else "")
+            store.settle(c, link["profile_id"], reader.plans)
             for name, more in reader.providers.items():
                 providers.keep(c, link["profile_id"], name, **more)
             new = there() - before

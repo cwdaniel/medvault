@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import { post } from "@/lib/api"
 import type { HealthRecord, Question } from "@/lib/records-api"
+import { isUpcoming, RecordsCtx, whenOf } from "./records-parts"
 import { useMV } from "./store"
 
 const WHEN: [Question["when"], string, string][] = [
@@ -35,6 +36,10 @@ export function Questions({ url, body, kept, about, doctor = "", see, take, done
 }) {
   const { openVisits } = useMV()
   const ids = React.useId()
+  const shared = React.useContext(RecordsCtx)
+  const coming = take ? [] : (shared?.all.records || []).filter(isUpcoming).sort((a, b) => a.date.localeCompare(b.date))
+  const [to, setTo] = React.useState<string>()       // the visit they are for; "" is a page of its own
+  const goal = coming.find((r) => String(r.id) === (to ?? String((coming.find((x) => doctor && x.doctor === doctor) || coming[0])?.id)))
   const [got, setGot] = React.useState(kept)
   const [off, setOff] = React.useState<number[]>([])
   const [busy, setBusy] = React.useState<"" | "ask" | "put">("")
@@ -45,6 +50,14 @@ export function Questions({ url, body, kept, about, doctor = "", see, take, done
   const ask = () => run("ask", async () => { setGot(await post<NonNullable<typeof kept>>(url, body || {})); setOff([]); done?.() })
   const list = got?.list || [], some = list.filter((_, i) => !off.includes(i))
   const put = () => take ? take(some) : run("put", async () => {
+    if (goal) {
+      const page = await post<{ id: number; questions: string }>(`/api/visits/for/${goal.id}`, {})
+      const all = [...new Set([...page.questions.split("\n"), ...some.map((q) => q.question)])].filter(Boolean)
+      await post(`/api/visits/${page.id}`, { questions: all.join("\n").slice(0, 5000) }, "PUT")
+      toast.success(`Added to your visit on ${whenOf(goal)}`)
+      shared!.open({ id: goal.id })
+      return
+    }
     const v = await post<{ id: number }>("/api/visits", { doctor, story: asStory(about, some).slice(0, 10000), questions: some.map((q) => q.question).join("\n").slice(0, 5000) })
     openVisits(v.id)
   })
@@ -68,8 +81,17 @@ export function Questions({ url, body, kept, about, doctor = "", see, take, done
           })}
         </section>
       ))}
+      {list.length > 0 && coming.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2">
+          <label htmlFor={`${ids}-to`}>Ask them at</label>
+          <select id={`${ids}-to`} value={goal?.id ?? ""} onChange={(e) => setTo(e.target.value)} className="h-8 max-w-full min-w-0 rounded-lg border border-input bg-background px-2 text-sm">
+            {coming.map((r) => <option key={r.id} value={r.id}>{[whenOf(r), r.doctor || r.title].join(", ")}</option>)}
+            <option value="">Another visit</option>
+          </select>
+        </div>
+      )}
       <div className="flex flex-wrap items-center gap-2">
-        {list.length > 0 && <Button size="sm" disabled={!some.length || !!busy} onClick={put}>{take ? "Add these" : "Prepare a visit with these"}</Button>}
+        {list.length > 0 && <Button size="sm" disabled={!some.length || !!busy} onClick={put}>{take ? "Add these" : goal ? "Add to that visit" : "Prepare a visit with these"}</Button>}
         <Button size="sm" variant={list.length ? "ghost" : "default"} disabled={!!busy} onClick={ask}>
           {busy === "ask" ? <Loader2Icon className="animate-spin" /> : <SparklesIcon />} {busy === "ask" ? "The AI is reading, this can take a minute or more" : got ? "Ask again" : "Find questions to ask"}
         </Button>

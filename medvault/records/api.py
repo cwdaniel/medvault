@@ -22,6 +22,7 @@ import shutil
 import time
 import uuid
 import zipfile
+from datetime import date
 from pathlib import Path, PurePosixPath
 
 import requests
@@ -33,7 +34,7 @@ from .. import db, importer, jobs, ollama_client, uploads
 from ..compare.report_pdf import safe_filename
 from ..profiles import store as profile_store
 from ..profiles.guard import Viewer, current_profile, found, viewer
-from . import ccda, pages, providers, public, questions, reader, store, watch
+from . import ccda, ics, pages, providers, public, questions, reader, store, watch
 
 log = logging.getLogger("medvault.records")
 router = APIRouter(prefix="/api/records")
@@ -42,7 +43,8 @@ MAX_TEXT = {"body": 200000}         # the others: 300
 MAX_MEMBER = 200 * 1024 * 1024      # of one document in a ZIP
 MEASURES = ("value", "unit", "range", "flag", "panel")
 TYPES = {"pdf": "application/pdf", "jpg": "image/jpeg", "png": "image/png", "txt": "text/plain; charset=utf-8",
-         "xml": "text/plain; charset=utf-8"}
+         "xml": "text/plain; charset=utf-8", "ics": "text/plain; charset=utf-8"}
+READS = {"xml": ccda.read, "ics": ics.read}
 
 
 # ---- files ---------------------------------------------------------------------------------------
@@ -75,6 +77,8 @@ def _sniff(head, name):
         return "png"
     if head[128:132] == b"DICM":
         return "scan"
+    if head.lstrip(b"\xef\xbb\xbf \r\n\t").startswith(b"BEGIN:VCALENDAR"):
+        return "ics"
     if head.lstrip(b"\xef\xbb\xbf \r\n\t").startswith(b"<"):
         return "xml"
     return "txt" if name.lower().endswith((".txt", ".md")) else None
@@ -145,10 +149,10 @@ def _store(files, pid, anyway):
     read = []
     for name, kind, content in files:
         try:
-            read.append((name, kind, content, ccda.read(content) if kind == "xml" else None))
+            read.append((name, kind, content, READS[kind](content) if kind in READS else None))
         except ccda.NotASummary as e:
             if len(files) == 1:
-                raise HTTPException(400, "This isn't a health summary MedVault can read") from e
+                raise HTTPException(400, "There's no appointment in this file" if kind == "ics" else "This isn't a health summary MedVault can read") from e
             log.warning("a summary couldn't be read: %s", e.__cause__ or "not one")
     if not anyway:
         _is_theirs([doc for *_, doc in read if doc], pid)
@@ -156,9 +160,13 @@ def _store(files, pid, anyway):
         sha = hashlib.sha256(content).hexdigest()
         if doc:
             def keep(c, fid, doc=doc):
+                old = store.outdated(c, pid, doc["plans"])
                 for r in doc["records"]:
+                    if old and r["data"].get("planned"):
+                        continue
                     # only of these lists a newer one replaces an older one
                     store.add(c, pid, r, fid, asof=doc["date"] if r["kind"] in store.INFO else "")
+                store.settle(c, pid, None if old else doc["plans"])
                 for name, more in doc["providers"].items():
                     providers.keep(c, pid, name, **more)
             title = " · ".join(x for x in (doc["title"], doc["date"]) if x)
@@ -265,6 +273,8 @@ def create(body: dict = Body(...), pid: int = Depends(current_profile)):
     if not texts["title"]:
         raise HTTPException(400, "Give it a name")
     data, now = _measures(body) or {}, time.time()
+    if kind == "visit" and texts["date"] > date.today().isoformat():
+        data["planned"] = True
     rid = found(db.insert_for_profile("records", {
         **texts, "profile_id": pid, "kind": kind, "data": "{}", "by_ai": 0, "edited": 1, "asof": "",
         "key": f"typed|{uuid.uuid4().hex}", "created_at": now, "updated_at": now}))
@@ -296,7 +306,12 @@ def _propose(pid, **about):
 
 @router.post("/questions")
 def questions_about(body: dict = Body(...), pid: int = Depends(current_profile)):
-    ids = body.get("record_ids")
+    """About these results, or about what there is from one doctor: {record_ids} or {doctor}."""
+    ids, doctor = body.get("record_ids"), body.get("doctor")
+    if isinstance(doctor, str) and ids is None:
+        ids = questions.of_doctor(pid, doctor)
+        if not ids:
+            raise HTTPException(400, "There is nothing from this doctor in the records yet")
     if not isinstance(ids, list) or not 0 < len(ids) <= 40 or not all(type(i) is int for i in ids):
         raise HTTPException(400, "Pick up to 40 results")
     return {"list": _propose(pid, ids=ids)}

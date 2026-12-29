@@ -9,6 +9,7 @@ import string
 import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from datetime import date
 
 import requests
 
@@ -132,21 +133,25 @@ def tidy(c, pid):
 
 def listed(pid):
     """Everybody in this person's records and on their care team: the care team first, then who was seen last. ids: the records they are in."""
-    out = {}
+    out, today = {}, date.today().isoformat()
     for r in db.rows("SELECT id, doctor, place, kind, date, json_extract(data, '$.with') AS others FROM records WHERE profile_id=? AND doctor<>'' "
                      "ORDER BY date DESC, id DESC", (pid,)):
         for name in _names(r):
             who = person(name)
             if not who:
                 continue
-            p = out.setdefault(who["key"], {"key": who["key"], "name": name, "places": [], "records": 0, "visits": 0, "last": r["date"], "ids": [], "names": []})
+            p = out.setdefault(who["key"], {"key": who["key"], "name": name, "places": [], "records": 0, "visits": 0, "last": "", "ids": [], "names": []})
             if name not in p["names"]:
                 p["names"].append(name)
+            if r["date"] > today:
+                p["next"] = r["date"]       # the last one that gets here is the soonest
+            else:
+                p["last"] = p["last"] or r["date"]
             if r["id"] in p["ids"][-1:]:
                 continue
             p["ids"].append(r["id"])
             p["records"] += 1
-            p["visits"] += r["kind"] == "visit"
+            p["visits"] += r["kind"] == "visit" and r["date"] <= today
             if (len(who["letters"]), len(name)) > (len(person(p["name"])["letters"]), len(p["name"])):
                 p["name"] = name
             if r["place"] and r["place"] not in p["places"]:

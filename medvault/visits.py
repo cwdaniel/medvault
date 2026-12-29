@@ -64,8 +64,21 @@ HEALTH = (("conditions", "Conditions"), ("medications", "Medications"), ("allerg
 ALWAYS = ("medications", "allergies")     # a doctor has to see it if these are blank
 
 
+# the day of a visit in the health records is the one that counts: the hospital may have moved it
+_SQL = "SELECT v.*, r.date AS moved FROM visits v LEFT JOIN records r ON r.id=v.record_id AND r.profile_id=v.profile_id "
+
+
+def _row(v):
+    moved = v.pop("moved") or ""
+    return {**v, "visit_date": moved if len(moved) == 10 else v["visit_date"], "answers": json.loads(v["answers"] or "{}")}
+
+
+def _lines(text):
+    return [x.strip() for x in (text or "").split("\n") if x.strip()]
+
+
 def _get(visit_id):
-    v = found(db.one("SELECT * FROM visits WHERE id=?", (visit_id,)))
+    v = _row(found(db.one(f"{_SQL} WHERE v.id=?", (visit_id,))))
     info = profile_store.get_info(v["profile_id"])
     v["health"] = [{"label": label, "value": info[k]} for k, label in HEALTH if info[k] or k in ALWAYS]
     return v
@@ -82,6 +95,11 @@ def _texts(body):
             if len(v) > (MAX_STORY if k == "story" else MAX_FIELD):
                 raise HTTPException(400, "That's too long")
             out[k] = v
+    if "answers" in body:
+        a = body["answers"]
+        if not isinstance(a, dict) or len(a) > 200 or not all(isinstance(x, str) and len(x) <= MAX_FIELD for x in [*a, *a.values()]):
+            raise HTTPException(400, "answers must be {question: answer}")
+        out["answers"] = json.dumps(a, ensure_ascii=False)
     return out
 
 
@@ -95,8 +113,31 @@ def _store(visit_id, values):
 
 @router.get("")
 def list_visits(pid: int = Depends(current_profile)):
-    return db.rows("SELECT id, doctor, visit_date, concern, substr(story, 1, 120) AS story, updated_at FROM visits "
-                   "WHERE profile_id=? ORDER BY id DESC", (pid,))
+    out = []
+    for v in map(_row, db.rows(f"{_SQL} WHERE v.profile_id=? ORDER BY v.id DESC", (pid,))):
+        asked = _lines(v["questions"])
+        out.append({**{k: v[k] for k in ("id", "doctor", "visit_date", "concern", "record_id", "updated_at")}, "story": (v["story"] or "")[:120],
+                    "first": asked[0] if asked else "", "questions": len(asked), "asked": len(v["answers"])})
+    return out
+
+
+@router.get("/for/{record_id}")
+def of_record(record_id: int):
+    """What was written for a visit in the health records: {page}, null if nothing was."""
+    v = db.one("SELECT id FROM visits WHERE record_id=? ORDER BY id", (record_id,))
+    return {"page": _get(v["id"]) if v else None}
+
+
+@router.post("/for/{record_id}")
+def for_record(record_id: int, pid: int = Depends(current_profile)):
+    """The page of that visit, a new one if there is none yet."""
+    page = of_record(record_id)["page"]
+    if page:
+        return page
+    r = found(db.one("SELECT date, doctor FROM records WHERE id=? AND kind='visit' AND profile_id=?", (record_id, pid)))
+    return _get(found(db.insert_for_profile("visits", {
+        **dict.fromkeys(TEXTS, ""), "doctor": r["doctor"], "visit_date": r["date"] if len(r["date"]) == 10 else "", "record_id": record_id,
+        "profile_id": pid, "created_at": time.time(), "updated_at": time.time()})))
 
 
 @router.post("")
@@ -129,10 +170,14 @@ def delete(visit_id: int):
 def write(visit_id: int):
     """Have the AI write the page anew from the story."""
     v = _get(visit_id)
-    if not v["story"].strip():
+    story = v["story"].strip()
+    asked = [q for q in _lines(v["questions"]) if q not in story]       # those that are only on the list stay
+    if asked:
+        story = f"{story}\n\nI want to ask:\n" .lstrip() + "\n".join(f"- {q}" for q in asked)
+    if not story:
         raise HTTPException(400, "Write down what's going on first")
     try:
-        page = write_page(v["story"], analysis.patient_context(v["profile_id"], full=False))
+        page = write_page(story, analysis.patient_context(v["profile_id"], full=False))
     except ollama_client.OllamaError as e:
         raise HTTPException(503, str(e)) from e
     _store(visit_id, page)

@@ -90,6 +90,34 @@ def add(c, pid, r, file_id=None, asof="", by_ai=False, link_id=None):
          json.dumps(data, ensure_ascii=False), int(by_ai), asof, key_of(r), now, now))
 
 
+def outdated(c, pid, plans):
+    """Whether a newer list of what is coming up is here already from the same hospital."""
+    newest = c.execute("SELECT MAX(MAX(COALESCE(json_extract(data, '$.listed'), ''), COALESCE(json_extract(data, '$.unlisted'), ''))) FROM records "
+                       "WHERE profile_id=? AND kind='visit' AND json_extract(data, '$.list')=?", (pid, plans["hospital"])).fetchone()[0] if plans else None
+    return bool(newest) and newest > plans["day"]
+
+
+def settle(c, pid, plans=None):
+    """After something has come in. A planned visit that has been gives way to what the hospital says about it, and the page
+    written for it moves along. plans: {hospital, day} of its newest list of what is coming up: what an older one had and this one
+    doesn't may have been moved or cancelled."""
+    today, since = date.today().isoformat(), (date.today() - timedelta(days=90)).isoformat()
+    if plans and plans["hospital"]:
+        mine = "profile_id=? AND kind='visit' AND date>=? AND json_extract(data, '$.list')=? AND json_extract(data, '$.listed')"
+        c.execute(f"UPDATE records SET data=json_set(data, '$.unlisted', ?) WHERE {mine}<?", (plans["day"], pid, today, plans["hospital"], plans["day"]))
+        c.execute(f"UPDATE records SET data=json_remove(data, '$.unlisted') WHERE {mine}>=?", (pid, today, plans["hospital"], plans["day"]))
+    been = [tuple(r) for r in c.execute("SELECT id, date, doctor, body, json_extract(data, '$.planned') IS NOT NULL AND json_extract(data, '$.visit') IS NULL FROM records "
+                                        "WHERE profile_id=? AND kind='visit' AND date BETWEEN ? AND ?", (pid, since, today))]
+    for id, day, doctor, body, planned in been:
+        if not planned or body:         # something was written there: it stays
+            continue
+        who = (providers.person(doctor) or {}).get("key")
+        real = [r[0] for r in been if r[1] == day and not r[4] and (not who or not r[2] or who == (providers.person(r[2]) or {}).get("key"))]
+        if len(real) == 1 and not c.execute("SELECT 1 FROM visits WHERE record_id=?", (real[0],)).fetchone():
+            c.execute("UPDATE visits SET record_id=? WHERE record_id=?", (real[0], id))
+            c.execute("DELETE FROM records WHERE id=?", (id,))
+
+
 def add_file(pid, name, kind, sha, content, *, text="", status="done", then=None):
     """Keep an original. then(c, its id) stores what is in it, in the same transaction. Returns its id, or None if
     the person has been deleted, or 0 if they have this very file already."""

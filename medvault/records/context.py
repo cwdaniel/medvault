@@ -1,5 +1,7 @@
 """What the local AI gets to know of somebody's health records: an overview in every chat, and what its tools look
 up. Each line says when it was, and whether only the AI has read it so far."""
+from datetime import date
+
 from .. import db
 from . import providers, store
 
@@ -25,7 +27,7 @@ def line(r, more=160):
     about = [d.get("what"), r["doctor"], r["place"], d.get("how"), d.get("reaction"), ", ".join(d.get("about") or []),
              "not current" if d.get("state") == "past" else "", UNCHECKED if r["by_ai"] else "",
              " ".join(r["body"].split())[:more]]
-    return f"[record {r['id']}] {r['date'] or 'no date'} {NAMES[r['kind']]}: {r['title']}" + "".join(f"; {x}" for x in about if x)
+    return f"[record {r['id']}] {r['date'] or 'no date'} {'Upcoming visit' if r['kind'] == 'visit' and r['date'] > date.today().isoformat() else NAMES[r['kind']]}: {r['title']}" + "".join(f"; {x}" for x in about if x)
 
 
 def overview(pid, max_chars=7000):

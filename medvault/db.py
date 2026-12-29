@@ -124,6 +124,8 @@ CREATE TABLE IF NOT EXISTS visits (          -- preparing for a doctor's visit, 
     questions     TEXT,
     hoping        TEXT,
     missing       TEXT,          -- what the doctor will ask and the story doesn't say (not printed)
+    record_id     INTEGER,       -- the visit in the health records this is for
+    answers       TEXT,          -- JSON {question: what the doctor said}: those that were asked
     created_at    REAL,
     updated_at    REAL
 );
@@ -417,6 +419,7 @@ def add_columns(c):
                          ("captures", CAPTURE_EXTRA_COLS),
                          ("chat_messages", CHAT_EXTRA_COLS),
                          ("upload_batches", (("job_id", "INTEGER"),)),
+                         ("visits", (("record_id", "INTEGER"), ("answers", "TEXT"))),
                          ("records", (("link_id", "INTEGER"), ("looked", "INTEGER DEFAULT 0")))):
         have = {r[1] for r in c.execute(f"PRAGMA table_info({table})")}
         for col, decl in extra:

@@ -222,8 +222,13 @@ since, reports, notes, medicines, and scans of that day. Every result and note a
 visit something belongs to. Where it doesn't, MedVault goes by the day, if only one visit fits, and marks it **same day**. For records
 fetched before MedVault asked for this, press **Check now** next to the hospital. Point at a doctor's name, or tap it, for a card about them.
 
+**Coming up** has the visits that are still ahead. Epic doesn't let a patient's app read appointments, so MedVault takes them from the health summary
+your hospital writes, if it lists them there and your MedVault is registered for it, and from summaries you add as files. For the others, press **Add an upcoming visit**,
+or add the calendar file (.ics) your portal offers for an appointment. Open one to collect notes and questions for it until the day. At the visit, tick what you
+asked and write down the answer. When the hospital reports the visit afterwards, your notes move to it.
+
 **What to ask about this visit** has the local AI read the visit with its notes and results, and propose questions, sorted by
-what shouldn't wait, what is for the next visit, and what a message is enough for. The ones you keep become a page under **Prepare for a visit**.
+what shouldn't wait, what is for the next visit, and what a message is enough for. The ones you keep go to an upcoming visit, or become a page under **Prepare for a visit**.
 The AI can sort them wrong: if something worries you, call.
 
 **Noticed in new results:** whenever results come in, MedVault compares them with the earlier ones and tells you in the app: "Noticed
@@ -264,7 +269,8 @@ plans, implants, pharmacy fills, referrals and more.
 page**. The AI only puts your words in order: main concern, details, what you tried, your questions. It
 also lists what the doctor will probably ask that you didn't mention, so you can answer that beforehand.
 Medications and allergies are copied from **Health info**, not written by the AI. Check the page, change
-what isn't right, and print it or save it as a PDF. **Add questions from an earlier visit** brings in what the AI finds to ask about a visit you had.
+what isn't right, and print it or save it as a PDF. Start typing a doctor's name to pick one from your records; any other name is fine too.
+**Let the AI find questions in my records** looks through your history with that doctor, or one earlier visit.
 
 **Viewer:**
 - Mouse wheel or arrow keys: move through slices/frames

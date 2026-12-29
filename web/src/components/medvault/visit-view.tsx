@@ -11,14 +11,12 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
 import { api, post } from "@/lib/api"
-import type { HealthRecord, Question, Records } from "@/lib/records-api"
 import { usePeople } from "./people"
 import { useMV } from "./store"
-import { aboutVisit, asStory, Questions } from "./visit-questions"
+import { DoctorField, useDoctors } from "./doctor-field"
+import { linesOf, QuestionList, Suggest, useSaving, withMore, type Change, type Page, type Texts } from "./visit-notes"
 
-type Texts = Record<"doctor" | "visit_date" | "story" | "concern" | "details" | "tried" | "also" | "questions" | "hoping" | "missing", string>
-type Visit = Texts & { id: number; health: { label: string; value: string }[] }
-type Row = Pick<Visit, "id" | "doctor" | "visit_date" | "concern" | "story">
+type Row = Pick<Page, "id" | "doctor" | "visit_date" | "concern" | "story"> & { first: string; questions: number; asked: number }
 
 const PAGE: { k: keyof Texts; label: string; hint?: string }[] = [
   { k: "concern", label: "Main concern" },
@@ -46,9 +44,10 @@ function VisitList({ open }: { open: (id: number) => void }) {
   const [rows, setRows] = React.useState<Row[] | null>(null)
   const [busy, setBusy] = React.useState(false)
   React.useEffect(() => { api<Row[]>("/api/visits").then(setRows).catch((e) => toast.error((e as Error).message)) }, [])
+  const today = new Date().toLocaleDateString("en-CA")
   const add = async () => {
     setBusy(true)
-    try { open((await post<Visit>("/api/visits", {})).id) } catch (e) { toast.error((e as Error).message); setBusy(false) }
+    try { open((await post<Page>("/api/visits", {})).id) } catch (e) { toast.error((e as Error).message); setBusy(false) }
   }
   return (
     <>
@@ -61,85 +60,39 @@ function VisitList({ open }: { open: (id: number) => void }) {
         </div>
         <Button onClick={add} disabled={busy}><PlusIcon /> New visit</Button>
       </div>
-      {rows?.map((v) => (
-        <button key={v.id} onClick={() => open(v.id)} className="grid gap-1 rounded-lg border bg-card p-3 text-left hover:bg-accent">
-          <span className="line-clamp-2 font-medium">{v.concern || v.story || "Not written yet"}</span>
-          <span className="text-xs text-muted-foreground">{[v.visit_date || "No date yet", v.doctor].filter(Boolean).join(" · ")}</span>
-        </button>
+      {[["Coming up", rows?.filter((v) => v.visit_date >= today).sort((a, b) => a.visit_date.localeCompare(b.visit_date))], ["Others", rows?.filter((v) => v.visit_date < today)] ].map(([title, some]) => !!some?.length && (
+        <React.Fragment key={title as string}>
+          {rows!.some((v) => v.visit_date >= today) && <h3 className="text-sm font-semibold text-muted-foreground">{title as string}</h3>}
+          {(some as Row[]).map((v) => (
+            <button key={v.id} onClick={() => open(v.id)} className="grid gap-1 rounded-lg border bg-card p-3 text-left hover:bg-accent">
+              <span className="line-clamp-2 font-medium">{v.concern || v.story || v.first || "Not written yet"}</span>
+              <span className="text-xs text-muted-foreground">{[v.visit_date || "No date yet", v.doctor, v.questions > 0 && `${v.questions} question${v.questions === 1 ? "" : "s"}${v.asked ? `, ${v.asked} asked` : ""}`].filter(Boolean).join(" · ")}</span>
+            </button>
+          ))}
+        </React.Fragment>
       ))}
       {rows && !rows.length && <p className="text-sm text-muted-foreground">No visits yet.</p>}
     </>
   )
 }
 
-/** What the AI finds to ask about a visit that was: the ones that are kept go into this page. */
-function FromEarlier({ doctor, add }: { doctor: string; add: (about: string, some: Question[]) => void }) {
-  const [all, setAll] = React.useState<HealthRecord[] | null>(null)
-  const [busy, setBusy] = React.useState(false)
-  const [id, setId] = React.useState("")
-  const load = async () => {
-    setBusy(true)
-    try { setAll((await api<Records>("/api/records")).records.filter((r) => r.kind === "visit").sort((a, b) => b.date.localeCompare(a.date))) }
-    catch (e) { toast.error((e as Error).message) } finally { setBusy(false) }
-  }
-  if (!all) return <Button variant="outline" className="justify-self-start" onClick={load} disabled={busy}>{busy && <Loader2Icon className="animate-spin" />} Add questions from an earlier visit</Button>
-  if (!all.length) return <p className="text-sm text-muted-foreground">There are no visits in Health records yet.</p>
-  const v = all.find((r) => String(r.id) === id)
-  const theirs = all.filter((r) => doctor.trim() && r.doctor.toLowerCase().includes(doctor.trim().toLowerCase()))
-  const option = (r: HealthRecord) => <option key={r.id} value={r.id}>{[r.date || "No date", r.title, r.doctor].filter(Boolean).join(", ")}</option>
-  return (
-    <section className="grid gap-3 rounded-lg border bg-card p-3">
-      <div className="grid gap-1.5">
-        <Label htmlFor="mv-visit-earlier">Questions from an earlier visit</Label>
-        <select id="mv-visit-earlier" value={id} onChange={(e) => setId(e.target.value)} className="h-8 w-full min-w-0 rounded-lg border border-input bg-background px-2 text-sm">
-          <option value="">Pick the visit</option>
-          {theirs.length > 0 && <optgroup label={`With ${doctor.trim()}`}>{theirs.map(option)}</optgroup>}
-          <optgroup label={theirs.length ? "Others" : "All visits"}>{all.filter((r) => !theirs.includes(r)).map(option)}</optgroup>
-        </select>
-      </div>
-      {v && <Questions key={v.id} url={`/api/records/${v.id}/questions`} kept={v.data.questions} about={aboutVisit(v)} take={(some) => { add(aboutVisit(v), some); setId("") }} />}
-    </section>
-  )
-}
-
 function VisitEditor({ id, back }: { id: number; back: () => void }) {
   const { dialog, setDialog } = useMV()
-  const [v, setV] = React.useState<Visit | null>(null)
+  const [v, setV] = React.useState<Page | null>(null)
   const [busy, setBusy] = React.useState(false)
   const [answers, setAnswers] = React.useState<Record<string, string>>({})
+  const doctors = useDoctors()
   const url = `/api/visits/${id}`
 
-  // what was typed and isn't saved yet; saves go one after the other, so an older one never wins
-  const waiting = React.useRef<Partial<Texts>>({})
-  const timer = React.useRef<ReturnType<typeof setTimeout>>(undefined)
-  const saving = React.useRef<Promise<unknown>>(Promise.resolve())
-  const save = React.useCallback(() => {
-    clearTimeout(timer.current)
-    const texts = waiting.current
-    waiting.current = {}
-    if (Object.keys(texts).length) {
-      saving.current = saving.current.catch(() => {}).then(() => post(url, texts, "PUT")).catch((e) => {
-        waiting.current = { ...texts, ...waiting.current }
-        throw e
-      })
-    }
-    return saving.current
-  }, [url])
-  const saveNow = React.useCallback(() => { save().catch((e) => toast.error(`Not saved: ${(e as Error).message}`)) }, [save])
-  const set = (texts: Partial<Texts>) => {
-    setV((o) => o && { ...o, ...texts })
-    waiting.current = { ...waiting.current, ...texts }
-    clearTimeout(timer.current)
-    timer.current = setTimeout(saveNow, 800)
-  }
-  React.useEffect(() => saveNow, [saveNow])     // leaving the page saves the rest
+  const { later, now: save, forget } = useSaving((texts) => post(url, texts, "PUT"))
+  const set = (texts: Change) => { setV((o) => o && { ...o, ...texts }); later(texts) }
 
   // again when the Health info window closes, for what was changed there
   const inHealth = dialog === "profile"
   React.useEffect(() => {
     if (inHealth) return
     let alive = true
-    api<Visit>(url).then((r) => alive && setV((o) => (o ? { ...o, health: r.health } : r)))
+    api<Page>(url).then((r) => alive && setV((o) => (o ? { ...o, health: r.health } : r)))
       .catch((e) => { if (alive) { toast.error((e as Error).message); back() } })
     return () => { alive = false }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -151,7 +104,7 @@ function VisitEditor({ id, back }: { id: number; back: () => void }) {
     const told = v.missing.split("\n").filter((q) => answers[q]?.trim()).map((q) => `${q} ${answers[q].trim()}`)
     if (told.length) set({ story: [v.story.trim(), ...told].join("\n") })
     setBusy(true)
-    try { await save(); setV(await post<Visit>(`${url}/write`, {})); setAnswers({}) }
+    try { await save(); setV(await post<Page>(`${url}/write`, {})); setAnswers({}) }
     catch (e) { toast.error((e as Error).message) }
     finally { setBusy(false) }
   }
@@ -161,9 +114,8 @@ function VisitEditor({ id, back }: { id: number; back: () => void }) {
     catch (e) { tab?.close(); toast.error((e as Error).message) }
   }
   const remove = async () => {
-    if (!window.confirm("Delete this visit?")) return
-    waiting.current = {}
-    clearTimeout(timer.current)
+    if (!window.confirm("Delete this page, with its questions and answers?")) return
+    forget()
     try { await api(url, { method: "DELETE" }); back() } catch (e) { toast.error((e as Error).message) }
   }
   const written = PAGE.some(({ k }) => v[k].trim())
@@ -180,11 +132,11 @@ function VisitEditor({ id, back }: { id: number; back: () => void }) {
       <div className="grid gap-3 sm:grid-cols-2">
         <div className="grid gap-1.5">
           <Label htmlFor="mv-visit-doctor">Doctor</Label>
-          <Input id="mv-visit-doctor" value={v.doctor} maxLength={200} placeholder="Optional" onChange={(e) => set({ doctor: e.target.value })} />
+          <DoctorField id="mv-visit-doctor" value={v.doctor} onChange={(doctor) => set({ doctor })} doctors={doctors} />
         </div>
-        <div className="grid gap-1.5">
+        <div className="grid content-start gap-1.5">
           <Label htmlFor="mv-visit-date">Date</Label>
-          <Input id="mv-visit-date" type="date" value={v.visit_date} onChange={(e) => set({ visit_date: e.target.value })} />
+          <Input id="mv-visit-date" type="date" disabled={v.record_id != null && !!v.visit_date} title={v.record_id != null ? "From the visit in Health records" : undefined} value={v.visit_date} onChange={(e) => set({ visit_date: e.target.value })} />
         </div>
       </div>
 
@@ -198,11 +150,7 @@ function VisitEditor({ id, back }: { id: number; back: () => void }) {
         </p>
       </div>
 
-      <FromEarlier doctor={v.doctor} add={(about, some) => {
-        set({ story: [v.story.trim(), asStory(about, some)].filter(Boolean).join("\n\n").slice(0, 10000),
-          questions: [v.questions.trim(), ...some.map((q) => q.question)].filter(Boolean).join("\n").slice(0, 5000) })
-        toast.success(some.length === 1 ? "Added the question" : `Added ${some.length} questions`)
-      }} />
+      <Suggest doctor={v.doctor} doctors={doctors} add={(some) => set({ questions: withMore(v.questions, some) })} />
 
       {missing.length > 0 && (
         <section className="grid gap-3 rounded-lg border border-dashed p-3">
@@ -221,7 +169,7 @@ function VisitEditor({ id, back }: { id: number; back: () => void }) {
       )}
 
       <div className="flex flex-wrap items-center gap-3">
-        <Button onClick={write} disabled={busy || !v.story.trim()} variant={written ? "outline" : "default"}>
+        <Button onClick={write} disabled={busy || (!v.story.trim() && !v.questions.trim())} variant={written ? "outline" : "default"}>
           {busy ? <Loader2Icon className="animate-spin" /> : <SparklesIcon />}
           {busy ? "Writing the page…" : written ? "Write the page again" : "Write the page"}
         </Button>
@@ -254,6 +202,13 @@ function VisitEditor({ id, back }: { id: number; back: () => void }) {
               ))}
             </dl>
           </div>
+        </section>
+      )}
+
+      {(linesOf(v.questions).length > 0 || Object.keys(v.answers).length > 0) && (
+        <section className="grid gap-3 rounded-lg border bg-card p-4">
+          <h3 className="font-semibold">At the visit</h3>
+          <QuestionList page={v} set={set} />
         </section>
       )}
     </>

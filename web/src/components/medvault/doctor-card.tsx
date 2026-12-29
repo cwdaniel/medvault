@@ -76,7 +76,7 @@ function Who({ p, go }: { p: Provider; go: () => void }) {
       {phone && line(PhoneIcon, <a href={`tel:${phone}`} className="hover:underline">{phone}</a>)}
       {p.profile?.emails?.[0] && line(MailIcon, <a href={`mailto:${p.profile.emails[0]}`} className="break-all hover:underline">{p.profile.emails[0]}</a>)}
       {address && line(MapPinIcon, <Out to={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(address)}`}>{address}</Out>)}
-      <p className="text-xs text-muted-foreground">{[p.visits > 0 && `${p.visits} visit${p.visits === 1 ? "" : "s"}`, `in ${p.records} record${p.records === 1 ? "" : "s"}`, p.last && `last ${p.last}`].filter(Boolean).join(" · ")}</p>
+      <p className="text-xs text-muted-foreground">{[p.visits > 0 && `${p.visits} visit${p.visits === 1 ? "" : "s"}`, `in ${p.records} record${p.records === 1 ? "" : "s"}`, p.last && `last ${p.last}`, p.next && `next ${p.next}`].filter(Boolean).join(" · ")}</p>
       {p.source === "name" && <p className="text-xs text-muted-foreground">Details found by name. Check that it&apos;s them.</p>}
       {!specialty && !p.profile?.photo && <p className="text-muted-foreground">No details looked up yet.</p>}
       <Button size="sm" variant="outline" className="justify-self-start" onClick={go}>{specialty || p.profile?.photo ? "Everything about them" : "Look them up"}</Button>

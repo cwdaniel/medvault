@@ -17,10 +17,14 @@ export const ICON: Partial<Record<RecordKind, React.ComponentType<{ className?: 
 }
 export const outside = (r: HealthRecord) => !!r.data.flag && r.data.flag !== "normal"
 export const count = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString()} ${n === 1 ? one : many}`
+/** still to come, or today */
+export const isUpcoming = (r: HealthRecord) => r.kind === "visit" && r.date.length === 10 && r.date >= new Date().toLocaleDateString("en-CA")
+/** "Fri, Jan 15, 2027, 2:30 PM" */
+export const whenOf = (r: HealthRecord) => new Date(`${r.date}T${r.data.time || "12:00"}`).toLocaleString([], { weekday: "short", year: "numeric", month: "short", day: "numeric", ...(r.data.time ? { hour: "numeric", minute: "2-digit" } : {}) })
 export const failed = (e: unknown) => { toast.error((e as Error).message) }
 
 /** plain: of a visit its record, to change it, instead of its page */
-export type Open = { id: number; plain?: boolean } | { add: RecordKind } | null
+export type Open = { id: number; plain?: boolean } | { add: RecordKind; upcoming?: boolean } | null
 export type Test = Omit<Records["tests"][number], "points" | "plot"> & { key: string; rows: HealthRecord[]; plot: HealthRecord[] }
 
 type Shared = {

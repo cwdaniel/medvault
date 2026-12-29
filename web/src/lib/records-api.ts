@@ -25,6 +25,8 @@ export type HealthRecord = {
     with?: string[]
     /** the hospital's own number of the visit; the last day of a longer one */
     visit?: string; until?: string
+    /** of a visit to come: "14:30"; the day of the hospital's newest list, when this one wasn't on it any more */
+    time?: string; planned?: boolean; unlisted?: string
     /** what the AI proposed to ask about this visit */
     questions?: { day: string; list: Question[] }
     /** what had changed when it came in */
@@ -84,6 +86,8 @@ export type PublicRecord = {
 }
 export type Provider = Partial<Listing> & {
   key: string; name: string; places: string[]; records: number; visits: number
+  /** the next visit with them */
+  next?: string
   /** every way it is written in the records */
   names: string[]
   /** the records they are in */

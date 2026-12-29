@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import requests
 
-from ..records import providers, store
+from ..records import ccda, providers, store
 from ..records.ccda import FLAGS, LONG, _unit
 from . import extras
 from .epic import Refused, SignInAgain
@@ -108,7 +108,7 @@ class Reader:
 
     def __init__(self, server, place, zone_name="", known=(), tell=lambda what: None, doctors=()):
         self.server, self.place, self.zone, self.known, self.tell = server, place, zone(zone_name), set(known), tell
-        self.records, self.missed = [], []
+        self.records, self.missed, self.plans = [], [], None
         self.met, self.doctors, self.providers = {}, set(doctors), {}      # a doctor's name -> their number here; what the hospital says about them
 
     def everything(self):
@@ -127,6 +127,7 @@ class Reader:
         if len(self.missed) == len(steps):
             raise Refused("The hospital's server didn't share anything. Connect again, and allow MedVault everything on its list.")
         self.extras()
+        self.upcoming()
         self.directory()
         return self.records
 
@@ -262,6 +263,23 @@ class Reader:
                     data = base64.b64decode(a["data"]) if a.get("data") else self.server.document(a["url"]) if a.get("url") else b""
                     return plain(data, wanted)
         return ""
+
+    def upcoming(self):
+        """Epic doesn't let a patient's app read the appointments. The summary it writes lists them, if the app may read that one."""
+        self.tell("Looking for upcoming visits")
+        for how in ({"type": "http://loinc.org|34133-9"}, {"category": "summary-document"}):
+            try:
+                for d in self.server.search("DocumentReference", **how):
+                    a = next((c["attachment"] for c in d.get("content") or [] if "xml" in str((c.get("attachment") or {}).get("contentType"))), None)
+                    if a:
+                        doc = ccda.read(base64.b64decode(a["data"]) if a.get("data") else self.server.document(a["url"]))
+                        self.records += [r for r in doc["records"] if r["data"].get("planned")]
+                        self.plans = doc["plans"]
+                        return
+            except SignInAgain:
+                raise
+            except (Refused, ccda.NotASummary, KeyError) as e:
+                log.info("upcoming visits: %s", e)
 
     def notes(self):
         all_ = [n for n in self.server.search("DocumentReference", category="clinical-note")
