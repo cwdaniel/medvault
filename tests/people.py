@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 from PIL import Image
 
 from helpers import phantom, write_series
-from medvault import app as medapp, config, db, meshes, synthseg, uploads, visits, volume3d
+from medvault import app as medapp, config, db, meshes, pains, synthseg, uploads, visits, volume3d
 from medvault.auth import sessions
 from medvault.compare import prepare, store as compare_store
 from medvault.measure import api as measure_api
@@ -51,7 +51,7 @@ def number_from(first):
     """Every kind of record gets numbers of its own from here on (reports from first + 100, items
     from first + 200 ...), so a number looked up as the wrong kind of record finds nothing."""
     tables = ("profiles", "reports", "report_items", "compare_sets", "tags", "measurements",
-              "saved_views", "captures", "chats", "jobs", "profile_shares", "visits", "records", "record_files",
+              "saved_views", "captures", "chats", "jobs", "profile_shares", "visits", "pains", "records", "record_files",
               "mychart_links")
     with db.conn() as c:
         for n, table in enumerate(tables):
@@ -124,6 +124,7 @@ def seed_profile(login_id, word, shared_with=None):
     v["report_item"] = compare_store.add_item(v["report"], kind="tag", tag_id=v["tag"], note=word)
     v["chat"] = db.save_turn(pid, None, [("user", f"{word} question", 1.0, None),
                                          ("assistant", f"{word} answer", 2.0, None)])
+    v["pain"] = pains.add({"figure": "female", "region": "knee_front_r", "note": f"{word} pain"}, pid)["id"]
     v["visit"] = visits.create({k: f"{word} {k}" for k in visits.TEXTS}, pid)["id"]
     def keep(c, fid):
         record_store.add(c, pid, {"kind": "visit", "title": f"{word} visit", "date": "2025-01-01", "doctor": word, "place": word,

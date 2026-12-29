@@ -84,7 +84,7 @@ TOOLS = [
     _tool("look_at_image", "Ask the picture model (MedGemma) what it sees on the image shown (or a given one). "
           "An impression of the picture, not a measurement.",
           {"question": {"type": "string"}, "image_index": {"type": "integer"}}, ["question"]),
-    _tool("patient_records", "An overview: the patient's health profile, their latest lab results, newest visits and "
+    _tool("patient_records", "An overview: the patient's health profile, where it hurts now, their latest lab results, newest visits and "
           "reports, and every exam's details and AI summary."),
     _tool("lab_results", "Lab results and measurements such as blood pressure. With a name: every result of that test "
           "over time. Without: the latest result of every test, those outside their range first.",

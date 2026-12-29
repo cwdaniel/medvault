@@ -11,10 +11,10 @@ from fastapi import APIRouter, Body, Depends, HTTPException
 from fastapi.responses import Response
 from reportlab.lib.pagesizes import letter
 from reportlab.lib.units import inch
-from reportlab.platypus import Paragraph, SimpleDocTemplate
+from reportlab.platypus import Paragraph, SimpleDocTemplate, Table
 
-from . import analysis, db, ollama_client
-from .compare.report_pdf import H1, H2, MARGIN, SMALL, _p, fmt_date, safe_filename
+from . import analysis, db, ollama_client, pains
+from .compare.report_pdf import H1, H2, MARGIN, SMALL, WIDTH, _p, fmt_date, safe_filename
 from .profiles import store as profile_store
 from .profiles.guard import current_profile, found
 
@@ -70,7 +70,8 @@ _SQL = "SELECT v.*, r.date AS moved FROM visits v LEFT JOIN records r ON r.id=v.
 
 def _row(v):
     moved = v.pop("moved") or ""
-    return {**v, "visit_date": moved if len(moved) == 10 else v["visit_date"], "answers": json.loads(v["answers"] or "{}")}
+    return {**v, "visit_date": moved if len(moved) == 10 else v["visit_date"], "answers": json.loads(v["answers"] or "{}"),
+            "with_pains": bool(v["with_pains"])}
 
 
 def _lines(text):
@@ -81,6 +82,7 @@ def _get(visit_id):
     v = _row(found(db.one(f"{_SQL} WHERE v.id=?", (visit_id,))))
     info = profile_store.get_info(v["profile_id"])
     v["health"] = [{"label": label, "value": info[k]} for k, label in HEALTH if info[k] or k in ALWAYS]
+    v["pains"] = pains.current(v["profile_id"])
     return v
 
 
@@ -95,6 +97,8 @@ def _texts(body):
             if len(v) > (MAX_STORY if k == "story" else MAX_FIELD):
                 raise HTTPException(400, "That's too long")
             out[k] = v
+    if "with_pains" in body:
+        out["with_pains"] = int(bool(body["with_pains"]))
     if "answers" in body:
         a = body["answers"]
         if not isinstance(a, dict) or len(a) > 200 or not all(isinstance(x, str) and len(x) <= MAX_FIELD for x in [*a, *a.values()]):
@@ -174,6 +178,8 @@ def write(visit_id: int):
     asked = [q for q in _lines(v["questions"]) if q not in story]       # those that are only on the list stay
     if asked:
         story = f"{story}\n\nI want to ask:\n" .lstrip() + "\n".join(f"- {q}" for q in asked)
+    if v["with_pains"] and v["pains"]:
+        story = f"{story}\n\nWhere it hurts, as they marked it on a figure of the body (their own left and right):\n".lstrip() + "\n".join(f"- {p['text']}" for p in v["pains"])
     if not story:
         raise HTTPException(400, "Write down what's going on first")
     try:
@@ -231,6 +237,11 @@ def build_pdf(v, name, info):
         for n, x in enumerate(lines, 1):
             story.append(_p(f"{n}. {x}" if numbered else f"• {x}" if bullets else x))
     part("Main concern", v["concern"], bullets=False)
+    if v["with_pains"] and v["pains"]:
+        story.append(Paragraph("Where it hurts", H2))
+        body = pains.chart(v["pains"], pains.figure_of(v["profile_id"], v["pains"]), 3.1 * inch)
+        story.append(Table([[body, [_p(f"{n}. {p['text']}") for n, p in enumerate(v["pains"], 1)]]], colWidths=[body.width + 8, WIDTH - body.width - 8],
+                           style=[("VALIGN", (0, 0), (-1, -1), "TOP"), ("LEFTPADDING", (0, 0), (0, 0), 0)]))
     part("Details", v["details"])
     part("Already tried", v["tried"])
     part("Also to discuss", v["also"])

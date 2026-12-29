@@ -12,6 +12,7 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
 import { api, post } from "@/lib/api"
+import type { Pain } from "@/lib/pains-api"
 import type { HealthRecord, Question, Records } from "@/lib/records-api"
 import { useDoctors, type Doctors } from "./doctor-field"
 import { useMV } from "./store"
@@ -19,8 +20,10 @@ import { aboutVisit, Questions } from "./visit-questions"
 
 export type Texts = Record<"doctor" | "visit_date" | "story" | "concern" | "details" | "tried" | "also" | "questions" | "hoping" | "missing", string>
 /** answers: of the questions that were asked, what the doctor said */
-export type Page = Texts & { id: number; record_id: number | null; answers: Record<string, string>; health: { label: string; value: string }[] }
-export type Change = Partial<Texts & Pick<Page, "answers">>
+export type Page = Texts & { id: number; record_id: number | null; answers: Record<string, string>; health: { label: string; value: string }[]
+  /** where it hurts now, and whether that is on the page */
+  pains: Pain[]; with_pains: boolean }
+export type Change = Partial<Texts & Pick<Page, "answers" | "with_pains">>
 
 const notSaved = (e: unknown) => toast.error(`Not saved: ${(e as Error).message}`)
 export const linesOf = (text: string) => text.split("\n").map((x) => x.trim()).filter(Boolean)

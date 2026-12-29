@@ -27,6 +27,7 @@ _PROFILE_OF = {
     "compare_set": "SELECT profile_id FROM compare_sets WHERE id=?",
     "chat": "SELECT profile_id FROM chats WHERE id=?",
     "visit": "SELECT profile_id FROM visits WHERE id=?",
+    "pain": "SELECT profile_id FROM pains WHERE id=?",
     "record": "SELECT profile_id FROM records WHERE id=?",
     "record_file": "SELECT profile_id FROM record_files WHERE id=?",
     "mychart_link": "SELECT profile_id FROM mychart_links WHERE id=?",

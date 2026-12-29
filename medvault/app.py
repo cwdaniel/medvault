@@ -7,7 +7,7 @@ from fastapi import Body, Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import (analysis, config, db, folders, imaging, jobs, ollama_client, synthseg, uploads, visits, volume3d,
+from . import (analysis, config, db, folders, imaging, jobs, ollama_client, pains, synthseg, uploads, visits, volume3d,
                volume3d_api)
 from .assistant import agent as assistant_agent, api as assistant_api
 from .assistant.api import chat_refused
@@ -395,6 +395,7 @@ app.include_router(measure_api.router)
 app.include_router(views_api.router)
 app.include_router(uploads.router)
 app.include_router(visits.router)
+app.include_router(pains.router)
 app.include_router(records_api.router)
 app.include_router(mychart_api.router)
 app.include_router(profiles_api.router)

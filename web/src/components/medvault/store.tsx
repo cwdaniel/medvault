@@ -21,7 +21,7 @@ export type View =
   | { kind: "empty" } | { kind: "study" } | { kind: "chat" }
   | { kind: "compare"; setId?: number } | { kind: "report"; reportId?: number } | { kind: "questions" }
   | { kind: "visits"; visitId?: number }
-  | { kind: "records" }
+  | { kind: "records" } | { kind: "body" }
   | { kind: "appointment"; reportId: number }
   /** the three.js fly-through view of one series (#fly/<series uid>) */
   | { kind: "fly"; seriesUid: string }
@@ -80,6 +80,8 @@ type MV = {
   /** preparing for a doctor's visit: the list, or one of them */
   openVisits: (visitId?: number) => void
   openRecords: () => void
+  /** where it hurts */
+  openBody: () => void
   /** full-screen walkthrough of a report's tags (#appointment/<report id>) */
   openAppointment: (reportId: number) => void
   /** open the Fly view of a series; `init` = the NiiVue 3D view's Show only / map / cut, or a saved
@@ -275,6 +277,7 @@ export function MVProvider({ children }: { children: React.ReactNode }) {
   const openQuestions = React.useCallback(() => { dropApptHash(); setApptReturn(null); setView({ kind: "questions" }) }, [])
   const openVisits = React.useCallback((visitId?: number) => { dropApptHash(); setApptReturn(null); setView({ kind: "visits", visitId }) }, [])
   const openRecords = React.useCallback(() => { dropApptHash(); setApptReturn(null); setView({ kind: "records" }) }, [])
+  const openBody = React.useCallback(() => { dropApptHash(); setApptReturn(null); setView({ kind: "body" }) }, [])
   const openAppointment = React.useCallback((reportId: number) => {
     setApptReturn(null)
     setView({ kind: "appointment", reportId })
@@ -449,6 +452,7 @@ export function MVProvider({ children }: { children: React.ReactNode }) {
       if (h === "#chat") { started.current = true; openChat() }
       else if (h === "#questions") { started.current = true; openQuestions() }
       else if (h === "#records" || h.startsWith("#mychart?")) { started.current = true; openRecords() }
+      else if (h === "#body") { started.current = true; openBody() }
       else if (head === "visits") { started.current = true; openVisits(num(id)) }
       else if (head === "compare") { started.current = true; openCompare(num(id)) }
       else if (head === "report" || head === "reports") { started.current = true; openReport(num(id)) }
@@ -464,7 +468,7 @@ export function MVProvider({ children }: { children: React.ReactNode }) {
     window.addEventListener("hashchange", fromHash)
     queueMicrotask(fromHash)
     return () => window.removeEventListener("hashchange", fromHash)
-  }, [openChat, openCompare, openReport, openQuestions, openVisits, openRecords, openAppointment, openFly, openStudy, openSeries])
+  }, [openChat, openCompare, openReport, openQuestions, openVisits, openRecords, openBody, openAppointment, openFly, openStudy, openSeries])
   // otherwise start on Ask the AI (not straight into the newest scan); with no studies yet the
   // empty view's "Import a folder of scans" stays
   React.useEffect(() => {
@@ -476,7 +480,7 @@ export function MVProvider({ children }: { children: React.ReactNode }) {
   const value: MV = {
     status, studies, jobs, view, study, series, idx, preset, wl, overlay, marks, focusFid, tab, dialog,
     setIdx, setPreset, setWl, setOverlay, setMarks, setFocusFid, setTab, setDialog,
-    openStudy, openSeries, openChat, openCompare, openReport, openQuestions, openVisits, openRecords, openAppointment, openFly, flyInit, apptReturn, setApptReturn, compareTick, reloadSeries, reloadStudies, closeStudy,
+    openStudy, openSeries, openChat, openCompare, openReport, openQuestions, openVisits, openRecords, openBody, openAppointment, openFly, flyInit, apptReturn, setApptReturn, compareTick, reloadSeries, reloadStudies, closeStudy,
     tagFocus, setTagFocus, tagDraft, setTagDraft, want3d, setWant3d, tagTool, setTagTool, tagTick, bumpTags, openTag,
     measureTool, setMeasureTool, measureFocus, setMeasureFocus, measureTick, bumpMeasures, openMeasurement,
     assistant, assistantSend, assistantSelect, runOps, lastPoint, setLastPoint, in3d, setIn3d, viewerCmds, sendViewerCmd,

@@ -26,6 +26,11 @@ const FlyView = dynamic(() => import("@/components/medvault/fly-view").then((m) 
   loading: () => <div className="flex h-full items-center justify-center text-sm text-muted-foreground">Loading the fly-through view…</div>,
 })
 
+const BodyView = dynamic(() => import("@/components/medvault/body-view").then((m) => m.BodyView), {
+  ssr: false,
+  loading: () => <div className="flex h-full items-center justify-center text-sm text-muted-foreground">Loading the body…</div>,
+})
+
 function Main() {
   const { view, setDialog } = useMV()
   if (view.kind === "study") return <StudyView />
@@ -35,6 +40,7 @@ function Main() {
   if (view.kind === "questions") return <QuestionsView />
   if (view.kind === "visits") return <VisitView />
   if (view.kind === "records") return <RecordsView />
+  if (view.kind === "body") return <BodyView />
   if (view.kind === "fly") return <FlyView key={view.seriesUid} seriesUid={view.seriesUid} />
   if (view.kind === "appointment") return <AppointmentView key={view.reportId} reportId={view.reportId} />
   return (

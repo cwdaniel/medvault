@@ -3,7 +3,7 @@
 // Left navigation, adapted from shadcn's dashboard-01 block (inset sidebar).
 
 import * as React from "react"
-import { ClipboardListIcon, Columns2Icon, FileTextIcon, FolderHeartIcon, FolderOpenIcon, HeartPulseIcon, MessageCircleQuestionMarkIcon, MessageSquareTextIcon, ScanLineIcon, LoaderIcon, CircleAlertIcon, CheckIcon } from "lucide-react"
+import { ClipboardListIcon, Columns2Icon, FileTextIcon, FolderHeartIcon, FolderOpenIcon, HeartPulseIcon, MessageCircleQuestionMarkIcon, MessageSquareTextIcon, PersonStandingIcon, ScanLineIcon, LoaderIcon, CircleAlertIcon, CheckIcon } from "lucide-react"
 import {
   Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupContent, SidebarGroupLabel,
   SidebarHeader, SidebarMenu, SidebarMenuBadge, SidebarMenuButton, SidebarMenuItem, SidebarRail, useSidebar,
@@ -18,7 +18,7 @@ import { Account, PersonSwitcher } from "./people"
 import { useMV } from "./store"
 
 export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
-  const { studies, study, view, openStudy, openChat, openCompare, openReport, openQuestions, openVisits, openRecords, setDialog, jobs } = useMV()
+  const { studies, study, view, openStudy, openChat, openCompare, openReport, openQuestions, openVisits, openRecords, openBody, setDialog, jobs } = useMV()
   // on a phone the sidebar is a sheet over the page: close it once something is picked, or the
   // study / view that just opened stays hidden behind it
   const { isMobile, setOpenMobile } = useSidebar()
@@ -54,6 +54,12 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
                 </SidebarMenuButton>
                 {ready + noticed > 0 && <SidebarMenuBadge className={noticed ? "bg-info/15 text-info" : "bg-ok/15 text-ok"}
                   title={[noticed && `Changes in new results: ${noticed}`, ready && `Hospitals you can connect now: ${ready}`].filter(Boolean).join(". ")}>{ready + noticed}</SidebarMenuBadge>}
+              </SidebarMenuItem>
+              <SidebarMenuItem>
+                <SidebarMenuButton isActive={view.kind === "body"} onClick={go(openBody)}
+                  tooltip="Mark on a body where it hurts, for the doctor">
+                  <PersonStandingIcon /> <span>Where it hurts</span>
+                </SidebarMenuButton>
               </SidebarMenuItem>
               <SidebarMenuItem>
                 <SidebarMenuButton isActive={view.kind === "visits"} onClick={go(() => openVisits())}

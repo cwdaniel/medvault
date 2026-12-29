@@ -126,6 +126,23 @@ CREATE TABLE IF NOT EXISTS visits (          -- preparing for a doctor's visit, 
     missing       TEXT,          -- what the doctor will ask and the story doesn't say (not printed)
     record_id     INTEGER,       -- the visit in the health records this is for
     answers       TEXT,          -- JSON {question: what the doctor said}: those that were asked
+    with_pains    INTEGER DEFAULT 1,         -- where it hurts is on the page too
+    created_at    REAL,
+    updated_at    REAL
+);
+CREATE TABLE IF NOT EXISTS pains (           -- where it hurts, see pains.py
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    profile_id    INTEGER,
+    figure        TEXT,          -- male / female: the one it was marked on
+    region        TEXT,          -- the area, as in body/regions-*.json
+    spot          TEXT,          -- JSON {p: the point in metres, n: which way the skin faces}; NULL = the area as a whole
+    level         INTEGER,       -- 0 to 10
+    levels        TEXT,          -- JSON {day: level}: how that changed
+    types         TEXT,          -- JSON list: aching, sharp ...
+    since         TEXT,
+    often         TEXT,
+    note          TEXT,
+    ended         TEXT,          -- the day it was gone
     created_at    REAL,
     updated_at    REAL
 );
@@ -345,6 +362,7 @@ CREATE INDEX IF NOT EXISTS ix_jobs_profile ON jobs(profile_id);
 CREATE INDEX IF NOT EXISTS ix_shares_profile ON profile_shares(profile_id);
 CREATE INDEX IF NOT EXISTS ix_chats_profile ON chats(profile_id);
 CREATE INDEX IF NOT EXISTS ix_visits_profile ON visits(profile_id);
+CREATE INDEX IF NOT EXISTS ix_pains_profile ON pains(profile_id);
 CREATE INDEX IF NOT EXISTS ix_batches_profile ON upload_batches(profile_id);
 """
 
@@ -422,7 +440,7 @@ def add_columns(c):
                          ("captures", CAPTURE_EXTRA_COLS),
                          ("chat_messages", CHAT_EXTRA_COLS),
                          ("upload_batches", (("job_id", "INTEGER"),)),
-                         ("visits", (("record_id", "INTEGER"), ("answers", "TEXT"))),
+                         ("visits", (("record_id", "INTEGER"), ("answers", "TEXT"), ("with_pains", "INTEGER DEFAULT 1"))),
                          ("records", (("link_id", "INTEGER"), ("looked", "INTEGER DEFAULT 0"))),
                          ("record_files", (("record_id", "INTEGER"), ("src", "TEXT"))),
                          ("mychart_links", (("reads", "INTEGER DEFAULT 0"),))):

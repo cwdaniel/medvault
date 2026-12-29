@@ -17,6 +17,7 @@ opens them in one dashboard in your browser, and has AI look them over:
   from MyChart, or from downloads, PDFs and photos. The local AI reads them and answers questions about them.
 - **Prepare for a visit**: describe what's going on in your own words, and the local AI turns it
   into one page your doctor can read quickly.
+- **Where it hurts**: tap the spot on a body, say how strong it is and what it feels like. It is printed for the doctor as a numbered chart.
 - **For the whole family**: everybody has their own records, behind a login
   ([Keycloak](https://www.keycloak.org/)).
 
@@ -304,6 +305,21 @@ what isn't right, and print it or save it as a PDF. Start typing a doctor's name
 
 **Hide series** hides scouts/localizers and duplicate reformats so the AI skips them.
 **Print summary** prints the study's AI summary.
+
+### Where it hurts
+
+Open **Where it hurts** in the sidebar and tap the spot on the body, in 3D or on the flat chart from the front and the back. Say how strong
+it is, what it feels like, since when, and what makes it better or worse. When that changes, move the slider: MedVault keeps what it was on
+which day. **It's gone** takes a mark off the body and keeps it in the list.
+
+- **Prepare for a visit** prints the marks as a numbered chart with a line about each, and the AI uses them for the rest of the page. For a
+  visit about something else, untick **Put where it hurts on the page**.
+- **Ask the AI about it** looks in the records and scans for anything that has to do with it.
+- At the appointment, open it on a phone or tablet and use **Full screen** to show the doctor.
+
+Left and right are always the patient's own. The areas are practical zones to describe where it hurts, not exact anatomy, and no clinician has
+reviewed them. The figures are drawn by `tools/body-models/build.py`, which says what it needs at the top; its results are in `medvault/body` and
+`web/public/body`.
 
 ### What to expect
 

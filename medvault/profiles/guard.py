@@ -34,7 +34,7 @@ FILE_BODIES = {("PUT", "/api/uploads/{bid}/files"), ("POST", "/api/captures"), (
 # study under /api/studies/ and a series everywhere else:
 PATH = {"conv_id": "chat", "set_id": "compare_set", "rid": "report", "iid": "report_item",
         "mid": "measurement", "tag_id": "tag", "vid": "view", "cid": "capture", "bid": "upload",
-        "job_id": "job", "visit_id": "visit", "record_id": "record", "file_id": "record_file",
+        "job_id": "job", "visit_id": "visit", "pain_id": "pain", "record_id": "record", "file_id": "record_file",
         "link_id": "mychart_link", "pid": "profile", "share_id": "share"}
 # In the query, at the top of a JSON body, and in the body's "context" (what is on screen):
 FIELDS = {"study_uid": "study", "series_uid": "series", "series": "series", "earlier": "series",

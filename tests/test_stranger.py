@@ -42,7 +42,7 @@ def _ask(names, **parts):
 
 
 IDS = ("profile", "study", "series", "old_study", "old_series", "compare_set", "tag", "measurement",
-       "view", "capture", "report", "report_item", "chat", "job", "upload", "share", "visit",
+       "view", "capture", "report", "report_item", "chat", "job", "upload", "share", "visit", "pain",
        "record", "record_file", "mychart_link", "mychart_state")
 SERIES, STUDY, SET, PERSON = {"uid": "series"}, {"uid": "study"}, {"set_id": "compare_set"}, {"pid": "profile"}
 EARLIER = {"params": lambda v: {"earlier": v["old_series"], "i": 5}}
@@ -91,6 +91,10 @@ CASES = {
     ("DELETE", "/api/records/files/{file_id}"): _path(file_id="record_file"),
     ("POST", "/api/records/files/{file_id}/read"): _path(file_id="record_file"),
     ("POST", "/api/records/files/{file_id}/checked"): _path(file_id="record_file"),
+    ("GET", "/api/pains"): lambda v: {},
+    ("POST", "/api/pains"): lambda v: {"json": {"figure": "male", "region": "nose"}},
+    ("PUT", "/api/pains/{pain_id}"): _ask({"pain_id": "pain"}, json=lambda v: {"level": 3}),
+    ("DELETE", "/api/pains/{pain_id}"): _path(pain_id="pain"),
     ("GET", "/api/visits"): lambda v: {},
     ("POST", "/api/visits"): lambda v: {"json": {"story": "x"}},
     ("GET", "/api/visits/for/{record_id}"): _path(record_id="record"),

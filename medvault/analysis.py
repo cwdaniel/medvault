@@ -21,7 +21,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import config, db, gpu, imaging, ollama_client, places, volume3d
+from . import config, db, gpu, imaging, ollama_client, pains, places, volume3d
 from .importer import _safe
 from .profiles import store as profile_store
 from .records import context as record_context, pictures
@@ -184,6 +184,8 @@ def patient_context(pid, study=None, full=True):
                          ("family", "Family history"), ("other", "Other notes from the patient")):
             if p.get(k):
                 lines.append(f"{label}: {p[k]}")
+        if hurts := pains.current(pid):
+            lines.append("Where it hurts now, as they marked it on a body: " + " | ".join(p["text"] for p in hurts))
     if study and study.get("reason"):
         lines.append(f"Reason for this exam / symptoms: {study['reason']}")
     if study and full and study.get("clinical_notes"):

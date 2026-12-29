@@ -4,9 +4,10 @@
 // page for the doctor, and they change, print or save it. What is typed is saved by itself.
 
 import * as React from "react"
-import { ArrowLeftIcon, Loader2Icon, PlusIcon, PrinterIcon, SparklesIcon, Trash2Icon } from "lucide-react"
+import { ArrowLeftIcon, Loader2Icon, PersonStandingIcon, PlusIcon, PrinterIcon, SparklesIcon, Trash2Icon } from "lucide-react"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
+import { Checkbox } from "@/components/ui/checkbox"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
@@ -77,7 +78,7 @@ function VisitList({ open }: { open: (id: number) => void }) {
 }
 
 function VisitEditor({ id, back }: { id: number; back: () => void }) {
-  const { dialog, setDialog } = useMV()
+  const { dialog, setDialog, openBody } = useMV()
   const [v, setV] = React.useState<Page | null>(null)
   const [busy, setBusy] = React.useState(false)
   const [answers, setAnswers] = React.useState<Record<string, string>>({})
@@ -119,6 +120,7 @@ function VisitEditor({ id, back }: { id: number; back: () => void }) {
     try { await api(url, { method: "DELETE" }); back() } catch (e) { toast.error((e as Error).message) }
   }
   const written = PAGE.some(({ k }) => v[k].trim())
+  const hurts = v.with_pains && v.pains.length > 0
   const missing = v.missing.split("\n").filter(Boolean)
 
   return (
@@ -126,7 +128,7 @@ function VisitEditor({ id, back }: { id: number; back: () => void }) {
       <div className="flex flex-wrap items-center gap-2">
         <Button variant="ghost" size="sm" onClick={back}><ArrowLeftIcon /> All visits</Button>
         <Button variant="ghost" size="sm" className="ml-auto" onClick={remove}><Trash2Icon /> Delete</Button>
-        {written && <Button size="sm" onClick={print}><PrinterIcon /> Print or save as PDF</Button>}
+        {(written || hurts) && <Button size="sm" onClick={print}><PrinterIcon /> Print or save as PDF</Button>}
       </div>
 
       <div className="grid gap-3 sm:grid-cols-2">
@@ -150,6 +152,16 @@ function VisitEditor({ id, back }: { id: number; back: () => void }) {
         </p>
       </div>
 
+      <section className="grid gap-2 rounded-lg border p-3 text-sm">
+        <div className="flex flex-wrap items-center gap-2">
+          {v.pains.length > 0
+            ? <label className="flex min-w-48 flex-1 items-center gap-2 font-medium"><Checkbox checked={v.with_pains} onCheckedChange={(on) => set({ with_pains: on === true })} /> Put where it hurts on the page</label>
+            : <span className="min-w-48 flex-1 text-muted-foreground">Does something hurt? Mark it on a body, and the doctor sees where.</span>}
+          <Button size="sm" variant="outline" onClick={openBody}><PersonStandingIcon /> {v.pains.length ? "Change" : "Mark where it hurts"}</Button>
+        </div>
+        {hurts && <ol className="list-inside list-decimal text-muted-foreground">{v.pains.map((p) => <li key={p.id}>{p.text}</li>)}</ol>}
+      </section>
+
       <Suggest doctor={v.doctor} doctors={doctors} add={(some) => set({ questions: withMore(v.questions, some) })} />
 
       {missing.length > 0 && (
@@ -169,7 +181,7 @@ function VisitEditor({ id, back }: { id: number; back: () => void }) {
       )}
 
       <div className="flex flex-wrap items-center gap-3">
-        <Button onClick={write} disabled={busy || (!v.story.trim() && !v.questions.trim())} variant={written ? "outline" : "default"}>
+        <Button onClick={write} disabled={busy || (!v.story.trim() && !v.questions.trim() && !hurts)} variant={written ? "outline" : "default"}>
           {busy ? <Loader2Icon className="animate-spin" /> : <SparklesIcon />}
           {busy ? "Writing the page…" : written ? "Write the page again" : "Write the page"}
         </Button>
