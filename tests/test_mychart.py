@@ -255,7 +255,7 @@ def test_a_day_later_it_looks_again(web):
     web.north.notes["n2"] = "<p>Better now.</p>"
     web.north.medicines = [("ibuprofen 200 mg tablet", "completed", "2026-01-01"), ("cetirizine 10 mg", "active", "2026-02-01")]
     assert web.post(f"/api/mychart/{first}/fetch", json={}).json() == {"ok": True}
-    assert web.link()["message"] == "2 new records"
+    assert web.link()["message"] == "2 new records and 1 updated record"        # the ibuprofen has ended
     assert "Binary/n2" in web.north.asked and "Binary/n1" not in web.north.asked       # an old note isn't fetched twice
     assert {r["title"]: r["data"]["state"] for r in web.all("medication")} == {
         "ibuprofen 200 mg tablet": "past", "cetirizine 10 mg": "current", "amoxicillin 250 mg": "past"}
@@ -494,3 +494,25 @@ def test_the_summary_brings_the_visits_to_come(web, monkeypatch):
     v, = [r for r in web.all("visit") if r["date"] > day(0)]
     assert (v["title"], v["date"], v["data"]["time"]) == ("Follow-up", day(20), "14:30")
     assert len(web.all("lab")) == 2                              # the rest of the summary isn't taken a second time
+
+
+def test_what_another_hospital_has_too_stays_as_it_is(web):
+    web.connect()
+    first = db.one("SELECT * FROM mychart_links")
+    second = db.insert_for_profile("mychart_links", {**{k: v for k, v in first.items() if k != "id"}, "hospital": "South Clinic"})
+    assert web.link()["message"] == "14 new records"
+    db.execute("UPDATE records SET body='' WHERE kind='note'")
+    for link in (second, first["id"], second):
+        sync.fetch(link)
+    shot, = web.all("vaccine")
+    assert shot["place"] == "North Health" and web.all("note")[0]["body"]        # only what was missing came from the other one
+    assert {x["id"]: x["message"] for x in web.get("/api/mychart").json()["links"]} == {first["id"]: "Nothing new", second: "Nothing new"}
+
+
+def test_what_has_changed_is_counted(web):
+    web.connect()
+    sync.fetch(web.link()["id"])
+    assert web.link()["message"] == "Nothing new"
+    web.north.medicines[0] = ("ibuprofen 200 mg tablet", "completed", "2026-01-01")
+    sync.fetch(web.link()["id"])
+    assert web.link()["message"] == "1 updated record"

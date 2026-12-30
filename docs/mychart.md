@@ -79,6 +79,9 @@ self-hosted app, describes the same steps in more detail.
   the last page shows an error such as "This site can't provide a secure connection". In its address bar, change `https` to `http`
   and press Enter, or paste its address into MedVault.
 - When MyChart asks how long to allow access, the longest choice means the fewest sign-ins. When it has run out, MedVault says so.
+- After a check, MedVault says how many records are new and how many the hospital has changed, such as a prescription that has ended.
+  For the [journey](journey.md), the AI reads a visit again only if its notes, reports or results are different. If an earlier reading was cut
+  short, it goes on with that after the next check, even if nothing is new.
 - Some hospitals only allow one look per sign-in. MedVault then says **Connect again** instead of **Check now**.
 - What you change or delete in MedVault stays that way; nothing is changed at the hospital.
 - **Disconnect** forgets the connection, and deletes what came from it if you want. To take the permission back at the hospital

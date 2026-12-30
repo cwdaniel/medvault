@@ -248,16 +248,21 @@ def events(pid):
 _ORDER = {k: i for i, k in enumerate(("note", "document", "procedure", "test"))}
 
 
-def _written(e, bodies, files, points):
+def _bare(r, more=0):
+    """What a record is, without what changes by itself: whether a medicine is still taken, how far an order is."""
+    return " ".join((r["kind"], r["date"], r["title"], context.value(r) if r["kind"] in store.NUMBERS else ""))
+
+
+def _written(e, bodies, files, points, line=context.line):
     """Everything that was written about an event, or "" if that is too little to read."""
     told = [e["r"], *sorted((p for p in e["parts"] if p["kind"] in _ORDER), key=lambda p: _ORDER[p["kind"]])]
-    out = ["\n".join(filter(None, (context.line(r, 0), bodies.get(r["id"], ""), *(f"From its file: {t[:6000]}" for t in files.get(r["id"], []))))) for r in told]
+    out = ["\n".join(filter(None, (line(r, 0), bodies.get(r["id"], ""), *(f"From its file: {t[:6000]}" for t in files.get(r["id"], []))))) for r in told]
     if sum(len(bodies.get(r["id"], "")) + sum(map(len, files.get(r["id"], []))) for r in told) < 60:
         return ""
     for p in e["parts"]:
         off = p["data"].get("flag") not in (None, "", "normal")
         if p["kind"] in store.NUMBERS and off or p["kind"] not in (*store.NUMBERS, *_ORDER):
-            out.append(context.line(p, 160) + (f" -> {points[p['id']]['text']}" if points.get(p["id"], {}).get("text") else ""))
+            out.append(line(p, 160) + (f" -> {points[p['id']]['text']}" if points.get(p["id"], {}).get("text") else ""))
     return "\n\n".join(out)
 
 
@@ -296,8 +301,10 @@ def _read(pid, some, rows):
     todo = []
     for e in some:
         text = _written(e, bodies, files, points)
-        of = _hash(text) if text else ""
-        if of != e["gist"].get("of", ""):
+        of, had = _hash(_written(e, bodies, files, points, _bare)) if text else "", e["gist"].get("of", "")
+        if had and had == _hash(text):      # read before _bare: it is the same text
+            db.execute("UPDATE records SET gist=json_set(gist, '$.of', ?) WHERE id=? AND profile_id=?", (of, e["id"], pid))
+        elif of != had:
             todo.append((e, text, of))
     names = list(dict.fromkeys(e["gist"]["about"] for e in some if e["gist"].get("about")))
     for i, (e, text, of) in enumerate(todo):
