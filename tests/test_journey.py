@@ -75,6 +75,28 @@ def test_only_what_is_new_is_read_again(web):
     assert sum("Take down:" in p for p in web.asked[n:]) == 1
 
 
+def test_a_visit_is_not_read_again_for_what_changes_by_itself(web):
+    ids = make(web)
+    pill = put("medication", ago(400), "Tablets", "Ann Lee, MD", state="current", visit="v1")
+    db.execute("UPDATE records SET data=json_set(data, '$.visit', 'v1') WHERE id=?", (ids[0],))
+    journey.build(1)
+    n = len(web.asked)
+    db.execute("UPDATE records SET data=json_set(data, '$.state', 'past'), place='South Clinic' WHERE id=?", (pill,))       # it has ended
+    journey.build(1)
+    assert len(web.asked) == n
+    # what was read before MedVault left that out isn't read again either
+    some, rows = journey.events(1)
+    e = next(e for e in some if e["id"] == ids[0])
+    old = journey._hash(journey._written(e, *journey._texts(1), scores.pointers(rows)))
+    assert old != e["gist"]["of"]
+    db.execute("UPDATE records SET gist=json_set(gist, '$.of', ?) WHERE id=?", (old, ids[0]))
+    journey.build(1)
+    assert len(web.asked) == n and next(x for x in journey.events(1)[0] if x["id"] == ids[0])["gist"] == e["gist"]
+    db.execute("UPDATE records SET body=body||' Dizzy at night too.' WHERE id=?", (ids[0],))
+    journey.build(1)
+    assert sum("Take down:" in p for p in web.asked[n:]) == 1
+
+
 def test_what_is_still_open(web):
     ids = make(web)
     (a,) = web.get("/api/records/journey").json()["asks"]          # what isn't in the note was dropped

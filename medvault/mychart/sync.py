@@ -132,20 +132,22 @@ def fetch(link_id):
             if not c.execute("SELECT 1 FROM mychart_links WHERE id=?", (link_id,)).fetchone():
                 raise _Gone()
 
-            def there():
-                return c.execute("SELECT COUNT(*) FROM records WHERE profile_id=?", (link["profile_id"],)).fetchone()[0]
+            def there():        # without what is empty, and the day of the hospital's newest list, which is another one every day
+                return {r[0]: r[1:] for r in c.execute("SELECT id, date, title, doctor, place, body, json_patch('{}', json_remove(data, '$.listed')) FROM records "
+                                                       "WHERE profile_id=?", (link["profile_id"],))}
             before = there()
             for r in records:
                 store.add(c, link["profile_id"], r, link_id=link_id, asof=today if r["kind"] in store.INFO else "")
             store.settle(c, link["profile_id"], reader.plans)
             for name, more in reader.providers.items():
                 providers.keep(c, link["profile_id"], name, **more)
-            new = there() - before
+            now = there()
+            new, changed = len(now.keys() - before.keys()), sum(now[i] != before[i] for i in now.keys() & before.keys())
             c.execute("UPDATE mychart_links SET synced_at=? WHERE id=?", (time.time(), link_id))
         files = _get_files(link, reader, gone, tell)
         db.execute("UPDATE mychart_links SET reads=? WHERE id=?", (READS, link_id))
         watch.wake()
-        says = " and ".join(f"{n:,} new {what}{'' if n == 1 else 's'}" for n, what in ((new, "record"), (files, "file")) if n) or "Nothing new"
+        says = " and ".join(f"{n:,} {what}{'' if n == 1 else 's'}" for n, what in ((new, "new record"), (changed, "updated record"), (files, "new file")) if n) or "Nothing new"
         tell(says + (f". MyChart didn't share: {', '.join(reader.missed)}" if reader.missed else ""), "done")
     except _Gone:
         pass

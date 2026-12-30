@@ -78,15 +78,17 @@ def key_of(r):
 
 def add(c, pid, r, file_id=None, asof="", by_ai=False, link_id=None):
     """Store one record on the caller's connection. One that is there already is updated, unless what is there is
-    newer or was changed by hand; nothing blank ever replaces something."""
+    newer or was changed by hand; nothing blank ever replaces something. Two hospitals can have the same thing, such as a
+    vaccine: it stays the way the first one has it, and the other only adds what is missing. Otherwise it would change with every check."""
     data = measured(r["data"]) if r["kind"] in NUMBERS else r["data"]
     now = time.time()
-    texts = ", ".join(f"{k}=CASE WHEN excluded.{k}<>'' THEN excluded.{k} ELSE records.{k} END" for k in TEXTS)
+    theirs = "(records.link_id<>excluded.link_id AND excluded.asof<=records.asof)"       # not so if one of them is from no hospital
+    texts = ", ".join(f"{k}=CASE WHEN excluded.{k}<>'' AND (records.{k}='' OR {theirs} IS NOT 1) THEN excluded.{k} ELSE records.{k} END" for k in TEXTS)
     c.execute(
         "INSERT INTO records (profile_id, file_id, link_id, kind, date, title, doctor, place, body, data, by_ai, edited, "
         "asof, key, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,0,?,?,?,?) "
         f"ON CONFLICT (profile_id, key) DO UPDATE SET {texts}, asof=excluded.asof, updated_at=excluded.updated_at, "
-        "data=json_patch(records.data, excluded.data), "
+        f"data=CASE WHEN {theirs} THEN json_patch(excluded.data, records.data) ELSE json_patch(records.data, excluded.data) END, "
         "by_ai=MIN(records.by_ai, excluded.by_ai), file_id=CASE WHEN excluded.file_id IS NOT NULL AND (excluded.body<>'' "
         "OR records.file_id IS NULL) THEN excluded.file_id ELSE records.file_id END "
         "WHERE records.edited=0 AND excluded.asof>=records.asof AND excluded.by_ai<=records.by_ai",
