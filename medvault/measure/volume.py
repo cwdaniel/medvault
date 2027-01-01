@@ -19,7 +19,7 @@ import numpy as np
 import SimpleITK as sitk
 from scipy import ndimage
 
-from .. import imaging
+from .. import imaging, stack
 from ..tags import images
 
 GROW_RADIUS_MM = 40.0
@@ -121,10 +121,8 @@ def _slab(series_uid, seed_lps):
     if k1 == k0:  # the series reader needs two slices for a 3D image
         k1 = min(k0 + 1, len(rows) - 1)
         k0 = k1 - 1
-    reader = sitk.ImageSeriesReader()
-    reader.SetFileNames([r[1] for r in rows[k0:k1 + 1]])
     try:
-        img = reader.Execute()
+        img = stack.read([r[1] for r in rows[k0:k1 + 1]])
     except Exception as e:
         raise ValueError(f"This scan could not be read: {e}")
     if img.GetDimension() != 3:

@@ -70,6 +70,8 @@ Drag the bars between panels to resize them; MedVault remembers the sizes in you
 move, `Q` and `E` for down and up; on a touch screen drag, pinch, and use two fingers to pan. Click a structure for its name and volume. **Spread** slides the
 structures apart. You can keep a view to come back to, or take a full-size picture for a report. `?` shows all controls.
 
+**Tilted CTs:** some head CTs are taken with the scanner tilted. MedVault puts each slice back where it was taken, so the 3D view, organ sizes, measurements and comparisons are right. If you analysed or compared such a scan with an older version, analyse or compare it again.
+
 ## Measure and mark
 
 **Measure** has a ruler, two diameters, an angle, an area, the brightness inside an area, and a volume. In Fly you can measure on what you see. The same spot

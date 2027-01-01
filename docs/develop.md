@@ -7,7 +7,7 @@ MedVault is a Python server (FastAPI, SQLite) with a dashboard in Next.js. Chang
 | Folder | What it does |
 |---|---|
 | `medvault/app.py`, `config.py`, `db.py` | the server, its settings, the database |
-| `medvault/importer.py`, `imaging.py`, `volume3d.py` | scans: copying them in, pictures, 3D |
+| `medvault/importer.py`, `imaging.py`, `stack.py`, `volume3d.py` | scans: copying them in, pictures, slices to one volume, 3D |
 | `medvault/analysis.py`, `synthseg.py`, `jobs.py`, `gpu.py` | the AI on scans, one job at a time, and sharing the graphics card |
 | `medvault/measure/`, `tags/`, `views/`, `compare/` | measurements, tags, saved views, comparing dates and reports |
 | `medvault/records/` | health records: files, results, visits, providers, the journey |
